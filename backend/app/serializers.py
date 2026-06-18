@@ -1,0 +1,59 @@
+from app.models import Event, ModelProfile, Source, Tag
+from app.schemas import EventRead, ModelProfileRead, SourceRead, TagRead
+from app.utils import ensure_aware, loads_json, remaining_seconds, urgency_for
+
+
+def read_tag(tag: Tag) -> TagRead:
+    return TagRead.model_validate(tag, from_attributes=True)
+
+
+def read_source(source: Source) -> SourceRead:
+    return SourceRead.model_validate(source, from_attributes=True)
+
+
+def read_event(event: Event) -> EventRead:
+    urgency_level, urgency_score = urgency_for(event)
+    return EventRead(
+        id=event.id,
+        title=event.title,
+        issued_at=ensure_aware(event.issued_at),
+        deadline_at=ensure_aware(event.deadline_at),
+        start_at=ensure_aware(event.start_at) if event.start_at else None,
+        status=event.status,
+        priority=event.priority,
+        tag_id=event.tag_id,
+        source_id=event.source_id,
+        confidence=event.confidence,
+        extraction_method=event.extraction_method,
+        location=event.location,
+        participants=list(loads_json(event.participants_json, [])),
+        source_quote=event.source_quote,
+        warnings=list(loads_json(event.warnings_json, [])),
+        notes=event.notes,
+        timezone=event.timezone,
+        created_at=ensure_aware(event.created_at),
+        updated_at=ensure_aware(event.updated_at),
+        remaining_seconds=remaining_seconds(event),
+        urgency_level=urgency_level,
+        urgency_score=urgency_score,
+    )
+
+
+def read_profile(profile: ModelProfile) -> ModelProfileRead:
+    return ModelProfileRead(
+        id=profile.id,
+        name=profile.name,
+        provider=profile.provider,
+        base_url=profile.base_url,
+        model_id=profile.model_id,
+        api_key_configured=bool(profile.api_key),
+        supports_text=profile.supports_text,
+        supports_vision=profile.supports_vision,
+        supports_audio=profile.supports_audio,
+        supports_json=profile.supports_json,
+        is_default=profile.is_default,
+        timeout_seconds=profile.timeout_seconds,
+        temperature=profile.temperature,
+        created_at=profile.created_at,
+        updated_at=profile.updated_at,
+    )

@@ -1,0 +1,430 @@
+import json
+import re
+from datetime import datetime, timedelta, timezone
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import httpx
+from sqlmodel import Session, select
+
+from app.config import get_settings
+from app.models import ModelProfile, Priority
+from app.schemas import ExtractedEventDraft
+
+
+SYSTEM_PROMPT = """你是一个中文事件日程抽取引擎。你的任务是从聊天通知、文档内容或语音转写中抽取需要创建日程的事件。
+
+只输出 JSON，不要输出 Markdown。JSON schema:
+{
+  "events": [
+    {
+      "title": "事件名称",
+      "issued_at": "ISO-8601 datetime or null",
+      "deadline_at": "ISO-8601 datetime or null",
+      "start_at": "ISO-8601 datetime or null",
+      "tag_suggestion": {"parent": "生活|学习|工作|家务|其他", "child": "可选子标签或 null"},
+      "priority": "low|normal|high|urgent",
+      "location": "地点或 null",
+      "participants": ["相关人员"],
+      "notes": "补充说明",
+      "confidence": {"title": 0.0, "issued_at": 0.0, "deadline_at": 0.0, "tag": 0.0},
+      "evidence": [{"field": "deadline_at", "quote": "来源原文片段"}],
+      "warnings": ["不确定之处"]
+    }
+  ]
+}
+
+规则：
+- 不确定时返回 null 和 warning，不要编造。
+- 相对日期必须基于用户提供的 source_time 解析。
+- 如果只有日期没有具体时间，默认当天 23:59，并在 warnings 说明。
+- 如果文本不是事件通知，返回 {"events": []}。
+- 一段内容有多个事件时返回多个 event。
+"""
+
+
+class LLMUnavailable(RuntimeError):
+    pass
+
+
+def get_default_profile(session: Session, profile_id: str | None = None) -> ModelProfile | None:
+    if profile_id:
+        return session.get(ModelProfile, profile_id)
+    profile = session.exec(select(ModelProfile).where(ModelProfile.is_default == True)).first()  # noqa: E712
+    if profile:
+        return profile
+    return session.exec(select(ModelProfile)).first()
+
+
+async def extract_events_with_llm(
+    content: str,
+    source_time: datetime,
+    session: Session,
+    profile_id: str | None = None,
+) -> tuple[list[ExtractedEventDraft], str, bool, list[str]]:
+    profile = get_default_profile(session, profile_id)
+    if not profile or not profile.api_key:
+        drafts = rule_based_extract(content, source_time)
+        return drafts, "", True, ["未配置模型 API Key，已使用本地规则解析作为 fallback。"]
+
+    user_prompt = {
+        "source_time": source_time.isoformat(),
+        "timezone": get_settings().app_timezone,
+        "content": content,
+    }
+
+    payload: dict[str, Any] = {
+        "model": profile.model_id,
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": json.dumps(user_prompt, ensure_ascii=False)},
+        ],
+        "temperature": profile.temperature,
+    }
+    if profile.supports_json:
+        payload["response_format"] = {"type": "json_object"}
+
+    url = profile.base_url.rstrip("/") + "/chat/completions"
+    headers = {"Authorization": f"Bearer {profile.api_key}", "Content-Type": "application/json"}
+
+    try:
+        async with httpx.AsyncClient(timeout=profile.timeout_seconds) as client:
+            response = await client.post(url, headers=headers, json=payload)
+            response.raise_for_status()
+            data = response.json()
+    except Exception as exc:
+        drafts = rule_based_extract(content, source_time)
+        return drafts, "", True, [f"模型调用失败，已使用本地规则解析：{exc}"]
+
+    raw = data["choices"][0]["message"]["content"]
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        parsed = _extract_json_object(raw)
+
+    drafts = drafts_from_model_output(parsed)
+    if not drafts:
+        drafts = rule_based_extract(content, source_time)
+        return drafts, raw, True, ["模型未返回可创建事件，已尝试本地规则解析。"]
+    _apply_rule_deadline_corrections(drafts, content, source_time)
+    return drafts, raw, False, []
+
+
+def drafts_from_model_output(parsed: dict[str, Any]) -> list[ExtractedEventDraft]:
+    events = parsed.get("events", [])
+    if not isinstance(events, list):
+        return []
+
+    drafts: list[ExtractedEventDraft] = []
+    for item in events:
+        if not isinstance(item, dict):
+            continue
+        deadline = _parse_datetime(item.get("deadline_at"))
+        issued = _parse_datetime(item.get("issued_at"))
+        start = _parse_datetime(item.get("start_at"))
+        confidence = item.get("confidence") if isinstance(item.get("confidence"), dict) else {}
+        warnings = item.get("warnings") if isinstance(item.get("warnings"), list) else []
+        evidence = item.get("evidence") if isinstance(item.get("evidence"), list) else []
+        participants = item.get("participants") if isinstance(item.get("participants"), list) else []
+        priority = item.get("priority") or Priority.normal
+        if priority not in {p.value for p in Priority}:
+            priority = Priority.normal
+
+        drafts.append(
+            ExtractedEventDraft(
+                title=str(item.get("title") or "未命名事件"),
+                issued_at=issued,
+                deadline_at=deadline,
+                start_at=start,
+                tag_suggestion=item.get("tag_suggestion") if isinstance(item.get("tag_suggestion"), dict) else None,
+                priority=Priority(priority),
+                location=item.get("location"),
+                participants=[str(p) for p in participants],
+                notes=item.get("notes"),
+                confidence={str(k): float(v) for k, v in confidence.items() if _is_number(v)},
+                evidence=[e for e in evidence if isinstance(e, dict)],
+                warnings=[str(w) for w in warnings],
+                can_create=bool(deadline),
+            )
+        )
+    return drafts
+
+
+def rule_based_extract(content: str, source_time: datetime) -> list[ExtractedEventDraft]:
+    text = " ".join(content.split())
+    if not text:
+        return []
+
+    deadline = _find_deadline(text, source_time)
+    title = _make_title(text)
+    tag = _guess_tag(text)
+    warnings: list[str] = []
+    if not deadline:
+        warnings.append("本地规则未识别到明确截止时间，请手动补充。")
+
+    issued_at = source_time
+    confidence = {
+        "title": 0.55,
+        "issued_at": 0.5,
+        "deadline_at": 0.62 if deadline else 0.0,
+        "tag": 0.45,
+    }
+    return [
+        ExtractedEventDraft(
+            title=title,
+            issued_at=issued_at,
+            deadline_at=deadline,
+            start_at=issued_at,
+            tag_suggestion=tag,
+            priority=_priority_from_deadline(deadline, source_time),
+            confidence=confidence,
+            evidence=[{"field": "deadline_at", "quote": text[:160]}] if deadline else [],
+            warnings=warnings,
+            can_create=bool(deadline),
+        )
+    ]
+
+
+def _apply_rule_deadline_corrections(drafts: list[ExtractedEventDraft], content: str, source_time: datetime) -> None:
+    text = " ".join(content.split())
+    rule_deadline = _find_deadline(text, source_time)
+    if not rule_deadline:
+        return
+    has_time_hint = _has_explicit_time_hint(text)
+
+    for draft in drafts:
+        if not draft.deadline_at:
+            draft.deadline_at = rule_deadline
+            draft.can_create = True
+            draft.warnings.append("已根据原文明确时间补全截止时间。")
+            continue
+        model_deadline = _ensure_aware(draft.deadline_at)
+        normalized_rule = _ensure_aware(rule_deadline)
+        if (
+            has_time_hint
+            and model_deadline.date() == normalized_rule.date()
+            and abs((model_deadline - normalized_rule).total_seconds()) >= 3600
+        ):
+            draft.deadline_at = rule_deadline
+            draft.can_create = True
+            draft.warnings.append("模型返回时间与原文明确时间不一致，已按原文修正。")
+            deadline_confidence = float(draft.confidence.get("deadline_at", 0.0) or 0.0)
+            draft.confidence["deadline_at"] = max(deadline_confidence, 0.82)
+
+
+def _find_deadline(text: str, source_time: datetime) -> datetime | None:
+    zone = ZoneInfo(get_settings().app_timezone)
+    base = source_time.astimezone(zone) if source_time.tzinfo else source_time.replace(tzinfo=zone)
+
+    patterns = [
+        r"(?P<month>\d{1,2})\s*月\s*(?P<day>\d{1,2})\s*[日号]?(?:\s*(?P<hour>\d{1,2})[:：点时](?P<minute>\d{1,2})?)?",
+        r"(?P<year>\d{4})[-/年](?P<month>\d{1,2})[-/月](?P<day>\d{1,2})(?:[日号]?\s*(?P<hour>\d{1,2})[:：点时](?P<minute>\d{1,2})?)?",
+    ]
+    for pattern in patterns:
+        match = re.search(pattern, text)
+        if not match:
+            continue
+        year = int(match.groupdict().get("year") or base.year)
+        month = int(match.group("month"))
+        day = int(match.group("day"))
+        hour = int(match.groupdict().get("hour") or 23)
+        minute = int(match.groupdict().get("minute") or 59)
+        try:
+            deadline = datetime(year, month, day, hour, minute, tzinfo=zone)
+            if deadline < base - timedelta(days=180) and not match.groupdict().get("year"):
+                deadline = deadline.replace(year=year + 1)
+            return deadline.astimezone(timezone.utc)
+        except ValueError:
+            continue
+
+    weekday_map = {
+        "周一": 0,
+        "星期一": 0,
+        "周二": 1,
+        "星期二": 1,
+        "周三": 2,
+        "星期三": 2,
+        "周四": 3,
+        "星期四": 3,
+        "周五": 4,
+        "星期五": 4,
+        "周六": 5,
+        "星期六": 5,
+        "周日": 6,
+        "星期日": 6,
+        "周天": 6,
+        "星期天": 6,
+    }
+    for label, weekday in weekday_map.items():
+        if label in text:
+            days = (weekday - base.weekday()) % 7
+            if "下" in text[max(0, text.find(label) - 2) : text.find(label)]:
+                days = days + 7 if days == 0 else days
+            hour, minute = _find_time(text)
+            target = base + timedelta(days=days)
+            return target.replace(hour=hour, minute=minute, second=0, microsecond=0).astimezone(timezone.utc)
+
+    relative = {
+        "今天": 0,
+        "今日": 0,
+        "明天": 1,
+        "明日": 1,
+        "后天": 2,
+    }
+    for label, offset in relative.items():
+        if label in text:
+            hour, minute = _find_time(text)
+            target = base + timedelta(days=offset)
+            return target.replace(hour=hour, minute=minute, second=0, microsecond=0).astimezone(timezone.utc)
+
+    return None
+
+
+def _find_time(text: str) -> tuple[int, int]:
+    match = re.search(r"(?P<period>凌晨|早上|上午|中午|下午|晚上|晚)?\s*(?P<hour>\d{1,2})\s*[:：点时]\s*(?P<minute>\d{1,2})?", text)
+    if match:
+        hour = int(match.group("hour"))
+        minute = int(match.group("minute") or 0)
+        return _normalize_hour(hour, match.group("period")), minute
+
+    chinese_hour = r"(?P<hour>零|〇|一|二|两|三|四|五|六|七|八|九|十|十一|十二|十三|十四|十五|十六|十七|十八|十九|二十|二十一|二十二|二十三|二十四)"
+    chinese_minute = r"(?P<minute>半|一刻|三刻|零|〇|一|二|两|三|四|五|六|七|八|九|十|十一|十二|十三|十四|十五|十六|十七|十八|十九|二十|二十一|二十二|二十三|二十四|二十五|二十六|二十七|二十八|二十九|三十|三十一|三十二|三十三|三十四|三十五|三十六|三十七|三十八|三十九|四十|四十一|四十二|四十三|四十四|四十五|四十六|四十七|四十八|四十九|五十|五十一|五十二|五十三|五十四|五十五|五十六|五十七|五十八|五十九)"
+    match = re.search(rf"(?P<period>凌晨|早上|上午|中午|下午|晚上|晚)?\s*{chinese_hour}\s*(?:点|时)(?:\s*{chinese_minute}\s*(?:分)?)?", text)
+    if match:
+        hour = _parse_chinese_number(match.group("hour"))
+        minute = _parse_chinese_minute(match.groupdict().get("minute"))
+        return _normalize_hour(hour, match.group("period")), minute
+
+    if "上午" in text:
+        return 10, 0
+    if "下午" in text:
+        return 15, 0
+    if "晚上" in text or "晚" in text:
+        return 20, 0
+    return 23, 59
+
+
+def _has_explicit_time_hint(text: str) -> bool:
+    if re.search(r"(凌晨|早上|上午|中午|下午|晚上|晚)?\s*\d{1,2}\s*[:：点时]\s*\d{0,2}", text):
+        return True
+    chinese_hour = r"(零|〇|一|二|两|三|四|五|六|七|八|九|十|十一|十二|十三|十四|十五|十六|十七|十八|十九|二十|二十一|二十二|二十三|二十四)"
+    if re.search(rf"(凌晨|早上|上午|中午|下午|晚上|晚)?\s*{chinese_hour}\s*(点|时)", text):
+        return True
+    return any(period in text for period in ["凌晨", "早上", "上午", "中午", "下午", "晚上"])
+
+
+def _normalize_hour(hour: int, period: str | None) -> int:
+    if period in {"下午", "晚上", "晚"} and 1 <= hour < 12:
+        return hour + 12
+    if period == "中午" and 1 <= hour < 11:
+        return hour + 12
+    if period == "凌晨" and hour == 12:
+        return 0
+    return min(max(hour, 0), 23)
+
+
+def _parse_chinese_minute(value: str | None) -> int:
+    if not value:
+        return 0
+    if value == "半":
+        return 30
+    if value == "一刻":
+        return 15
+    if value == "三刻":
+        return 45
+    return min(_parse_chinese_number(value), 59)
+
+
+def _parse_chinese_number(value: str) -> int:
+    digits = {
+        "零": 0,
+        "〇": 0,
+        "一": 1,
+        "二": 2,
+        "两": 2,
+        "三": 3,
+        "四": 4,
+        "五": 5,
+        "六": 6,
+        "七": 7,
+        "八": 8,
+        "九": 9,
+    }
+    if value in digits:
+        return digits[value]
+    if value == "十":
+        return 10
+    if value.startswith("十"):
+        return 10 + digits.get(value[1:], 0)
+    if "十" in value:
+        left, right = value.split("十", 1)
+        return digits.get(left, 0) * 10 + (digits.get(right, 0) if right else 0)
+    total = 0
+    for char in value:
+        total = total * 10 + digits.get(char, 0)
+    return total
+
+
+def _ensure_aware(value: datetime) -> datetime:
+    if value.tzinfo:
+        return value.astimezone(timezone.utc)
+    return value.replace(tzinfo=timezone.utc)
+
+
+def _make_title(text: str) -> str:
+    cleaned = re.sub(r"(请|大家|同学们|各位|务必|需要|于|在|前|截止|提交|完成)", " ", text)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" ，,。；;")
+    if not cleaned:
+        return "待办事件"
+    return cleaned[:36]
+
+
+def _guess_tag(text: str) -> dict[str, str | None]:
+    if any(word in text for word in ["会议", "项目", "审批", "请假", "汇报", "材料"]):
+        return {"parent": "工作", "child": None}
+    if any(word in text for word in ["作业", "考试", "课程", "论文", "报名", "学习"]):
+        return {"parent": "学习", "child": None}
+    if any(word in text for word in ["打扫", "维修", "采购", "做饭", "家"]):
+        return {"parent": "家务", "child": None}
+    return {"parent": "生活", "child": None}
+
+
+def _priority_from_deadline(deadline: datetime | None, source_time: datetime) -> Priority:
+    if not deadline:
+        return Priority.normal
+    seconds = (deadline - source_time).total_seconds()
+    if seconds <= 24 * 3600:
+        return Priority.urgent
+    if seconds <= 3 * 24 * 3600:
+        return Priority.high
+    return Priority.normal
+
+
+def _parse_datetime(value: Any) -> datetime | None:
+    if not value:
+        return None
+    if isinstance(value, datetime):
+        return value
+    if not isinstance(value, str):
+        return None
+    try:
+        normalized = value.replace("Z", "+00:00")
+        return datetime.fromisoformat(normalized)
+    except ValueError:
+        return None
+
+
+def _extract_json_object(raw: str) -> dict[str, Any]:
+    start = raw.find("{")
+    end = raw.rfind("}")
+    if start >= 0 and end > start:
+        return json.loads(raw[start : end + 1])
+    raise json.JSONDecodeError("No JSON object found", raw, 0)
+
+
+def _is_number(value: Any) -> bool:
+    try:
+        float(value)
+        return True
+    except (TypeError, ValueError):
+        return False

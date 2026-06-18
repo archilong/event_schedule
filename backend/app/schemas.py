@@ -1,0 +1,209 @@
+from datetime import datetime
+from typing import Any, Optional
+
+from pydantic import BaseModel, Field
+
+from app.models import EventStatus, ExtractionMethod, Priority, SourceType
+
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+class AuthUserRead(BaseModel):
+    id: str
+    username: str
+
+
+class AuthResponse(BaseModel):
+    token: str
+    user: AuthUserRead
+
+
+class TagCreate(BaseModel):
+    name: str
+    color: str = "#4A90E2"
+    parent_id: Optional[str] = None
+
+
+class TagUpdate(BaseModel):
+    name: Optional[str] = None
+    color: Optional[str] = None
+    parent_id: Optional[str] = None
+
+
+class TagRead(BaseModel):
+    id: str
+    name: str
+    color: str
+    parent_id: Optional[str]
+    deleted_at: Optional[datetime]
+    created_at: datetime
+    updated_at: datetime
+
+
+class SourceRead(BaseModel):
+    id: str
+    type: SourceType
+    original_name: str
+    content_text: str
+    file_path: Optional[str]
+    transcript: Optional[str]
+    parser_version: str
+    model_profile_id: Optional[str]
+    imported_at: datetime
+
+
+class EventCreate(BaseModel):
+    title: str
+    issued_at: datetime
+    deadline_at: datetime
+    start_at: Optional[datetime] = None
+    status: EventStatus = EventStatus.pending
+    priority: Priority = Priority.normal
+    tag_id: Optional[str] = None
+    source_id: Optional[str] = None
+    confidence: float = 0
+    extraction_method: ExtractionMethod = ExtractionMethod.manual
+    location: Optional[str] = None
+    participants: list[str] = Field(default_factory=list)
+    source_quote: Optional[str] = None
+    warnings: list[str] = Field(default_factory=list)
+    notes: Optional[str] = None
+    timezone: str = "Asia/Shanghai"
+
+
+class EventUpdate(BaseModel):
+    title: Optional[str] = None
+    issued_at: Optional[datetime] = None
+    deadline_at: Optional[datetime] = None
+    start_at: Optional[datetime] = None
+    status: Optional[EventStatus] = None
+    priority: Optional[Priority] = None
+    tag_id: Optional[str] = None
+    confidence: Optional[float] = None
+    extraction_method: Optional[ExtractionMethod] = None
+    location: Optional[str] = None
+    participants: Optional[list[str]] = None
+    source_quote: Optional[str] = None
+    warnings: Optional[list[str]] = None
+    notes: Optional[str] = None
+
+
+class EventRead(BaseModel):
+    id: str
+    title: str
+    issued_at: datetime
+    deadline_at: datetime
+    start_at: Optional[datetime]
+    status: EventStatus
+    priority: Priority
+    tag_id: Optional[str]
+    source_id: Optional[str]
+    confidence: float
+    extraction_method: ExtractionMethod
+    location: Optional[str]
+    participants: list[str]
+    source_quote: Optional[str]
+    warnings: list[str]
+    notes: Optional[str]
+    timezone: str
+    created_at: datetime
+    updated_at: datetime
+    remaining_seconds: int
+    urgency_level: str
+    urgency_score: int
+
+
+class ModelProfileCreate(BaseModel):
+    name: str
+    provider: str = "deepseek"
+    base_url: str = "https://api.deepseek.com"
+    model_id: str = "deepseek-chat"
+    api_key: str = ""
+    supports_text: bool = True
+    supports_vision: bool = False
+    supports_audio: bool = False
+    supports_json: bool = True
+    is_default: bool = False
+    timeout_seconds: int = 60
+    temperature: float = 0.1
+
+
+class ModelProfileUpdate(BaseModel):
+    name: Optional[str] = None
+    provider: Optional[str] = None
+    base_url: Optional[str] = None
+    model_id: Optional[str] = None
+    api_key: Optional[str] = None
+    supports_text: Optional[bool] = None
+    supports_vision: Optional[bool] = None
+    supports_audio: Optional[bool] = None
+    supports_json: Optional[bool] = None
+    is_default: Optional[bool] = None
+    timeout_seconds: Optional[int] = None
+    temperature: Optional[float] = None
+
+
+class ModelProfileRead(BaseModel):
+    id: str
+    name: str
+    provider: str
+    base_url: str
+    model_id: str
+    api_key_configured: bool
+    supports_text: bool
+    supports_vision: bool
+    supports_audio: bool
+    supports_json: bool
+    is_default: bool
+    timeout_seconds: int
+    temperature: float
+    created_at: datetime
+    updated_at: datetime
+
+
+class ExtractTextRequest(BaseModel):
+    content: str
+    source_name: str = "Pasted notification"
+    source_time: Optional[datetime] = None
+    model_profile_id: Optional[str] = None
+    create_events: bool = False
+
+
+class ExtractedEventDraft(BaseModel):
+    title: str
+    issued_at: Optional[datetime]
+    deadline_at: Optional[datetime]
+    start_at: Optional[datetime] = None
+    tag_suggestion: Optional[dict[str, Optional[str]]] = None
+    priority: Priority = Priority.normal
+    location: Optional[str] = None
+    participants: list[str] = Field(default_factory=list)
+    notes: Optional[str] = None
+    confidence: dict[str, float] = Field(default_factory=dict)
+    evidence: list[dict[str, Any]] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    can_create: bool = False
+    matched_tag_id: Optional[str] = None
+
+
+class ExtractResponse(BaseModel):
+    source: SourceRead
+    method: ExtractionMethod
+    drafts: list[ExtractedEventDraft]
+    created_events: list[EventRead] = Field(default_factory=list)
+    raw_output: Optional[str] = None
+    fallback_used: bool = False
+    warnings: list[str] = Field(default_factory=list)
+
+
+class StatsRead(BaseModel):
+    total: int
+    pending: int
+    done: int
+    overdue: int
+    due_today: int
+    due_soon: int
+    low_confidence: int

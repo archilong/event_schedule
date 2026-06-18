@@ -1,0 +1,11 @@
+services:
+  backend:
+    build:
+      context: ../backend
+    restart: unless-stopped
+    env_file:
+      - ./backend.env
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/data

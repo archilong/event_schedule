@@ -1,0 +1,114 @@
+export type EventStatus = "pending" | "in_progress" | "done" | "archived" | "trashed";
+export type Priority = "low" | "normal" | "high" | "urgent";
+
+export interface Tag {
+  id: string;
+  name: string;
+  color: string;
+  parent_id: string | null;
+  deleted_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EventItem {
+  id: string;
+  title: string;
+  issued_at: string;
+  deadline_at: string;
+  start_at: string | null;
+  status: EventStatus;
+  priority: Priority;
+  tag_id: string | null;
+  source_id: string | null;
+  confidence: number;
+  extraction_method: string;
+  location: string | null;
+  participants: string[];
+  source_quote: string | null;
+  warnings: string[];
+  notes: string | null;
+  timezone: string;
+  created_at: string;
+  updated_at: string;
+  remaining_seconds: number;
+  urgency_level: string;
+  urgency_score: number;
+}
+
+export interface Source {
+  id: string;
+  type: "text" | "image" | "document" | "audio" | "manual";
+  original_name: string;
+  content_text: string;
+  file_path: string | null;
+  transcript: string | null;
+  parser_version: string;
+  model_profile_id: string | null;
+  imported_at: string;
+}
+
+export interface ModelProfile {
+  id: string;
+  name: string;
+  provider: string;
+  base_url: string;
+  model_id: string;
+  api_key_configured: boolean;
+  supports_text: boolean;
+  supports_vision: boolean;
+  supports_audio: boolean;
+  supports_json: boolean;
+  is_default: boolean;
+  timeout_seconds: number;
+  temperature: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Draft {
+  title: string;
+  issued_at: string | null;
+  deadline_at: string | null;
+  start_at: string | null;
+  tag_suggestion: { parent?: string | null; child?: string | null } | null;
+  priority: Priority;
+  location: string | null;
+  participants: string[];
+  notes: string | null;
+  confidence: Record<string, number>;
+  evidence: Array<Record<string, unknown>>;
+  warnings: string[];
+  can_create: boolean;
+  matched_tag_id: string | null;
+}
+
+export interface ExtractResponse {
+  source: Source;
+  method: string;
+  drafts: Draft[];
+  created_events: EventItem[];
+  raw_output: string | null;
+  fallback_used: boolean;
+  warnings: string[];
+}
+
+export interface Stats {
+  total: number;
+  pending: number;
+  done: number;
+  overdue: number;
+  due_today: number;
+  due_soon: number;
+  low_confidence: number;
+}
+
+export interface AuthUser {
+  id: string;
+  username: string;
+}
+
+export interface AuthResponse {
+  token: string;
+  user: AuthUser;
+}

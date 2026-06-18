@@ -1,0 +1,14 @@
+[Unit]
+Description=Event Schedule FastAPI backend
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/event-schedule/backend
+EnvironmentFile=/opt/event-schedule/backend.env
+ExecStart=/opt/event-schedule/backend/.venv/bin/python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
