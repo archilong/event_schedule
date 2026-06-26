@@ -74,7 +74,11 @@ def seed_user_workspace(session: Session, user: User) -> None:
         )
     else:
         changed = False
-        if kimi_profile.base_url in {"https://api.moonshot.cn", "https://api.moonshot.cn/v1"}:
+        if kimi_profile.base_url in {
+            "https://api.moonshot.ai",
+            "https://api.moonshot.ai/v1",
+            "https://api.moonshot.cn",
+        }:
             kimi_profile.base_url = settings.kimi_base_url
             changed = True
         if kimi_profile.model_id == "kimi-k2-0711-preview":

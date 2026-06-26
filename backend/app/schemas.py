@@ -11,6 +11,11 @@ class LoginRequest(BaseModel):
     password: str
 
 
+class ChangePasswordRequest(BaseModel):
+    current_password: str
+    new_password: str
+
+
 class AuthUserRead(BaseModel):
     id: str
     username: str
@@ -19,6 +24,54 @@ class AuthUserRead(BaseModel):
 class AuthResponse(BaseModel):
     token: str
     user: AuthUserRead
+
+
+class AdminLoginResponse(BaseModel):
+    token: str
+    username: str
+
+
+class AdminOverviewRead(BaseModel):
+    users: int
+    events: int
+    pending_events: int
+    overdue_events: int
+    sources: int
+    model_profiles: int
+
+
+class AdminUserSummaryRead(BaseModel):
+    id: str
+    username: str
+    created_at: datetime
+    updated_at: datetime
+    event_count: int
+    pending_count: int
+    overdue_count: int
+    done_count: int
+    trashed_count: int
+    tag_count: int
+    source_count: int
+    model_count: int
+    last_event_at: Optional[datetime] = None
+
+
+class AdminUserCreate(BaseModel):
+    username: str
+    password: str
+    seed_workspace: bool = True
+
+
+class AdminUserUpdate(BaseModel):
+    username: Optional[str] = None
+
+
+class AdminPasswordResetRequest(BaseModel):
+    password: Optional[str] = None
+
+
+class AdminPasswordResetResponse(BaseModel):
+    password: str
 
 
 class TagCreate(BaseModel):
@@ -162,6 +215,13 @@ class ModelProfileRead(BaseModel):
     temperature: float
     created_at: datetime
     updated_at: datetime
+
+
+class AdminUserDetailRead(AdminUserSummaryRead):
+    recent_events: list[EventRead] = Field(default_factory=list)
+    tags: list[TagRead] = Field(default_factory=list)
+    models: list[ModelProfileRead] = Field(default_factory=list)
+    sources: list[SourceRead] = Field(default_factory=list)
 
 
 class ExtractTextRequest(BaseModel):

@@ -1,0 +1,1518 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>事件计划运营后台</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --ink: #1f2529;
+        --muted: #667078;
+        --faint: #9ba5ad;
+        --page: #f4f6f8;
+        --panel: #ffffff;
+        --rail: #20272d;
+        --rail-soft: #2b343c;
+        --line: #dde4ea;
+        --line-strong: #c5d0d8;
+        --blue: #1f6feb;
+        --green: #24835b;
+        --amber: #b56b00;
+        --red: #c93d38;
+        --cyan: #0d8296;
+        --shadow: 0 16px 38px rgba(24, 35, 46, 0.1);
+      }
+
+      * { box-sizing: border-box; }
+
+      html,
+      body,
+      #app {
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+      }
+
+      body {
+        margin: 0;
+        color: var(--ink);
+        background: var(--page);
+        font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+        overflow: hidden;
+      }
+
+      button,
+      input,
+      select,
+      textarea { font: inherit; }
+
+      button { cursor: pointer; }
+
+      h1,
+      h2,
+      h3,
+      p { margin: 0; }
+
+      .login-shell {
+        display: grid;
+        grid-template-columns: minmax(320px, 430px) minmax(0, 1fr);
+        min-height: 100vh;
+        background:
+          linear-gradient(90deg, rgba(32, 39, 45, 0.96), rgba(32, 39, 45, 0.86)),
+          repeating-linear-gradient(135deg, rgba(255,255,255,0.08) 0 1px, transparent 1px 14px);
+      }
+
+      .login-panel {
+        display: grid;
+        align-content: center;
+        gap: 20px;
+        padding: 40px;
+        background: #fff;
+      }
+
+      .login-visual {
+        display: grid;
+        align-content: center;
+        gap: 22px;
+        padding: 54px;
+        color: #fff;
+      }
+
+      .signal-board {
+        display: grid;
+        grid-template-columns: repeat(12, 1fr);
+        gap: 8px;
+        max-width: 690px;
+      }
+
+      .signal-board span {
+        height: 42px;
+        border: 1px solid rgba(255,255,255,0.14);
+        border-radius: 6px;
+        background: rgba(255,255,255,0.08);
+      }
+
+      .signal-board span:nth-child(4n) { background: rgba(31, 111, 235, 0.42); }
+      .signal-board span:nth-child(7n) { background: rgba(36, 131, 91, 0.36); }
+
+      .brand-lockup,
+      .workspace-title {
+        display: flex;
+        gap: 12px;
+        align-items: center;
+        min-width: 0;
+      }
+
+      .brand-mark {
+        display: grid;
+        place-items: center;
+        width: 38px;
+        height: 38px;
+        flex: 0 0 auto;
+        border-radius: 8px;
+        color: #fff;
+        background: var(--blue);
+        font-weight: 800;
+      }
+
+      .brand-lockup strong,
+      .workspace-title strong {
+        display: block;
+        font-size: 18px;
+      }
+
+      .subtle,
+      .brand-lockup span,
+      .workspace-title span {
+        color: var(--muted);
+        font-size: 12px;
+      }
+
+      .rail .brand-lockup span { color: #aeb9c2; }
+      .login-panel .brand-mark { background: var(--rail); }
+
+      .stack,
+      .login-form {
+        display: grid;
+        gap: 12px;
+      }
+
+      label {
+        display: grid;
+        gap: 6px;
+        color: #3d464d;
+        font-size: 13px;
+        font-weight: 650;
+      }
+
+      input,
+      select,
+      textarea {
+        width: 100%;
+        min-height: 38px;
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        padding: 8px 10px;
+        color: var(--ink);
+        background: #fff;
+        outline: none;
+      }
+
+      textarea {
+        min-height: 88px;
+        resize: vertical;
+      }
+
+      input:focus,
+      select:focus,
+      textarea:focus {
+        border-color: var(--blue);
+        box-shadow: 0 0 0 3px rgba(31,111,235,0.12);
+      }
+
+      .primary,
+      .secondary,
+      .danger,
+      .ghost,
+      .nav-item,
+      .subnav-item {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 7px;
+        min-height: 34px;
+        border: 1px solid transparent;
+        border-radius: 7px;
+        padding: 0 12px;
+        font-weight: 750;
+        white-space: nowrap;
+      }
+
+      .primary { color: #fff; background: var(--blue); }
+      .secondary { color: var(--ink); background: #fff; border-color: var(--line); }
+      .danger { color: #fff; background: var(--red); }
+      .ghost { color: #dce5ec; background: transparent; border-color: rgba(255,255,255,0.14); }
+      .primary:disabled,
+      .secondary:disabled,
+      .danger:disabled { cursor: not-allowed; opacity: 0.55; }
+
+      .button-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+      }
+
+      .error-line {
+        min-height: 20px;
+        color: var(--red);
+        font-size: 13px;
+      }
+
+      .admin-shell {
+        display: grid;
+        grid-template-columns: 230px minmax(0, 1fr) 390px;
+        width: 100vw;
+        height: 100vh;
+        overflow: hidden;
+      }
+
+      .rail {
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+        height: 100vh;
+        min-height: 0;
+        overflow: hidden;
+        padding: 16px 12px;
+        color: #edf4f8;
+        background: var(--rail);
+      }
+
+      .main-nav {
+        display: grid;
+        gap: 6px;
+        min-height: 0;
+        overflow: auto;
+      }
+
+      .nav-item {
+        justify-content: flex-start;
+        width: 100%;
+        color: #dce5ec;
+        background: transparent;
+        border-color: transparent;
+        text-align: left;
+      }
+
+      .nav-item.active,
+      .nav-item:hover {
+        color: #fff;
+        background: var(--rail-soft);
+      }
+
+      .rail-footer {
+        display: grid;
+        gap: 8px;
+        margin-top: auto;
+      }
+
+      .workspace {
+        display: grid;
+        grid-template-rows: auto auto minmax(0, 1fr);
+        gap: 14px;
+        min-width: 0;
+        min-height: 0;
+        height: 100vh;
+        overflow: hidden;
+        padding: 18px;
+      }
+
+      .topbar {
+        display: flex;
+        justify-content: space-between;
+        gap: 14px;
+        align-items: center;
+      }
+
+      .workspace-title .brand-mark { background: var(--cyan); }
+
+      .stats-grid {
+        display: grid;
+        grid-template-columns: repeat(6, minmax(0, 1fr));
+        gap: 10px;
+      }
+
+      .stat,
+      .panel,
+      .inspector,
+      .card {
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--panel);
+        box-shadow: var(--shadow);
+      }
+
+      .stat {
+        display: grid;
+        gap: 6px;
+        min-height: 78px;
+        padding: 12px;
+      }
+
+      .stat span { color: var(--muted); font-size: 12px; }
+      .stat strong { font-size: 24px; line-height: 1; }
+
+      .panel {
+        display: grid;
+        grid-template-rows: auto minmax(0, 1fr);
+        min-height: 0;
+        height: 100%;
+        overflow: hidden;
+      }
+
+      .user-management-panel {
+        grid-template-rows: auto auto minmax(0, 1fr);
+      }
+
+      .panel-head,
+      .section-head,
+      .inspector-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        border-bottom: 1px solid var(--line);
+        padding: 12px 14px;
+      }
+
+      .panel-head h2,
+      .section-head h3,
+      .inspector-head h2 { font-size: 15px; }
+
+      .toolbar {
+        display: grid;
+        grid-template-columns: minmax(200px, 1fr) 150px 150px auto;
+        gap: 8px;
+        padding: 12px 14px;
+        border-bottom: 1px solid var(--line);
+        background: #fbfcfd;
+      }
+
+      .table-wrap {
+        min-height: 0;
+        overflow: auto;
+      }
+
+      .card > .table-wrap {
+        height: 100%;
+      }
+
+      table {
+        width: 100%;
+        border-collapse: collapse;
+      }
+
+      th,
+      td {
+        border-bottom: 1px solid var(--line);
+        padding: 10px 12px;
+        text-align: left;
+        vertical-align: middle;
+        font-size: 13px;
+      }
+
+      th {
+        position: sticky;
+        top: 0;
+        z-index: 1;
+        color: var(--muted);
+        background: #f8fafb;
+        font-weight: 800;
+      }
+
+      tr { cursor: pointer; }
+      tr:hover td,
+      tr.active td { background: #eef5ff; }
+
+      .check-cell {
+        width: 42px;
+        text-align: center;
+      }
+
+      .check-cell input {
+        width: 16px;
+        min-height: 16px;
+      }
+
+      .name-cell strong {
+        display: block;
+        max-width: 240px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .badge,
+      .status-pill,
+      .priority-pill {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 22px;
+        border-radius: 999px;
+        padding: 0 8px;
+        color: var(--ink);
+        background: #edf2f5;
+        font-size: 12px;
+        font-weight: 750;
+      }
+
+      .badge.hot,
+      .priority-pill.urgent { color: var(--red); background: #ffeceb; }
+      .badge.warn,
+      .priority-pill.high { color: var(--amber); background: #fff3df; }
+      .badge.ok,
+      .status-pill.done { color: var(--green); background: #e8f4ee; }
+      .status-pill.in_progress { color: var(--blue); background: #e8f0ff; }
+      .status-pill.archived,
+      .status-pill.trashed { color: var(--muted); background: #eef1f3; }
+
+      .overview-grid {
+        display: grid;
+        grid-template-columns: 1.1fr 0.9fr;
+        grid-auto-rows: minmax(220px, 1fr);
+        gap: 12px;
+        padding: 14px;
+        min-height: 0;
+        overflow: auto;
+      }
+
+      .card {
+        display: grid;
+        grid-template-rows: auto minmax(0, 1fr);
+        min-height: 0;
+        box-shadow: none;
+        overflow: hidden;
+      }
+
+      .card-body {
+        display: grid;
+        align-content: start;
+        gap: 10px;
+        min-height: 0;
+        overflow: auto;
+        padding: 12px;
+      }
+
+      .rank-row {
+        display: grid;
+        grid-template-columns: 28px 1fr auto;
+        gap: 10px;
+        align-items: center;
+        min-height: 34px;
+      }
+
+      .rank-index {
+        display: grid;
+        place-items: center;
+        width: 24px;
+        height: 24px;
+        border-radius: 6px;
+        color: #fff;
+        background: var(--rail);
+        font-size: 12px;
+        font-weight: 800;
+      }
+
+      .bar {
+        height: 8px;
+        border-radius: 999px;
+        background: #edf2f5;
+        overflow: hidden;
+      }
+
+      .bar span {
+        display: block;
+        height: 100%;
+        border-radius: inherit;
+        background: var(--blue);
+      }
+
+      .inspector {
+        display: grid;
+        grid-template-rows: auto minmax(0, 1fr);
+        height: 100vh;
+        min-height: 0;
+        overflow: hidden;
+        border-radius: 0;
+        border-top: 0;
+        border-right: 0;
+        border-bottom: 0;
+        box-shadow: none;
+      }
+
+      .inspector-body {
+        display: grid;
+        align-content: start;
+        gap: 12px;
+        overflow: auto;
+        min-height: 0;
+        padding: 14px;
+      }
+
+      .subnav {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+      }
+
+      .subnav-item {
+        color: var(--ink);
+        background: #fff;
+        border-color: var(--line);
+      }
+
+      .subnav-item.active {
+        color: #fff;
+        background: var(--blue);
+        border-color: var(--blue);
+      }
+
+      .section {
+        display: grid;
+        gap: 10px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 12px;
+        background: #fff;
+      }
+
+      .form-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+      }
+
+      .form-grid .full { grid-column: 1 / -1; }
+
+      .secret-box,
+      .backup-box {
+        display: grid;
+        gap: 8px;
+        border: 1px dashed var(--line-strong);
+        border-radius: 8px;
+        padding: 10px;
+        background: #f8fafb;
+      }
+
+      .secret-box code,
+      .backup-box code {
+        overflow-wrap: anywhere;
+        font-size: 13px;
+      }
+
+      .backup-line {
+        display: grid;
+        gap: 3px;
+      }
+
+      .backup-line span {
+        color: var(--muted);
+        font-size: 12px;
+      }
+
+      .empty {
+        display: grid;
+        place-items: center;
+        min-height: 180px;
+        color: var(--muted);
+      }
+
+      .toast {
+        position: fixed;
+        right: 18px;
+        bottom: 18px;
+        z-index: 20;
+        max-width: 430px;
+        border-radius: 8px;
+        padding: 12px 14px;
+        color: #fff;
+        background: var(--rail);
+        box-shadow: var(--shadow);
+        font-size: 13px;
+      }
+
+      .toast.error { background: var(--red); }
+      .hide { display: none !important; }
+
+      @media (max-width: 1280px) {
+        .admin-shell {
+          grid-template-columns: 210px minmax(0, 1fr);
+        }
+        .inspector {
+          grid-column: auto;
+          border-left: 1px solid var(--line);
+          border-top: 0;
+        }
+      }
+
+      @media (max-width: 880px) {
+        .login-shell { display: block; }
+        .admin-shell {
+          grid-template-columns: 180px minmax(0, 1fr);
+        }
+        .login-visual { display: none; }
+        .stats-grid,
+        .overview-grid,
+        .form-grid { grid-template-columns: 1fr; }
+        .toolbar { grid-template-columns: 1fr; }
+        .rail { min-height: 0; }
+        .inspector { display: none; }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script>
+      const TOKEN_KEY = "event_schedule_admin_token";
+      const API = `${location.origin}/admin/api`;
+      const app = document.getElementById("app");
+
+      const state = {
+        token: localStorage.getItem(TOKEN_KEY) || "",
+        admin: null,
+        activeView: "overview",
+        userAction: "create",
+        overview: null,
+        users: [],
+        selectedUser: null,
+        selectedUserIds: new Set(),
+        events: [],
+        selectedEvent: null,
+        q: "",
+        userSort: "activity",
+        userOrder: "desc",
+        eventQ: "",
+        eventStatus: "",
+        passwordResult: "",
+        backupResult: null,
+        busy: false,
+      };
+
+      const navItems = [
+        ["overview", "数据总览"],
+        ["users", "用户管理"],
+        ["backup", "数据备份"],
+      ];
+
+      const userActions = [
+        ["create", "新增用户"],
+        ["delete", "删除用户"],
+        ["password", "修改用户密码"],
+        ["events", "查看用户事项"],
+      ];
+
+      const statusLabel = {
+        pending: "待处理",
+        in_progress: "进行中",
+        done: "已完成",
+        archived: "已归档",
+        trashed: "回收站",
+      };
+
+      const priorityLabel = {
+        low: "低",
+        normal: "普通",
+        high: "高",
+        urgent: "紧急",
+      };
+
+      function escapeHtml(value) {
+        return String(value ?? "")
+          .replaceAll("&", "&amp;")
+          .replaceAll("<", "&lt;")
+          .replaceAll(">", "&gt;")
+          .replaceAll('"', "&quot;")
+          .replaceAll("'", "&#039;");
+      }
+
+      function jsonHeaders() {
+        return {
+          "Content-Type": "application/json",
+          ...(state.token ? { Authorization: `Bearer ${state.token}` } : {}),
+        };
+      }
+
+      async function request(path, options = {}) {
+        const response = await fetch(`${API}${path}`, {
+          ...options,
+          headers: { ...jsonHeaders(), ...(options.headers || {}) },
+        });
+        if (!response.ok) {
+          const text = await response.text();
+          let detail = text;
+          try { detail = JSON.parse(text).detail || text; } catch { detail = text || response.statusText; }
+          throw new Error(detail);
+        }
+        if (response.status === 204) return null;
+        return response.json();
+      }
+
+      function toast(message, isError = false) {
+        const node = document.createElement("div");
+        node.className = `toast${isError ? " error" : ""}`;
+        node.textContent = message;
+        document.body.appendChild(node);
+        window.setTimeout(() => node.remove(), 3600);
+      }
+
+      async function bootstrap() {
+        if (!state.token) {
+          renderLogin();
+          return;
+        }
+        try {
+          state.admin = await request("/me");
+          await loadAll();
+        } catch {
+          state.token = "";
+          localStorage.removeItem(TOKEN_KEY);
+          renderLogin();
+        }
+      }
+
+      async function loadAll(keepSelection = true) {
+        state.busy = true;
+        renderShell();
+        try {
+          const [overview, users] = await Promise.all([
+            request("/overview"),
+            request(`/users${state.q ? `?q=${encodeURIComponent(state.q)}` : ""}`),
+          ]);
+          state.overview = overview;
+          state.users = users;
+          pruneSelection();
+          const currentId = keepSelection ? state.selectedUser?.id : null;
+          const next = users.find((user) => user.id === currentId) || users[0] || null;
+          if (next) await selectUser(next.id, false);
+          else {
+            state.selectedUser = null;
+            state.events = [];
+            state.selectedEvent = null;
+          }
+        } catch (error) {
+          toast(error.message || "加载失败", true);
+        } finally {
+          state.busy = false;
+          renderShell();
+        }
+      }
+
+      async function selectUser(userId, rerender = true) {
+        state.selectedUser = await request(`/users/${encodeURIComponent(userId)}`);
+        await loadEvents(false);
+        if (rerender) renderShell();
+      }
+
+      async function loadEvents(rerender = true) {
+        if (!state.selectedUser) return;
+        const params = new URLSearchParams();
+        if (state.eventStatus) params.set("status", state.eventStatus);
+        if (state.eventQ) params.set("q", state.eventQ);
+        state.events = await request(`/users/${encodeURIComponent(state.selectedUser.id)}/events?${params.toString()}`);
+        state.selectedEvent = state.events.find((event) => event.id === state.selectedEvent?.id) || state.events[0] || null;
+        if (rerender) renderShell();
+      }
+
+      function pruneSelection() {
+        const validIds = new Set(state.users.map((user) => user.id));
+        state.selectedUserIds = new Set([...state.selectedUserIds].filter((id) => validIds.has(id)));
+      }
+
+      function sortedUsers() {
+        const users = [...state.users];
+        const direction = state.userOrder === "asc" ? 1 : -1;
+        const valueFor = (user) => {
+          if (state.userSort === "username") return user.username || "";
+          if (state.userSort === "events") return user.event_count || 0;
+          if (state.userSort === "overdue") return user.overdue_count || 0;
+          if (state.userSort === "created") return new Date(user.created_at || 0).getTime();
+          return new Date(user.last_event_at || user.updated_at || user.created_at || 0).getTime();
+        };
+        users.sort((left, right) => {
+          const leftValue = valueFor(left);
+          const rightValue = valueFor(right);
+          if (typeof leftValue === "string") return leftValue.localeCompare(rightValue, "zh-CN") * direction;
+          return (leftValue - rightValue) * direction;
+        });
+        return users;
+      }
+
+      function renderLogin() {
+        app.innerHTML = `
+          <main class="login-shell">
+            <section class="login-panel">
+              <div class="brand-lockup">
+                <div class="brand-mark">E</div>
+                <div><strong>事件计划</strong><span>运营管理后台</span></div>
+              </div>
+              <div class="stack">
+                <h1>管理员登录</h1>
+                <p class="subtle">账号信息由云端环境变量控制。</p>
+              </div>
+              <form class="login-form" id="login-form">
+                <label>管理账号<input id="login-username" value="admin" autocomplete="username" /></label>
+                <label>管理密码<input id="login-password" type="password" autocomplete="current-password" /></label>
+                <p class="error-line" id="login-error"></p>
+                <button class="primary" id="login-submit">进入后台</button>
+              </form>
+            </section>
+            <section class="login-visual" aria-hidden="true">
+              <div class="stack">
+                <h1>Operations Console</h1>
+                <p>Accounts, activity, events and offsite backups stay in one controlled surface.</p>
+              </div>
+              <div class="signal-board">${Array.from({ length: 72 }, () => "<span></span>").join("")}</div>
+            </section>
+          </main>
+        `;
+        byId("login-form").addEventListener("submit", login);
+      }
+
+      async function login(event) {
+        event.preventDefault();
+        const submit = byId("login-submit");
+        const error = byId("login-error");
+        submit.disabled = true;
+        error.textContent = "";
+        try {
+          const response = await request("/login", {
+            method: "POST",
+            body: JSON.stringify({
+              username: byId("login-username").value,
+              password: byId("login-password").value,
+            }),
+          });
+          state.token = response.token;
+          state.admin = { username: response.username };
+          localStorage.setItem(TOKEN_KEY, state.token);
+          await loadAll(false);
+        } catch (err) {
+          error.textContent = err.message || "登录失败";
+        } finally {
+          submit.disabled = false;
+        }
+      }
+
+      function renderShell() {
+        if (!state.token) {
+          renderLogin();
+          return;
+        }
+        app.innerHTML = `
+          <main class="admin-shell">
+            <aside class="rail">
+              <div class="brand-lockup">
+                <div class="brand-mark">E</div>
+                <div><strong>运营后台</strong><span>${escapeHtml(state.admin?.username || "admin")}</span></div>
+              </div>
+              <nav class="main-nav">
+                ${navItems.map(([id, label]) => `
+                  <button class="nav-item ${state.activeView === id ? "active" : ""}" data-view="${id}">${label}</button>
+                `).join("")}
+              </nav>
+              <div class="rail-footer">
+                <button class="ghost" id="refresh-all">刷新数据</button>
+                <button class="ghost" id="logout">退出登录</button>
+              </div>
+            </aside>
+            <section class="workspace">
+              ${renderTopbar()}
+              ${renderStats()}
+              ${renderMainPanel()}
+            </section>
+            <aside class="inspector">
+              ${renderInspector()}
+            </aside>
+          </main>
+        `;
+        bindShell();
+      }
+
+      function renderTopbar() {
+        const title = navItems.find(([id]) => id === state.activeView)?.[1] || "运营后台";
+        const caption = state.activeView === "overview"
+          ? "集中查看所有用户的数据情况"
+          : state.activeView === "users"
+            ? "列表管理用户、事项和密码"
+            : "同步用户数据到异地备份";
+        return `
+          <div class="topbar">
+            <div class="workspace-title">
+              <div class="brand-mark">${title.slice(0, 1)}</div>
+              <div><strong>${title}</strong><span>${caption}</span></div>
+            </div>
+            <div class="button-row">
+              ${state.activeView === "backup" ? `<button class="primary" id="backup-now">立即异地备份</button>` : ""}
+              ${state.activeView === "users" ? `<button class="primary" id="focus-create">新增用户</button>` : ""}
+            </div>
+          </div>
+        `;
+      }
+
+      function renderStats() {
+        const overview = state.overview || {};
+        const activeUsers = state.users.filter((user) => user.pending_count > 0 || user.last_event_at).length;
+        const items = [
+          ["用户总数", overview.users ?? 0],
+          ["活跃用户", activeUsers],
+          ["事件总数", overview.events ?? 0],
+          ["待处理事件", overview.pending_events ?? 0],
+          ["逾期事件", overview.overdue_events ?? 0],
+          ["资料来源", overview.sources ?? 0],
+        ];
+        return `
+          <section class="stats-grid">
+            ${items.map(([label, value]) => `<article class="stat"><span>${label}</span><strong>${value}</strong></article>`).join("")}
+          </section>
+        `;
+      }
+
+      function renderMainPanel() {
+        if (state.activeView === "overview") return renderOverviewPanel();
+        if (state.activeView === "backup") return renderBackupPanel();
+        return renderUserManagementPanel();
+      }
+
+      function renderOverviewPanel() {
+        const users = sortedUsers();
+        const maxEvents = Math.max(1, ...users.map((user) => user.event_count || 0));
+        const maxActivity = Math.max(1, ...users.map(activityScore));
+        return `
+          <section class="panel">
+            <div class="panel-head">
+              <h2>数据查看面板</h2>
+              <span class="subtle">覆盖 ${state.users.length} 个用户</span>
+            </div>
+            <div class="overview-grid">
+              <article class="card">
+                <div class="section-head"><h3>用户活跃度</h3><span class="subtle">按待办、事件、最近更新时间估算</span></div>
+                <div class="card-body">
+                  ${users.slice(0, 10).map((user, index) => `
+                    <div class="rank-row" data-user-row="${escapeHtml(user.id)}">
+                      <span class="rank-index">${index + 1}</span>
+                      <div>
+                        <strong>${escapeHtml(user.username)}</strong>
+                        <div class="bar"><span style="width:${Math.max(4, activityScore(user) / maxActivity * 100)}%"></span></div>
+                      </div>
+                      <span class="badge ${user.overdue_count ? "warn" : "ok"}">${activityScore(user)}</span>
+                    </div>
+                  `).join("") || `<div class="empty">暂无用户数据</div>`}
+                </div>
+              </article>
+              <article class="card">
+                <div class="section-head"><h3>事件集中度</h3><span class="subtle">按事件总数排序</span></div>
+                <div class="card-body">
+                  ${[...state.users].sort((a, b) => (b.event_count || 0) - (a.event_count || 0)).slice(0, 10).map((user, index) => `
+                    <div class="rank-row" data-user-row="${escapeHtml(user.id)}">
+                      <span class="rank-index">${index + 1}</span>
+                      <div>
+                        <strong>${escapeHtml(user.username)}</strong>
+                        <div class="bar"><span style="width:${Math.max(4, (user.event_count || 0) / maxEvents * 100)}%"></span></div>
+                      </div>
+                      <span class="badge">${user.event_count || 0}</span>
+                    </div>
+                  `).join("") || `<div class="empty">暂无事件数据</div>`}
+                </div>
+              </article>
+              <article class="card">
+                <div class="section-head"><h3>风险账户</h3><span class="subtle">逾期与低处理量</span></div>
+                <div class="card-body">
+                  ${[...state.users].sort((a, b) => (b.overdue_count || 0) - (a.overdue_count || 0)).slice(0, 8).map((user) => `
+                    <div class="rank-row" data-user-row="${escapeHtml(user.id)}">
+                      <span class="rank-index">!</span>
+                      <strong>${escapeHtml(user.username)}</strong>
+                      <span class="badge ${user.overdue_count ? "hot" : "ok"}">${user.overdue_count || 0} 逾期</span>
+                    </div>
+                  `).join("")}
+                </div>
+              </article>
+              <article class="card">
+                <div class="section-head"><h3>全量用户列表</h3><span class="subtle">中部集中呈现</span></div>
+                ${renderUserTable(true)}
+              </article>
+            </div>
+          </section>
+        `;
+      }
+
+      function renderUserManagementPanel() {
+        return `
+          <section class="panel user-management-panel">
+            <div class="panel-head">
+              <h2>用户列表</h2>
+              <span class="subtle">已选择 ${state.selectedUserIds.size} 个</span>
+            </div>
+            ${renderUserToolbar()}
+            ${renderUserTable(false)}
+          </section>
+        `;
+      }
+
+      function renderUserToolbar() {
+        return `
+          <div class="toolbar">
+            <input id="user-search" placeholder="搜索用户" value="${escapeHtml(state.q)}" />
+            <select id="user-sort">
+              ${option("activity", "按活跃度", state.userSort)}
+              ${option("events", "按事件数", state.userSort)}
+              ${option("overdue", "按逾期数", state.userSort)}
+              ${option("created", "按创建时间", state.userSort)}
+              ${option("username", "按用户名", state.userSort)}
+            </select>
+            <select id="user-order">
+              ${option("desc", "降序", state.userOrder)}
+              ${option("asc", "升序", state.userOrder)}
+            </select>
+            <button class="secondary" id="clear-selection">清空选择</button>
+          </div>
+        `;
+      }
+
+      function renderUserTable(compact) {
+        const users = sortedUsers();
+        return `
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th class="check-cell"><input id="select-all-users" type="checkbox" ${users.length && users.every((user) => state.selectedUserIds.has(user.id)) ? "checked" : ""} /></th>
+                  <th>用户</th>
+                  <th>活跃度</th>
+                  <th>事件</th>
+                  <th>待处理</th>
+                  <th>逾期</th>
+                  ${compact ? "" : "<th>来源</th><th>最近活动</th>"}
+                </tr>
+              </thead>
+              <tbody>
+                ${users.map((user) => `
+                  <tr class="${user.id === state.selectedUser?.id ? "active" : ""}" data-user-row="${escapeHtml(user.id)}">
+                    <td class="check-cell"><input class="user-check" data-user-check="${escapeHtml(user.id)}" type="checkbox" ${state.selectedUserIds.has(user.id) ? "checked" : ""} /></td>
+                    <td class="name-cell"><strong>${escapeHtml(user.username)}</strong><span class="subtle">${escapeHtml(user.id.slice(0, 8))}</span></td>
+                    <td><span class="badge ${activityScore(user) ? "ok" : ""}">${activityScore(user)}</span></td>
+                    <td>${user.event_count || 0}</td>
+                    <td>${user.pending_count || 0}</td>
+                    <td><span class="badge ${user.overdue_count ? "hot" : ""}">${user.overdue_count || 0}</span></td>
+                    ${compact ? "" : `<td>${user.source_count || 0}</td><td>${formatDate(user.last_event_at || user.updated_at)}</td>`}
+                  </tr>
+                `).join("") || `<tr><td colspan="${compact ? 6 : 8}"><div class="empty">暂无用户</div></td></tr>`}
+              </tbody>
+            </table>
+          </div>
+        `;
+      }
+
+      function renderBackupPanel() {
+        return `
+          <section class="panel">
+            <div class="panel-head">
+              <h2>异地备份</h2>
+              <span class="subtle">同步用户、事件、标签、来源、模型配置</span>
+            </div>
+            <div class="overview-grid">
+              <article class="card">
+                <div class="section-head"><h3>备份范围</h3></div>
+                <div class="card-body">
+                  <p>用户数据会导出为 JSON，同时复制 SQLite 数据库和上传文件；如果配置了备份 Git 仓库令牌，会推送到异地仓库分支。</p>
+                  ${renderBackupResult("暂无手动备份记录")}
+                </div>
+              </article>
+              <article class="card">
+                <div class="section-head"><h3>备份数据量</h3></div>
+                <div class="card-body">
+                  ${fact("用户", state.overview?.users ?? 0)}
+                  ${fact("事件", state.overview?.events ?? 0)}
+                  ${fact("来源", state.overview?.sources ?? 0)}
+                  ${fact("模型配置", state.overview?.model_profiles ?? 0)}
+                </div>
+              </article>
+            </div>
+          </section>
+        `;
+      }
+
+      function renderInspector() {
+        if (state.activeView === "overview") {
+          return `
+            <div class="inspector-head"><h2>总览说明</h2><span class="subtle">${state.busy ? "同步中" : "已连接"}</span></div>
+            <div class="inspector-body">
+              <section class="section">
+                <div class="section-head"><h3>数据口径</h3></div>
+                <p class="subtle">活跃度由待处理数量、事件总数、最近更新时间和逾期扣分综合计算，用于快速发现高频账户和风险账户。</p>
+              </section>
+            </div>
+          `;
+        }
+        if (state.activeView === "backup") {
+          return `
+            <div class="inspector-head"><h2>备份操作</h2><span class="subtle">${state.busy ? "同步中" : "已连接"}</span></div>
+            <div class="inspector-body">
+              <section class="section">
+                <div class="section-head"><h3>同步到异地</h3></div>
+                <button class="primary" id="backup-now-side">立即异地备份</button>
+                ${renderBackupResult("尚未执行")}
+              </section>
+            </div>
+          `;
+        }
+        return `
+          <div class="inspector-head"><h2>用户操作</h2><span class="subtle">${state.busy ? "同步中" : "已连接"}</span></div>
+          <div class="inspector-body">
+            <div class="subnav">
+              ${userActions.map(([id, label]) => `<button class="subnav-item ${state.userAction === id ? "active" : ""}" data-action="${id}">${label}</button>`).join("")}
+            </div>
+            ${renderUserActionPanel()}
+          </div>
+        `;
+      }
+
+      function renderUserActionPanel() {
+        if (state.userAction === "create") return renderCreateUser();
+        if (state.userAction === "delete") return renderDeleteUsers();
+        if (state.userAction === "password") return renderPasswordPanel();
+        return renderEventsPanel();
+      }
+
+      function renderCreateUser() {
+        return `
+          <section class="section" id="new-user-section">
+            <div class="section-head"><h3>新增用户</h3></div>
+            <label>用户名<input id="new-username" /></label>
+            <label>初始密码<input id="new-password" type="text" /></label>
+            <label class="button-row">
+              <input id="seed-workspace" type="checkbox" checked style="width:16px;min-height:16px" />
+              <span>创建默认标签和模型配置</span>
+            </label>
+            <button class="primary" id="create-user">创建用户</button>
+            <div class="secret-box ${state.passwordResult ? "" : "hide"}">
+              <span class="subtle">初始密码</span>
+              <code>${escapeHtml(state.passwordResult)}</code>
+              <button class="secondary" id="copy-password">复制密码</button>
+            </div>
+          </section>
+        `;
+      }
+
+      function renderDeleteUsers() {
+        const users = selectedUsers();
+        return `
+          <section class="section">
+            <div class="section-head"><h3>删除用户</h3><span class="subtle">${users.length} 个</span></div>
+            <p class="subtle">删除会移除用户及其事项、标签、来源、模型配置。</p>
+            <div class="stack">${users.map((user) => `<span class="badge hot">${escapeHtml(user.username)}</span>`).join("") || `<span class="subtle">请先在中间列表选择用户</span>`}</div>
+            <button class="danger" id="delete-selected-users" ${users.length ? "" : "disabled"}>删除所选用户</button>
+          </section>
+        `;
+      }
+
+      function renderPasswordPanel() {
+        const user = state.selectedUser;
+        return `
+          <section class="section">
+            <div class="section-head"><h3>修改用户密码</h3><span class="subtle">${escapeHtml(user?.username || "未选择")}</span></div>
+            <label>指定新密码<input id="custom-password" type="text" placeholder="留空则自动生成" /></label>
+            <button class="primary" id="reset-password" ${user ? "" : "disabled"}>更新密码</button>
+            <div class="secret-box ${state.passwordResult ? "" : "hide"}">
+              <span class="subtle">新密码</span>
+              <code>${escapeHtml(state.passwordResult)}</code>
+              <button class="secondary" id="copy-password">复制密码</button>
+            </div>
+          </section>
+        `;
+      }
+
+      function renderEventsPanel() {
+        const user = state.selectedUser;
+        const event = state.selectedEvent;
+        return `
+          <section class="section">
+            <div class="section-head"><h3>查看用户事项</h3><span class="subtle">${escapeHtml(user?.username || "未选择")}</span></div>
+            <div class="form-grid">
+              <label class="full">搜索事项<input id="event-search" value="${escapeHtml(state.eventQ)}" placeholder="输入标题后回车" /></label>
+              <label class="full">状态筛选<select id="event-status">
+                ${option("", "全部状态", state.eventStatus)}
+                ${Object.entries(statusLabel).map(([value, label]) => option(value, label, state.eventStatus)).join("")}
+              </select></label>
+            </div>
+            <div class="stack">
+              ${state.events.slice(0, 8).map((item) => `
+                <button class="secondary" style="justify-content:flex-start" data-event-pick="${escapeHtml(item.id)}">${escapeHtml(item.title)}</button>
+              `).join("") || `<span class="subtle">当前用户暂无事项</span>`}
+            </div>
+          </section>
+          ${renderEventForm(event)}
+        `;
+      }
+
+      function renderEventForm(event) {
+        const isEdit = Boolean(event);
+        const issued = event ? toLocalInput(event.issued_at) : toLocalInput(new Date().toISOString());
+        const deadline = event ? toLocalInput(event.deadline_at) : "";
+        return `
+          <section class="section">
+            <div class="section-head"><h3>${isEdit ? "编辑事项" : "新建用户事项"}</h3></div>
+            <label>事项标题<input id="event-title" value="${escapeHtml(event?.title || "")}" /></label>
+            <div class="form-grid">
+              <label>通知时间<input id="event-issued" type="datetime-local" value="${escapeHtml(issued)}" /></label>
+              <label>截止时间<input id="event-deadline" type="datetime-local" value="${escapeHtml(deadline)}" /></label>
+              <label>状态<select id="event-edit-status">${Object.entries(statusLabel).map(([value, label]) => option(value, label, event?.status || "pending")).join("")}</select></label>
+              <label>优先级<select id="event-edit-priority">${Object.entries(priorityLabel).map(([value, label]) => option(value, label, event?.priority || "normal")).join("")}</select></label>
+            </div>
+            <label>备注<textarea id="event-notes">${escapeHtml(event?.notes || "")}</textarea></label>
+            <div class="button-row">
+              <button class="primary" id="${isEdit ? "save-event" : "create-event"}" ${state.selectedUser ? "" : "disabled"}>${isEdit ? "保存事项" : "新建事项"}</button>
+              ${isEdit ? `<button class="secondary" id="new-event-mode">切换新建</button>` : ""}
+            </div>
+          </section>
+        `;
+      }
+
+      function bindShell() {
+        document.querySelectorAll("[data-view]").forEach((button) => {
+          button.addEventListener("click", () => {
+            state.activeView = button.dataset.view;
+            state.passwordResult = "";
+            renderShell();
+          });
+        });
+        document.querySelectorAll("[data-action]").forEach((button) => {
+          button.addEventListener("click", () => {
+            state.userAction = button.dataset.action;
+            state.passwordResult = "";
+            renderShell();
+          });
+        });
+        document.querySelectorAll("[data-user-row]").forEach((row) => {
+          row.addEventListener("click", (event) => {
+            if (event.target.closest("input")) return;
+            selectUser(row.dataset.userRow).catch((error) => toast(error.message, true));
+          });
+        });
+        document.querySelectorAll("[data-user-check]").forEach((input) => {
+          input.addEventListener("click", (event) => event.stopPropagation());
+          input.addEventListener("change", () => {
+            if (input.checked) state.selectedUserIds.add(input.dataset.userCheck);
+            else state.selectedUserIds.delete(input.dataset.userCheck);
+            renderShell();
+          });
+        });
+        byId("select-all-users")?.addEventListener("change", (event) => {
+          const users = sortedUsers();
+          if (event.currentTarget.checked) users.forEach((user) => state.selectedUserIds.add(user.id));
+          else users.forEach((user) => state.selectedUserIds.delete(user.id));
+          renderShell();
+        });
+        byId("refresh-all")?.addEventListener("click", () => loadAll().catch((error) => toast(error.message, true)));
+        byId("logout")?.addEventListener("click", logout);
+        byId("focus-create")?.addEventListener("click", () => {
+          state.activeView = "users";
+          state.userAction = "create";
+          renderShell();
+          byId("new-username")?.focus();
+        });
+        byId("user-search")?.addEventListener("keydown", (event) => {
+          if (event.key === "Enter") {
+            state.q = event.currentTarget.value.trim();
+            loadAll(false).catch((error) => toast(error.message, true));
+          }
+        });
+        byId("user-sort")?.addEventListener("change", (event) => { state.userSort = event.currentTarget.value; renderShell(); });
+        byId("user-order")?.addEventListener("change", (event) => { state.userOrder = event.currentTarget.value; renderShell(); });
+        byId("clear-selection")?.addEventListener("click", () => { state.selectedUserIds.clear(); renderShell(); });
+        byId("backup-now")?.addEventListener("click", backupNow);
+        byId("backup-now-side")?.addEventListener("click", backupNow);
+        byId("create-user")?.addEventListener("click", createUser);
+        byId("delete-selected-users")?.addEventListener("click", deleteSelectedUsers);
+        byId("reset-password")?.addEventListener("click", resetPassword);
+        byId("copy-password")?.addEventListener("click", copyPassword);
+        byId("event-search")?.addEventListener("keydown", (event) => {
+          if (event.key === "Enter") {
+            state.eventQ = event.currentTarget.value.trim();
+            loadEvents().catch((error) => toast(error.message, true));
+          }
+        });
+        byId("event-status")?.addEventListener("change", (event) => {
+          state.eventStatus = event.currentTarget.value;
+          loadEvents().catch((error) => toast(error.message, true));
+        });
+        document.querySelectorAll("[data-event-pick]").forEach((button) => {
+          button.addEventListener("click", () => {
+            state.selectedEvent = state.events.find((event) => event.id === button.dataset.eventPick) || null;
+            renderShell();
+          });
+        });
+        byId("save-event")?.addEventListener("click", saveEvent);
+        byId("create-event")?.addEventListener("click", createEvent);
+        byId("new-event-mode")?.addEventListener("click", () => { state.selectedEvent = null; renderShell(); });
+      }
+
+      function byId(id) { return document.getElementById(id); }
+
+      async function logout() {
+        try { await request("/logout", { method: "POST" }); } catch {}
+        state.token = "";
+        localStorage.removeItem(TOKEN_KEY);
+        renderLogin();
+      }
+
+      async function backupNow() {
+        try {
+          state.busy = true;
+          renderShell();
+          const result = await request("/backup", { method: "POST" });
+          state.backupResult = result;
+          const gitStatus = result.git?.status;
+          if (gitStatus === "pushed") toast("备份完成，已推送到 GitHub");
+          else if (gitStatus === "unchanged") toast("备份完成，GitHub 分支已是最新");
+          else if (gitStatus === "failed") toast(result.git?.message || "本地备份完成，GitHub 推送失败", true);
+          else if (gitStatus === "skipped") toast(result.git?.message || "本地备份完成，GitHub 推送被跳过", true);
+          else toast(`备份完成：${result.path}`);
+        } catch (error) {
+          toast(error.message || "备份失败", true);
+        } finally {
+          state.busy = false;
+          renderShell();
+        }
+      }
+
+      async function createUser() {
+        try {
+          const payload = {
+            username: byId("new-username").value.trim(),
+            password: byId("new-password").value,
+            seed_workspace: byId("seed-workspace").checked,
+          };
+          const user = await request("/users", { method: "POST", body: JSON.stringify(payload) });
+          state.selectedUser = user;
+          state.selectedUserIds = new Set([user.id]);
+          state.passwordResult = payload.password;
+          toast("用户已创建");
+          await loadAll();
+          state.passwordResult = payload.password;
+          renderShell();
+        } catch (error) {
+          toast(error.message || "创建失败", true);
+        }
+      }
+
+      async function deleteSelectedUsers() {
+        const users = selectedUsers();
+        if (!users.length) return;
+        if (!confirm(`确认删除 ${users.length} 个用户及其全部数据？`)) return;
+        try {
+          for (const user of users) await request(`/users/${encodeURIComponent(user.id)}`, { method: "DELETE" });
+          state.selectedUserIds.clear();
+          state.selectedUser = null;
+          state.selectedEvent = null;
+          toast("所选用户已删除");
+          await loadAll(false);
+        } catch (error) {
+          toast(error.message || "删除失败", true);
+        }
+      }
+
+      async function resetPassword() {
+        if (!state.selectedUser) return;
+        if (!confirm(`确认修改「${state.selectedUser.username}」的登录密码？`)) return;
+        try {
+          const password = byId("custom-password").value.trim() || null;
+          const result = await request(`/users/${encodeURIComponent(state.selectedUser.id)}/reset-password`, {
+            method: "POST",
+            body: JSON.stringify({ password }),
+          });
+          state.passwordResult = result.password;
+          toast("密码已更新");
+          renderShell();
+        } catch (error) {
+          toast(error.message || "密码修改失败", true);
+        }
+      }
+
+      async function saveEvent() {
+        if (!state.selectedUser || !state.selectedEvent) return;
+        try {
+          const payload = collectEventPayload();
+          state.selectedEvent = await request(
+            `/users/${encodeURIComponent(state.selectedUser.id)}/events/${encodeURIComponent(state.selectedEvent.id)}`,
+            { method: "PATCH", body: JSON.stringify(payload) },
+          );
+          toast("事项已保存");
+          await selectUser(state.selectedUser.id);
+        } catch (error) {
+          toast(error.message || "事项保存失败", true);
+        }
+      }
+
+      async function createEvent() {
+        if (!state.selectedUser) return;
+        try {
+          const payload = collectEventPayload();
+          state.selectedEvent = await request(`/users/${encodeURIComponent(state.selectedUser.id)}/events`, {
+            method: "POST",
+            body: JSON.stringify(payload),
+          });
+          toast("事项已新建");
+          await selectUser(state.selectedUser.id);
+        } catch (error) {
+          toast(error.message || "事项新建失败", true);
+        }
+      }
+
+      function collectEventPayload() {
+        const issued = byId("event-issued")?.value;
+        const deadline = byId("event-deadline")?.value;
+        if (!deadline) throw new Error("请填写截止时间");
+        return {
+          title: byId("event-title").value.trim(),
+          issued_at: issued ? new Date(issued).toISOString() : new Date().toISOString(),
+          deadline_at: new Date(deadline).toISOString(),
+          status: byId("event-edit-status").value,
+          priority: byId("event-edit-priority").value,
+          confidence: state.selectedEvent?.confidence ?? 1,
+          extraction_method: state.selectedEvent?.extraction_method ?? "manual",
+          notes: byId("event-notes").value,
+          participants: state.selectedEvent?.participants ?? [],
+          warnings: state.selectedEvent?.warnings ?? [],
+          timezone: "Asia/Shanghai",
+        };
+      }
+
+      async function copyPassword() {
+        if (!state.passwordResult) return;
+        await navigator.clipboard.writeText(state.passwordResult);
+        toast("密码已复制");
+      }
+
+      function selectedUsers() {
+        return state.users.filter((user) => state.selectedUserIds.has(user.id));
+      }
+
+      function activityScore(user) {
+        const recent = user.last_event_at || user.updated_at || user.created_at;
+        const ageHours = recent ? Math.max(0, (Date.now() - new Date(recent).getTime()) / 3600000) : 9999;
+        const recentBonus = ageHours <= 24 ? 12 : ageHours <= 72 ? 8 : ageHours <= 168 ? 4 : 0;
+        return Math.max(0, Math.round((user.pending_count || 0) * 3 + (user.event_count || 0) * 0.8 + recentBonus - (user.overdue_count || 0) * 2));
+      }
+
+      function fact(label, value) {
+        return `<article class="stat"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></article>`;
+      }
+
+      function renderBackupResult(emptyText) {
+        const result = state.backupResult;
+        if (!result) {
+          return `
+            <div class="backup-box">
+              <div class="backup-line"><span>状态</span><code>${escapeHtml(emptyText)}</code></div>
+            </div>
+          `;
+        }
+        const git = result.git || {};
+        const cleanup = result.cleanup || {};
+        const statusText = backupStatusText(git.status);
+        return `
+          <div class="backup-box">
+            <div class="backup-line"><span>本地路径</span><code>${escapeHtml(result.path || "无")}</code></div>
+            <div class="backup-line"><span>GitHub 状态</span><code>${escapeHtml(statusText)}</code></div>
+            <div class="backup-line"><span>仓库</span><code>${escapeHtml(git.repo || "未配置")}</code></div>
+            <div class="backup-line"><span>分支</span><code>${escapeHtml(git.branch || "未配置")}</code></div>
+            ${git.commit ? `<div class="backup-line"><span>Commit</span><code>${escapeHtml(git.commit)}</code></div>` : ""}
+            <div class="backup-line"><span>备份后清理</span><code>${escapeHtml(cleanupSummary(cleanup))}</code></div>
+            ${git.message ? `<div class="backup-line"><span>说明</span><code>${escapeHtml(git.message)}</code></div>` : ""}
+          </div>
+        `;
+      }
+
+      function cleanupSummary(cleanup) {
+        return `删除录音 ${cleanup.audio_files_deleted || 0} 个，清空音频记录 ${cleanup.audio_sources_scrubbed || 0} 条，清空文本草稿 ${cleanup.text_sources_scrubbed || 0} 条，清空事项引用 ${cleanup.event_quotes_scrubbed || 0} 条，清空原始输出 ${cleanup.raw_outputs_scrubbed || 0} 条`;
+      }
+
+      function backupStatusText(status) {
+        if (status === "pushed") return "已推送";
+        if (status === "unchanged") return "已是最新";
+        if (status === "skipped") return "已跳过";
+        if (status === "failed") return "推送失败";
+        return "未知";
+      }
+
+      function option(value, label, selected) {
+        return `<option value="${escapeHtml(value)}" ${value === selected ? "selected" : ""}>${escapeHtml(label)}</option>`;
+      }
+
+      function formatDate(value) {
+        if (!value) return "无记录";
+        const date = new Date(value);
+        if (!Number.isFinite(date.getTime())) return "无记录";
+        return new Intl.DateTimeFormat("zh-CN", {
+          month: "2-digit",
+          day: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+        }).format(date);
+      }
+
+      function toLocalInput(value) {
+        if (!value) return "";
+        const date = value instanceof Date ? value : new Date(value);
+        if (!Number.isFinite(date.getTime())) return "";
+        const offset = date.getTimezoneOffset();
+        return new Date(date.getTime() - offset * 60000).toISOString().slice(0, 16);
+      }
+
+      bootstrap();
+    </script>
+  </body>
+</html>

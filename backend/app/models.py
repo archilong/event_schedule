@@ -57,6 +57,13 @@ class User(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=utc_now)
 
 
+class AuthSession(SQLModel, table=True):
+    token: str = Field(primary_key=True)
+    user_id: str = Field(foreign_key="user.id", index=True)
+    created_at: datetime = Field(default_factory=utc_now)
+    revoked_at: Optional[datetime] = Field(default=None, index=True)
+
+
 class Tag(SQLModel, table=True):
     id: str = Field(default_factory=new_id, primary_key=True)
     user_id: str = Field(default="", foreign_key="user.id", index=True)

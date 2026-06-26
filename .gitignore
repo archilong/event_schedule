@@ -2,12 +2,14 @@ node_modules/
 dist/
 output/
 .playwright-cli/
+.hf-deploy-temp-path
 
 __pycache__/
 *.py[cod]
 
 backend/event_schedule.db
 backend/uploads/
+backend/data_backups/
 
 *.log
 *.err.log

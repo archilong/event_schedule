@@ -6,13 +6,24 @@ from typing import Annotated, Optional
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from sqlmodel import Session, col, select
 
 from app.db import get_session, init_db
-from app.models import Event, EventStatus, ExtractionJob, ExtractionMethod, ModelProfile, Source, SourceType, Tag, User, utc_now
+from app.models import AuthSession, Event, EventStatus, ExtractionJob, ExtractionMethod, ModelProfile, Source, SourceType, Tag, User, utc_now
 from app.schemas import (
+    AdminLoginResponse,
+    AdminOverviewRead,
+    AdminPasswordResetRequest,
+    AdminPasswordResetResponse,
+    AdminUserCreate,
+    AdminUserDetailRead,
+    AdminUserSummaryRead,
+    AdminUserUpdate,
     AuthResponse,
     AuthUserRead,
+    ChangePasswordRequest,
     DraftCreateRequest,
     EventCreate,
     EventRead,
@@ -41,7 +52,9 @@ from app.config import get_settings
 
 SessionDep = Annotated[Session, Depends(get_session)]
 AUTH_TOKENS: dict[str, str] = {}
+ADMIN_TOKENS: set[str] = set()
 settings = get_settings()
+DEFAULT_ADMIN_PASSWORD = secrets.token_urlsafe(24)
 
 
 def _split_origins(value: str) -> list[str]:
@@ -64,6 +77,9 @@ app.add_middleware(
 )
 
 UPLOAD_DIR = Path(settings.upload_dir)
+ADMIN_STATIC_DIR = Path(__file__).parent / "admin_static"
+if ADMIN_STATIC_DIR.exists():
+    app.mount("/admin/assets", StaticFiles(directory=ADMIN_STATIC_DIR), name="admin-assets")
 
 
 @app.on_event("startup")
@@ -87,7 +103,16 @@ def root() -> dict[str, str]:
         "status": "ok",
         "health": "/health",
         "docs": "/docs",
+        "admin": "/admin",
     }
+
+
+@app.get("/admin", include_in_schema=False)
+def admin_index() -> FileResponse:
+    index = ADMIN_STATIC_DIR / "index.html"
+    if not index.exists():
+        raise HTTPException(status_code=404, detail="Admin console not bundled")
+    return FileResponse(index)
 
 
 def get_current_user(session: SessionDep, authorization: str | None = Header(default=None)) -> User:
@@ -95,6 +120,11 @@ def get_current_user(session: SessionDep, authorization: str | None = Header(def
         raise HTTPException(status_code=401, detail="请先登录")
     token = authorization.removeprefix("Bearer ").strip()
     user_id = AUTH_TOKENS.get(token)
+    if not user_id:
+        auth_session = session.get(AuthSession, token)
+        if auth_session and auth_session.revoked_at is None:
+            user_id = auth_session.user_id
+            AUTH_TOKENS[token] = user_id
     if not user_id:
         raise HTTPException(status_code=401, detail="登录已失效")
     user = session.get(User, user_id)
@@ -106,14 +136,36 @@ def get_current_user(session: SessionDep, authorization: str | None = Header(def
 CurrentUser = Annotated[User, Depends(get_current_user)]
 
 
+def get_current_admin(authorization: str | None = Header(default=None)) -> str:
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="请先登录管理后台")
+    token = authorization.removeprefix("Bearer ").strip()
+    if token not in ADMIN_TOKENS:
+        raise HTTPException(status_code=401, detail="管理登录已失效")
+    return settings.admin_username
+
+
+CurrentAdmin = Annotated[str, Depends(get_current_admin)]
+
+
+def _admin_password() -> str:
+    return settings.admin_password or DEFAULT_ADMIN_PASSWORD
+
+
+def create_auth_response(session: Session, user: User) -> AuthResponse:
+    token = secrets.token_urlsafe(32)
+    AUTH_TOKENS[token] = user.id
+    session.add(AuthSession(token=token, user_id=user.id))
+    session.commit()
+    return AuthResponse(token=token, user=AuthUserRead(id=user.id, username=user.username))
+
+
 @app.post("/auth/login", response_model=AuthResponse)
 def login(payload: LoginRequest, session: SessionDep) -> AuthResponse:
     user = session.exec(select(User).where(User.username == payload.username.strip())).first()
     if not user or not verify_password(payload.password, user.password_hash):
         raise HTTPException(status_code=401, detail="用户名或密码错误")
-    token = secrets.token_urlsafe(32)
-    AUTH_TOKENS[token] = user.id
-    return AuthResponse(token=token, user=AuthUserRead(id=user.id, username=user.username))
+    return create_auth_response(session, user)
 
 
 @app.post("/auth/register", response_model=AuthResponse)
@@ -131,14 +183,258 @@ def register(payload: LoginRequest, session: SessionDep) -> AuthResponse:
     session.commit()
     session.refresh(user)
     seed_user_workspace(session, user)
-    token = secrets.token_urlsafe(32)
-    AUTH_TOKENS[token] = user.id
-    return AuthResponse(token=token, user=AuthUserRead(id=user.id, username=user.username))
+    return create_auth_response(session, user)
 
 
 @app.get("/auth/me", response_model=AuthUserRead)
 def me(user: CurrentUser) -> AuthUserRead:
     return AuthUserRead(id=user.id, username=user.username)
+
+
+@app.post("/auth/logout")
+def logout(session: SessionDep, authorization: str | None = Header(default=None)) -> dict[str, str]:
+    if authorization and authorization.startswith("Bearer "):
+        token = authorization.removeprefix("Bearer ").strip()
+        AUTH_TOKENS.pop(token, None)
+        auth_session = session.get(AuthSession, token)
+        if auth_session and auth_session.revoked_at is None:
+            auth_session.revoked_at = utc_now()
+            session.add(auth_session)
+            session.commit()
+    return {"status": "ok"}
+
+
+@app.post("/auth/password")
+def change_password(payload: ChangePasswordRequest, session: SessionDep, user: CurrentUser) -> dict[str, str]:
+    if not verify_password(payload.current_password, user.password_hash):
+        raise HTTPException(status_code=400, detail="当前密码不正确")
+    if len(payload.new_password) < 6:
+        raise HTTPException(status_code=400, detail="新密码至少需要 6 个字符")
+    user.password_hash = hash_password(payload.new_password)
+    user.updated_at = utc_now()
+    session.add(user)
+    session.commit()
+    return {"status": "ok"}
+
+
+@app.post("/admin/api/login", response_model=AdminLoginResponse)
+def admin_login(payload: LoginRequest) -> AdminLoginResponse:
+    username_ok = secrets.compare_digest(payload.username.strip(), settings.admin_username)
+    password_ok = secrets.compare_digest(payload.password, _admin_password())
+    if not username_ok or not password_ok:
+        raise HTTPException(status_code=401, detail="管理员账号或密码错误")
+    token = secrets.token_urlsafe(32)
+    ADMIN_TOKENS.add(token)
+    return AdminLoginResponse(token=token, username=settings.admin_username)
+
+
+@app.get("/admin/api/me")
+def admin_me(admin: CurrentAdmin) -> dict[str, str]:
+    return {"username": admin}
+
+
+@app.post("/admin/api/logout")
+def admin_logout(authorization: str | None = Header(default=None)) -> dict[str, str]:
+    if authorization and authorization.startswith("Bearer "):
+        ADMIN_TOKENS.discard(authorization.removeprefix("Bearer ").strip())
+    return {"status": "ok"}
+
+
+@app.get("/admin/api/overview", response_model=AdminOverviewRead)
+def admin_overview(session: SessionDep, admin: CurrentAdmin) -> AdminOverviewRead:
+    events = list(session.exec(select(Event)).all())
+    now = datetime.now(timezone.utc)
+    return AdminOverviewRead(
+        users=len(session.exec(select(User)).all()),
+        events=len(events),
+        pending_events=sum(1 for event in events if event.status in {"pending", "in_progress"}),
+        overdue_events=sum(1 for event in events if event.status not in {"done", "trashed"} and ensure_aware(event.deadline_at) < now),
+        sources=len(session.exec(select(Source)).all()),
+        model_profiles=len(session.exec(select(ModelProfile)).all()),
+    )
+
+
+@app.get("/admin/api/users", response_model=list[AdminUserSummaryRead])
+def admin_list_users(session: SessionDep, admin: CurrentAdmin, q: Optional[str] = None) -> list[AdminUserSummaryRead]:
+    statement = select(User)
+    if q:
+        statement = statement.where(col(User.username).contains(q.strip()))
+    users = session.exec(statement.order_by(col(User.created_at).desc())).all()
+    return [_admin_user_summary(session, user) for user in users]
+
+
+@app.post("/admin/api/users", response_model=AdminUserDetailRead)
+def admin_create_user(payload: AdminUserCreate, session: SessionDep, admin: CurrentAdmin) -> AdminUserDetailRead:
+    username = payload.username.strip()
+    if len(username) < 3:
+        raise HTTPException(status_code=400, detail="用户名至少需要 3 个字符")
+    if len(payload.password) < 6:
+        raise HTTPException(status_code=400, detail="密码至少需要 6 个字符")
+    existing = session.exec(select(User).where(User.username == username)).first()
+    if existing:
+        raise HTTPException(status_code=409, detail="用户名已存在")
+    user = User(username=username, password_hash=hash_password(payload.password))
+    session.add(user)
+    session.commit()
+    session.refresh(user)
+    if payload.seed_workspace:
+        seed_user_workspace(session, user)
+    return _admin_user_detail(session, user)
+
+
+@app.get("/admin/api/users/{user_id}", response_model=AdminUserDetailRead)
+def admin_get_user(user_id: str, session: SessionDep, admin: CurrentAdmin) -> AdminUserDetailRead:
+    user = _require_admin_user(session, user_id)
+    return _admin_user_detail(session, user)
+
+
+@app.patch("/admin/api/users/{user_id}", response_model=AdminUserDetailRead)
+def admin_update_user(user_id: str, payload: AdminUserUpdate, session: SessionDep, admin: CurrentAdmin) -> AdminUserDetailRead:
+    user = _require_admin_user(session, user_id)
+    data = payload.model_dump(exclude_unset=True)
+    username = data.get("username")
+    if username is not None:
+        username = username.strip()
+        if len(username) < 3:
+            raise HTTPException(status_code=400, detail="用户名至少需要 3 个字符")
+        existing = session.exec(select(User).where(User.username == username, User.id != user.id)).first()
+        if existing:
+            raise HTTPException(status_code=409, detail="用户名已存在")
+        user.username = username
+    user.updated_at = utc_now()
+    session.add(user)
+    session.commit()
+    session.refresh(user)
+    return _admin_user_detail(session, user)
+
+
+@app.post("/admin/api/users/{user_id}/reset-password", response_model=AdminPasswordResetResponse)
+def admin_reset_user_password(
+    user_id: str,
+    payload: AdminPasswordResetRequest,
+    session: SessionDep,
+    admin: CurrentAdmin,
+) -> AdminPasswordResetResponse:
+    user = _require_admin_user(session, user_id)
+    password = payload.password or secrets.token_urlsafe(12)
+    if len(password) < 6:
+        raise HTTPException(status_code=400, detail="密码至少需要 6 个字符")
+    user.password_hash = hash_password(password)
+    user.updated_at = utc_now()
+    session.add(user)
+    session.commit()
+    return AdminPasswordResetResponse(password=password)
+
+
+@app.delete("/admin/api/users/{user_id}")
+def admin_delete_user(user_id: str, session: SessionDep, admin: CurrentAdmin) -> dict[str, str]:
+    user = _require_admin_user(session, user_id)
+    source_ids = [source.id for source in session.exec(select(Source).where(Source.user_id == user.id)).all()]
+    for source_id in source_ids:
+        for job in session.exec(select(ExtractionJob).where(ExtractionJob.source_id == source_id)).all():
+            session.delete(job)
+    for model in (Event, Tag, Source, ModelProfile):
+        for row in session.exec(select(model).where(model.user_id == user.id)).all():
+            session.delete(row)
+    session.delete(user)
+    session.commit()
+    return {"status": "deleted"}
+
+
+@app.get("/admin/api/users/{user_id}/events", response_model=list[EventRead])
+def admin_list_user_events(
+    user_id: str,
+    session: SessionDep,
+    admin: CurrentAdmin,
+    status: Optional[str] = None,
+    q: Optional[str] = None,
+) -> list[EventRead]:
+    _require_admin_user(session, user_id)
+    statement = select(Event).where(Event.user_id == user_id)
+    if status:
+        statement = statement.where(Event.status == status)
+    if q:
+        statement = statement.where(col(Event.title).contains(q.strip()))
+    events = session.exec(statement.order_by(col(Event.deadline_at).desc())).all()
+    return [read_event(event) for event in events]
+
+
+@app.post("/admin/api/users/{user_id}/events", response_model=EventRead)
+def admin_create_user_event(
+    user_id: str,
+    payload: EventCreate,
+    session: SessionDep,
+    admin: CurrentAdmin,
+) -> EventRead:
+    _require_admin_user(session, user_id)
+    if payload.tag_id:
+        tag = session.get(Tag, payload.tag_id)
+        if not tag or tag.user_id != user_id or tag.deleted_at:
+            raise HTTPException(status_code=404, detail="Tag not found")
+    if payload.source_id:
+        source = session.get(Source, payload.source_id)
+        if not source or source.user_id != user_id:
+            raise HTTPException(status_code=404, detail="Source not found")
+    event = Event(
+        user_id=user_id,
+        title=payload.title,
+        issued_at=payload.issued_at,
+        deadline_at=payload.deadline_at,
+        start_at=payload.start_at,
+        status=payload.status,
+        priority=payload.priority,
+        tag_id=payload.tag_id,
+        source_id=payload.source_id,
+        confidence=payload.confidence,
+        extraction_method=payload.extraction_method,
+        location=payload.location,
+        participants_json=dumps_json(payload.participants),
+        source_quote=payload.source_quote,
+        warnings_json=dumps_json(payload.warnings),
+        notes=payload.notes,
+        timezone=payload.timezone,
+    )
+    session.add(event)
+    session.commit()
+    session.refresh(event)
+    return read_event(event)
+
+
+@app.patch("/admin/api/users/{user_id}/events/{event_id}", response_model=EventRead)
+def admin_update_user_event(
+    user_id: str,
+    event_id: str,
+    payload: EventUpdate,
+    session: SessionDep,
+    admin: CurrentAdmin,
+) -> EventRead:
+    _require_admin_user(session, user_id)
+    event = session.get(Event, event_id)
+    if not event or event.user_id != user_id:
+        raise HTTPException(status_code=404, detail="Event not found")
+    data = payload.model_dump(exclude_unset=True)
+    if "tag_id" in data and data["tag_id"]:
+        tag = session.get(Tag, data["tag_id"])
+        if not tag or tag.user_id != user_id or tag.deleted_at:
+            raise HTTPException(status_code=404, detail="Tag not found")
+    participants = data.pop("participants", None)
+    warnings = data.pop("warnings", None)
+    for key, value in data.items():
+        setattr(event, key, value)
+    if participants is not None:
+        event.participants_json = dumps_json(participants)
+    if warnings is not None:
+        event.warnings_json = dumps_json(warnings)
+    event.updated_at = utc_now()
+    session.add(event)
+    session.commit()
+    session.refresh(event)
+    return read_event(event)
+
+
+@app.post("/admin/api/backup")
+def admin_backup_now(admin: CurrentAdmin) -> dict[str, object]:
+    return run_backup_once().as_dict()
 
 
 @app.get("/tags", response_model=list[TagRead])
@@ -635,9 +931,8 @@ async def transcribe_audio_upload(
 
 
 @app.post("/admin/backup")
-def backup_now(user: CurrentUser) -> dict[str, str]:
-    backup_dir = run_backup_once()
-    return {"status": "ok", "path": str(backup_dir)}
+def backup_now(user: CurrentUser) -> dict[str, object]:
+    return run_backup_once().as_dict()
 
 
 def _clear_default_models(session: Session, user_id: str) -> None:
@@ -645,6 +940,48 @@ def _clear_default_models(session: Session, user_id: str) -> None:
     for profile in profiles:
         profile.is_default = False
         session.add(profile)
+
+
+def _require_admin_user(session: Session, user_id: str) -> User:
+    user = session.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    return user
+
+
+def _admin_user_summary(session: Session, user: User) -> AdminUserSummaryRead:
+    events = list(session.exec(select(Event).where(Event.user_id == user.id)).all())
+    now = datetime.now(timezone.utc)
+    return AdminUserSummaryRead(
+        id=user.id,
+        username=user.username,
+        created_at=ensure_aware(user.created_at),
+        updated_at=ensure_aware(user.updated_at),
+        event_count=len(events),
+        pending_count=sum(1 for event in events if event.status in {"pending", "in_progress"}),
+        overdue_count=sum(1 for event in events if event.status not in {"done", "trashed"} and ensure_aware(event.deadline_at) < now),
+        done_count=sum(1 for event in events if event.status == "done"),
+        trashed_count=sum(1 for event in events if event.status == "trashed"),
+        tag_count=len(session.exec(select(Tag).where(Tag.user_id == user.id, Tag.deleted_at.is_(None))).all()),
+        source_count=len(session.exec(select(Source).where(Source.user_id == user.id)).all()),
+        model_count=len(session.exec(select(ModelProfile).where(ModelProfile.user_id == user.id)).all()),
+        last_event_at=max((ensure_aware(event.updated_at) for event in events), default=None),
+    )
+
+
+def _admin_user_detail(session: Session, user: User) -> AdminUserDetailRead:
+    summary = _admin_user_summary(session, user)
+    recent_events = list(session.exec(select(Event).where(Event.user_id == user.id).order_by(col(Event.updated_at).desc())).all())[:20]
+    tags = session.exec(select(Tag).where(Tag.user_id == user.id).order_by(Tag.parent_id, Tag.created_at)).all()
+    models = session.exec(select(ModelProfile).where(ModelProfile.user_id == user.id).order_by(ModelProfile.created_at)).all()
+    sources = list(session.exec(select(Source).where(Source.user_id == user.id).order_by(col(Source.imported_at).desc())).all())[:20]
+    return AdminUserDetailRead(
+        **summary.model_dump(),
+        recent_events=[read_event(event) for event in recent_events],
+        tags=[read_tag(tag) for tag in tags],
+        models=[read_profile(profile) for profile in models],
+        sources=[read_source(source) for source in sources],
+    )
 
 
 def _match_tags(drafts: list, session: Session, user_id: str) -> None:

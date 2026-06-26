@@ -30,27 +30,51 @@ import {
   Upload,
   Volume2,
 } from "lucide-react";
-import { Capacitor } from "@capacitor/core";
-import type { ComponentType } from "react";
+import { Capacitor, registerPlugin } from "@capacitor/core";
+import { LocalNotifications } from "@capacitor/local-notifications";
+import type { ComponentType, PointerEvent as ReactPointerEvent } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { api, setApiToken } from "./api";
+import { api, getStoredAuthUser, hasApiToken, isAuthError, setApiToken } from "./api";
 import type { AuthUser, Draft, EventItem, ExtractResponse, ModelProfile, Priority, Stats, Tag } from "./types";
 
 type View = "inbox" | "events" | "calendar" | "gantt" | "settings";
-type SettingsTab = "tags" | "models";
+type SettingsTab = "tags" | "models" | "archive" | "user" | "options" | "reminders";
 type SettingsSection = SettingsTab | null;
+type ThemeMode = "light" | "deep";
 type StatusFilter = "active" | "all" | EventItem["status"];
 type EventQuickFilter = "all" | "today" | "soon" | "overdue" | "lowConfidence";
 type EventSortMode = "urgency" | "deadline" | "remaining" | "created";
+type ReminderRuleKey = "dueToday" | "beforeOneDay" | "beforeOneWeek" | "beforeCustom" | "overdueDaily";
+type ReminderSettings = Record<ReminderRuleKey, { enabled: boolean; days: number; time: string }>;
 
-const navItems: Array<{ id: View; label: string; icon: ComponentType<{ size?: number }> }> = [
+type PrimaryView = Exclude<View, "settings">;
+type FeatureVisibility = Record<PrimaryView, boolean>;
+type NavItem = { id: View; label: string; icon: ComponentType<{ size?: number }> };
+
+const navItems: NavItem[] = [
   { id: "inbox", label: "AI 收集箱", icon: Sparkles },
   { id: "events", label: "事件总览", icon: ListChecks },
   { id: "calendar", label: "事件日历", icon: CalendarDays },
   { id: "gantt", label: "甘特图", icon: ChartNoAxesGantt },
   { id: "settings", label: "设置", icon: Settings },
 ];
+
+const primaryViews: PrimaryView[] = ["inbox", "events", "calendar", "gantt"];
+const defaultFeatureVisibility: FeatureVisibility = {
+  inbox: true,
+  events: true,
+  calendar: true,
+  gantt: true,
+};
+
+const defaultReminderSettings: ReminderSettings = {
+  dueToday: { enabled: true, days: 0, time: "09:00" },
+  beforeOneDay: { enabled: true, days: 1, time: "09:00" },
+  beforeOneWeek: { enabled: false, days: 7, time: "09:00" },
+  beforeCustom: { enabled: false, days: 3, time: "09:00" },
+  overdueDaily: { enabled: true, days: 1, time: "09:00" },
+};
 
 function AppIcon() {
   return (
@@ -80,6 +104,35 @@ const statusLabel: Record<string, string> = {
   archived: "已归档",
   trashed: "回收站",
 };
+
+function readStoredTheme(): ThemeMode {
+  const stored = window.localStorage.getItem("event_schedule_theme");
+  return stored === "deep" ? stored : "light";
+}
+
+function readStoredFeatureVisibility(): FeatureVisibility {
+  try {
+    const stored = JSON.parse(window.localStorage.getItem("event_schedule_features") ?? "{}") as Partial<FeatureVisibility>;
+    return { ...defaultFeatureVisibility, ...stored };
+  } catch {
+    return defaultFeatureVisibility;
+  }
+}
+
+function readStoredReminderSettings(): ReminderSettings {
+  try {
+    const stored = JSON.parse(window.localStorage.getItem("event_schedule_reminders") ?? "{}") as Partial<ReminderSettings>;
+    return {
+      dueToday: { ...defaultReminderSettings.dueToday, ...stored.dueToday },
+      beforeOneDay: { ...defaultReminderSettings.beforeOneDay, ...stored.beforeOneDay },
+      beforeOneWeek: { ...defaultReminderSettings.beforeOneWeek, ...stored.beforeOneWeek },
+      beforeCustom: { ...defaultReminderSettings.beforeCustom, ...stored.beforeCustom },
+      overdueDaily: { ...defaultReminderSettings.overdueDaily, ...stored.overdueDaily },
+    };
+  } catch {
+    return defaultReminderSettings;
+  }
+}
 
 type ConfirmAction = {
   title: string;
@@ -112,9 +165,25 @@ type AudioRecorderSession = VoiceSession & {
   mode: "audio-recorder";
 };
 
+type NativeRecorderSession = VoiceSession & {
+  mode: "native-recorder";
+};
+
+type VoicePhase = "idle" | "recording" | "transcribing";
+
+type EventScheduleNativePlugin = {
+  startRecording: () => Promise<void>;
+  stopRecording: () => Promise<{ base64: string; mimeType: string; fileName: string }>;
+  cancelRecording: () => Promise<void>;
+  lockLandscape: () => Promise<void>;
+  lockPortrait: () => Promise<void>;
+};
+
+const EventScheduleNative = registerPlugin<EventScheduleNativePlugin>("EventScheduleNative");
+
 function App() {
-  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
-  const [authChecking, setAuthChecking] = useState(true);
+  const [authUser, setAuthUser] = useState<AuthUser | null>(() => getStoredAuthUser());
+  const [authChecking, setAuthChecking] = useState(() => hasApiToken() && !getStoredAuthUser());
   const [view, setView] = useState<View>("inbox");
   const [settingsSection, setSettingsSection] = useState<SettingsSection>(null);
   const [events, setEvents] = useState<EventItem[]>([]);
@@ -123,6 +192,9 @@ function App() {
   const [stats, setStats] = useState<Stats | null>(null);
   const [selectedEvent, setSelectedEvent] = useState<EventItem | null>(null);
   const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null);
+  const [themeMode, setThemeMode] = useState<ThemeMode>(() => readStoredTheme());
+  const [featureVisibility, setFeatureVisibility] = useState<FeatureVisibility>(() => readStoredFeatureVisibility());
+  const [reminderSettings, setReminderSettings] = useState<ReminderSettings>(() => readStoredReminderSettings());
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -149,9 +221,21 @@ function App() {
   };
 
   useEffect(() => {
+    if (!hasApiToken()) {
+      setAuthChecking(false);
+      return;
+    }
     void api.me()
-      .then((user) => setAuthUser(user))
-      .catch(() => setApiToken(""))
+      .then((user) => {
+        setAuthUser(user);
+        setApiToken(window.localStorage.getItem("event_schedule_token") ?? "", user);
+      })
+      .catch((err) => {
+        if (isAuthError(err)) {
+          setApiToken("");
+          setAuthUser(null);
+        }
+      })
       .finally(() => setAuthChecking(false));
   }, []);
 
@@ -162,12 +246,38 @@ function App() {
     return () => window.clearInterval(timer);
   }, [authUser]);
 
+  useEffect(() => {
+    document.documentElement.dataset.theme = themeMode;
+    window.localStorage.setItem("event_schedule_theme", themeMode);
+  }, [themeMode]);
+
+  useEffect(() => {
+    window.localStorage.setItem("event_schedule_features", JSON.stringify(featureVisibility));
+    if (view !== "settings" && !featureVisibility[view]) {
+      setView(primaryViews.find((id) => featureVisibility[id]) ?? "settings");
+    }
+  }, [featureVisibility, view]);
+
+  useEffect(() => {
+    window.localStorage.setItem("event_schedule_reminders", JSON.stringify(reminderSettings));
+    void scheduleEventReminders(events, reminderSettings);
+  }, [events, reminderSettings]);
+
   const tagMap = useMemo(() => new Map(tags.map((tag) => [tag.id, tag])), [tags]);
   const activeTags = useMemo(() => tags.filter((tag) => !tag.deleted_at), [tags]);
   const defaultModel = models.find((model) => model.is_default) ?? models[0];
   const showStats = view !== "calendar" && view !== "settings";
+  const visibleNavItems = useMemo(
+    () => navItems.filter((item) => item.id === "settings" || featureVisibility[item.id]),
+    [featureVisibility],
+  );
 
-  const logout = () => {
+  const logout = async () => {
+    try {
+      await api.logout();
+    } catch {
+      // Local logout should still work if the network is unavailable.
+    }
     setApiToken("");
     setAuthUser(null);
     setEvents([]);
@@ -198,7 +308,7 @@ function App() {
           </div>
         </div>
         <nav className="nav-list">
-          {navItems.map((item) => {
+          {visibleNavItems.map((item) => {
             const Icon = item.icon;
             return (
               <button
@@ -225,15 +335,11 @@ function App() {
       </aside>
 
       <main className={showStats ? "workspace" : "workspace workspace-no-stats"}>
-        <header className="topbar glass">
-          <div>
-            <p className="eyebrow">事件计划</p>
-            <h1>{view === "calendar" ? "日历" : view === "settings" ? "设置" : "事件计划"}</h1>
+        {error && (
+          <div className="app-error-line">
+            <span className="error-pill"><AlertCircle size={14} /> 接口异常</span>
           </div>
-          <div className="top-actions">
-            {error && <span className="error-pill"><AlertCircle size={14} /> 接口异常</span>}
-          </div>
-        </header>
+        )}
 
         {stats && showStats && <StatsStrip stats={stats} />}
 
@@ -264,9 +370,21 @@ function App() {
           <SettingsView
             activeSection={settingsSection}
             onSectionChange={setSettingsSection}
+            user={authUser}
+            stats={stats}
+            themeMode={themeMode}
+            onThemeModeChange={setThemeMode}
+            featureVisibility={featureVisibility}
+            onFeatureVisibilityChange={setFeatureVisibility}
+            reminderSettings={reminderSettings}
+            onReminderSettingsChange={setReminderSettings}
+            events={events}
             tags={activeTags}
+            tagMap={tagMap}
             models={models}
             refresh={refresh}
+            onSelect={setSelectedEvent}
+            requestConfirm={setConfirmAction}
             logout={logout}
           />
         )}
@@ -315,21 +433,28 @@ function StatsStrip({ stats }: { stats: Stats }) {
 }
 
 function LoginView({ onLoggedIn }: { onLoggedIn: (user: AuthUser) => void }) {
-  const [username, setUsername] = useState("admin");
-  const [password, setPassword] = useState("admin123");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
   const [mode, setMode] = useState<"login" | "register">("login");
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const passwordMismatch = mode === "register" && confirmPassword.length > 0 && password !== confirmPassword;
+  const submitDisabled = loading || !username.trim() || !password || (mode === "register" && (!confirmPassword || passwordMismatch));
 
   const submit = async (event?: React.FormEvent) => {
     event?.preventDefault();
+    if (mode === "register" && password !== confirmPassword) {
+      setMessage("两次输入的密码不一致，请重新确认。");
+      return;
+    }
     setLoading(true);
     setMessage(null);
     try {
       const response = mode === "login"
         ? await api.login({ username, password })
         : await api.register({ username, password });
-      setApiToken(response.token);
+      setApiToken(response.token, response.user);
       onLoggedIn(response.user);
     } catch (err) {
       setMessage(err instanceof Error ? err.message : mode === "login" ? "登录失败" : "注册失败");
@@ -353,7 +478,7 @@ function LoginView({ onLoggedIn }: { onLoggedIn: (user: AuthUser) => void }) {
         <div className="auth-heading">
           <p className="eyebrow">Account</p>
           <h1>{mode === "login" ? "登录事件计划" : "创建新账户"}</h1>
-          <span>{mode === "login" ? "默认账户 admin / admin123，旧数据已放在 admin 下。" : "新账户会获得独立标签、模型和事件空间。"}</span>
+          <span>{mode === "login" ? "欢迎回来，请登录后继续。" : "请设置账户信息完成注册。"}</span>
         </div>
         <div className="auth-mode-switch" role="tablist" aria-label="账户操作">
           <button
@@ -361,8 +486,8 @@ function LoginView({ onLoggedIn }: { onLoggedIn: (user: AuthUser) => void }) {
             className={mode === "login" ? "active" : ""}
             onClick={() => {
               setMode("login");
-              setUsername("admin");
-              setPassword("admin123");
+              setPassword("");
+              setConfirmPassword("");
               setMessage(null);
             }}
           >
@@ -373,8 +498,8 @@ function LoginView({ onLoggedIn }: { onLoggedIn: (user: AuthUser) => void }) {
             className={mode === "register" ? "active" : ""}
             onClick={() => {
               setMode("register");
-              setUsername("");
               setPassword("");
+              setConfirmPassword("");
               setMessage(null);
             }}
           >
@@ -387,10 +512,28 @@ function LoginView({ onLoggedIn }: { onLoggedIn: (user: AuthUser) => void }) {
         </label>
         <label>
           密码
-          <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="current-password" />
+          <input
+            type="password"
+            value={password}
+            onChange={(event) => setPassword(event.target.value)}
+            autoComplete={mode === "login" ? "current-password" : "new-password"}
+          />
         </label>
+        {mode === "register" && (
+          <label>
+            确认密码
+            <input
+              type="password"
+              value={confirmPassword}
+              onChange={(event) => setConfirmPassword(event.target.value)}
+              autoComplete="new-password"
+              aria-invalid={passwordMismatch}
+            />
+          </label>
+        )}
+        {passwordMismatch && <p className="warning-line">两次输入的密码不一致</p>}
         {message && <p className="warning-line">{message}</p>}
-        <button className="primary-button auth-submit" disabled={loading || !username.trim() || !password}>
+        <button className="primary-button auth-submit" disabled={submitDisabled}>
           {loading ? <Loader2 className="spin" size={18} /> : <KeyRound size={18} />}
           {mode === "login" ? "登录" : "注册并进入"}
         </button>
@@ -402,22 +545,70 @@ function LoginView({ onLoggedIn }: { onLoggedIn: (user: AuthUser) => void }) {
 function SettingsView({
   activeSection,
   onSectionChange,
+  user,
+  stats,
+  themeMode,
+  onThemeModeChange,
+  featureVisibility,
+  onFeatureVisibilityChange,
+  reminderSettings,
+  onReminderSettingsChange,
+  events,
   tags,
+  tagMap,
   models,
   refresh,
+  onSelect,
+  requestConfirm,
   logout,
 }: {
   activeSection: SettingsSection;
   onSectionChange: (section: SettingsSection) => void;
+  user: AuthUser;
+  stats: Stats | null;
+  themeMode: ThemeMode;
+  onThemeModeChange: (mode: ThemeMode) => void;
+  featureVisibility: FeatureVisibility;
+  onFeatureVisibilityChange: (visibility: FeatureVisibility) => void;
+  reminderSettings: ReminderSettings;
+  onReminderSettingsChange: (settings: ReminderSettings) => void;
+  events: EventItem[];
   tags: Tag[];
+  tagMap: Map<string, Tag>;
   models: ModelProfile[];
   refresh: () => Promise<void>;
+  onSelect: (event: EventItem) => void;
+  requestConfirm: (action: ConfirmAction) => void;
   logout: () => void;
 }) {
+  const sectionTitle = activeSection === "tags"
+    ? "标签管理"
+    : activeSection === "models"
+      ? "模型设置"
+      : activeSection === "archive"
+        ? "已完成/回收"
+        : activeSection === "user"
+          ? "用户"
+          : activeSection === "options"
+            ? "选项"
+            : "事件提醒";
+
   return (
     <section className="settings-shell glass">
       {!activeSection ? (
         <div className="settings-menu">
+          <button className="settings-menu-item" onClick={() => onSectionChange("user")}>
+            <KeyRound size={19} />
+            <span>用户</span>
+          </button>
+          <button className="settings-menu-item" onClick={() => onSectionChange("options")}>
+            <Settings size={19} />
+            <span>选项</span>
+          </button>
+          <button className="settings-menu-item" onClick={() => onSectionChange("reminders")}>
+            <Clock3 size={19} />
+            <span>事件提醒</span>
+          </button>
           <button className="settings-menu-item" onClick={() => onSectionChange("tags")}>
             <TagIcon size={19} />
             <span>标签管理</span>
@@ -426,23 +617,504 @@ function SettingsView({
             <BrainCircuit size={19} />
             <span>模型设置</span>
           </button>
-          <button className="settings-menu-item danger-item" onClick={logout}>
-            <LogOut size={19} />
-            <span>退出登录</span>
+          <button className="settings-menu-item" onClick={() => onSectionChange("archive")}>
+            <Check size={19} />
+            <span>已完成/回收</span>
           </button>
         </div>
       ) : (
         <>
           <div className="settings-subhead">
             <button className="secondary-button" onClick={() => onSectionChange(null)}>返回设置</button>
-            <h2>{activeSection === "tags" ? "标签管理" : "模型设置"}</h2>
+            <h2>{sectionTitle}</h2>
           </div>
           <div className="settings-content">
+            {activeSection === "user" && <UserSettingsView user={user} stats={stats} events={events} logout={logout} />}
+            {activeSection === "options" && (
+              <OptionsSettingsView
+                themeMode={themeMode}
+                onThemeModeChange={onThemeModeChange}
+                featureVisibility={featureVisibility}
+                onFeatureVisibilityChange={onFeatureVisibilityChange}
+              />
+            )}
+            {activeSection === "reminders" && (
+              <ReminderSettingsView
+                settings={reminderSettings}
+                onSettingsChange={onReminderSettingsChange}
+              />
+            )}
             {activeSection === "tags" && <TagsView tags={tags} refresh={refresh} embedded />}
             {activeSection === "models" && <ModelsView models={models} refresh={refresh} embedded />}
+            {activeSection === "archive" && (
+              <CompletedRecycleView
+                events={events}
+                tags={tags}
+                tagMap={tagMap}
+                refresh={refresh}
+                onSelect={onSelect}
+                requestConfirm={requestConfirm}
+              />
+            )}
           </div>
         </>
       )}
+    </section>
+  );
+}
+
+function UserSettingsView({
+  user,
+  stats,
+  events,
+  logout,
+}: {
+  user: AuthUser;
+  stats: Stats | null;
+  events: EventItem[];
+  logout: () => void;
+}) {
+  const [panel, setPanel] = useState<"menu" | "overview" | "password">("menu");
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [message, setMessage] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const passwordMismatch = confirmPassword.length > 0 && newPassword !== confirmPassword;
+  const statusCounts = events.reduce<Record<string, number>>((counts, event) => {
+    counts[event.status] = (counts[event.status] ?? 0) + 1;
+    return counts;
+  }, {});
+
+  const changePassword = async () => {
+    if (newPassword !== confirmPassword) {
+      setMessage("两次输入的新密码不一致");
+      return;
+    }
+    setSaving(true);
+    setMessage(null);
+    try {
+      await api.changePassword({ current_password: currentPassword, new_password: newPassword });
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      setPanel("menu");
+      setMessage("密码已修改");
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : "修改密码失败");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <section className="user-settings embedded-panel">
+      <div className="user-profile-card">
+        <div className="user-avatar">{user.username.slice(0, 2).toUpperCase()}</div>
+        <div>
+          <span>当前用户</span>
+          <strong>{user.username}</strong>
+        </div>
+      </div>
+      {panel === "menu" ? (
+        <div className="settings-third-menu">
+          <button className="settings-menu-item" onClick={() => setPanel("overview")}>
+            <Database size={19} />
+            <span>事件总览</span>
+          </button>
+          <button className="settings-menu-item" onClick={() => setPanel("password")}>
+            <KeyRound size={19} />
+            <span>修改密码</span>
+          </button>
+            <button className="settings-menu-item danger-item" onClick={() => void logout()}>
+            <LogOut size={19} />
+            <span>退出登录</span>
+          </button>
+        </div>
+      ) : (
+        <div className="settings-subpage-head">
+          <button className="secondary-button" onClick={() => setPanel("menu")}>返回用户</button>
+          <h3>{panel === "overview" ? "事件总览" : "修改密码"}</h3>
+        </div>
+      )}
+      {message && <p className="inline-message">{message}</p>}
+      {panel === "overview" && (
+        <div className="user-stats-grid">
+          <div><span>全部事件</span><strong>{stats?.total ?? events.length}</strong></div>
+          <div><span>待处理</span><strong>{stats?.pending ?? statusCounts.pending ?? 0}</strong></div>
+          <div><span>已完成</span><strong>{stats?.done ?? statusCounts.done ?? 0}</strong></div>
+          <div><span>已逾期</span><strong>{stats?.overdue ?? 0}</strong></div>
+          <div><span>3 天内</span><strong>{stats?.due_soon ?? 0}</strong></div>
+          <div><span>回收站</span><strong>{statusCounts.trashed ?? 0}</strong></div>
+        </div>
+      )}
+      {panel === "password" && (
+        <div className="password-panel">
+          <label>
+            当前密码
+            <input type="password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} autoComplete="current-password" />
+          </label>
+          <label>
+            新密码
+            <input type="password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} autoComplete="new-password" />
+          </label>
+          <label>
+            再次输入新密码
+            <input
+              type="password"
+              value={confirmPassword}
+              onChange={(event) => setConfirmPassword(event.target.value)}
+              autoComplete="new-password"
+              aria-invalid={passwordMismatch}
+            />
+          </label>
+          {passwordMismatch && <p className="warning-line">两次输入的新密码不一致</p>}
+          <button className="primary-button" disabled={saving || !currentPassword || !newPassword || !confirmPassword || passwordMismatch} onClick={() => void changePassword()}>
+            {saving ? <Loader2 className="spin" size={18} /> : <KeyRound size={18} />}
+            保存新密码
+          </button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function OptionsSettingsView({
+  themeMode,
+  onThemeModeChange,
+  featureVisibility,
+  onFeatureVisibilityChange,
+}: {
+  themeMode: ThemeMode;
+  onThemeModeChange: (mode: ThemeMode) => void;
+  featureVisibility: FeatureVisibility;
+  onFeatureVisibilityChange: (visibility: FeatureVisibility) => void;
+}) {
+  const [panel, setPanel] = useState<"menu" | "theme" | "features">("menu");
+  const themeOptions: Array<{ id: ThemeMode; label: string }> = [
+    { id: "light", label: "浅色" },
+    { id: "deep", label: "深色" },
+  ];
+  const primaryItems = navItems.filter((item): item is NavItem & { id: PrimaryView } => item.id !== "settings");
+
+  const toggleFeature = (id: PrimaryView) => {
+    const enabledCount = primaryViews.filter((viewId) => featureVisibility[viewId]).length;
+    if (featureVisibility[id] && enabledCount <= 1) return;
+    onFeatureVisibilityChange({ ...featureVisibility, [id]: !featureVisibility[id] });
+  };
+
+  return (
+    <section className="options-settings embedded-panel">
+      {panel === "menu" ? (
+        <div className="settings-third-menu">
+          <button className="settings-menu-item" onClick={() => setPanel("theme")}>
+            <Eye size={19} />
+            <span>主题色</span>
+          </button>
+          <button className="settings-menu-item" onClick={() => setPanel("features")}>
+            <Filter size={19} />
+            <span>功能开关</span>
+          </button>
+        </div>
+      ) : (
+        <div className="settings-subpage-head">
+          <button className="secondary-button" onClick={() => setPanel("menu")}>返回选项</button>
+          <h3>{panel === "theme" ? "主题色" : "功能开关"}</h3>
+        </div>
+      )}
+      {panel === "theme" && (
+        <div className="theme-mode-grid">
+          {themeOptions.map((option) => (
+            <button
+              key={option.id}
+              className={themeMode === option.id ? "theme-mode-card active" : "theme-mode-card"}
+              onClick={() => onThemeModeChange(option.id)}
+            >
+              <span className={`theme-swatch theme-${option.id}`} />
+              <strong>{option.label}</strong>
+            </button>
+          ))}
+        </div>
+      )}
+      {panel === "features" && (
+        <div className="feature-toggle-list">
+          {primaryItems.map((item) => {
+            const Icon = item.icon;
+            return (
+              <button className="feature-toggle-row" key={item.id} onClick={() => toggleFeature(item.id)}>
+                <Icon size={19} />
+                <span>{item.label}</span>
+                <strong>{featureVisibility[item.id] ? "显示" : "隐藏"}</strong>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function ReminderSettingsView({
+  settings,
+  onSettingsChange,
+}: {
+  settings: ReminderSettings;
+  onSettingsChange: (settings: ReminderSettings) => void;
+}) {
+  const [panel, setPanel] = useState<"menu" | "before" | "overdue">("menu");
+
+  const updateRule = (key: ReminderRuleKey, patch: Partial<ReminderSettings[ReminderRuleKey]>) => {
+    onSettingsChange({ ...settings, [key]: { ...settings[key], ...patch } });
+  };
+
+  return (
+    <section className="reminder-settings embedded-panel">
+      {panel === "menu" ? (
+        <div className="settings-third-menu">
+          <button className="settings-menu-item" onClick={() => setPanel("before")}>
+            <Clock3 size={19} />
+            <span>截止前提醒</span>
+          </button>
+          <button className="settings-menu-item" onClick={() => setPanel("overdue")}>
+            <AlertCircle size={19} />
+            <span>逾期提醒</span>
+          </button>
+        </div>
+      ) : (
+        <div className="settings-subpage-head">
+          <button className="secondary-button" onClick={() => setPanel("menu")}>返回事件提醒</button>
+          <h3>{panel === "before" ? "截止前提醒" : "逾期提醒"}</h3>
+        </div>
+      )}
+      {panel === "before" && (
+        <div className="reminder-rule-list">
+          <ReminderRuleEditor
+            title="结束当天提醒"
+            description="在事件截止当天指定时间提醒。"
+            rule={settings.dueToday}
+            fixedDays={0}
+            onChange={(patch) => updateRule("dueToday", patch)}
+          />
+          <ReminderRuleEditor
+            title="结束前一天提醒"
+            description="在截止前 1 天指定时间提醒。"
+            rule={settings.beforeOneDay}
+            fixedDays={1}
+            onChange={(patch) => updateRule("beforeOneDay", patch)}
+          />
+          <ReminderRuleEditor
+            title="结束前一周提醒"
+            description="在截止前 7 天指定时间提醒。"
+            rule={settings.beforeOneWeek}
+            fixedDays={7}
+            onChange={(patch) => updateRule("beforeOneWeek", patch)}
+          />
+          <ReminderRuleEditor
+            title="自定义提前提醒"
+            description="自定义在截止前多少天、什么时间提醒。"
+            rule={settings.beforeCustom}
+            onChange={(patch) => updateRule("beforeCustom", patch)}
+          />
+        </div>
+      )}
+      {panel === "overdue" && (
+        <div className="reminder-rule-list">
+          <ReminderRuleEditor
+            title="逾期未确认每日提醒"
+            description="事件逾期后，如果没有完成或删除，从指定天数后开始每天提醒。"
+            rule={settings.overdueDaily}
+            overdue
+            onChange={(patch) => updateRule("overdueDaily", patch)}
+          />
+        </div>
+      )}
+    </section>
+  );
+}
+
+function ReminderRuleEditor({
+  title,
+  description,
+  rule,
+  fixedDays,
+  overdue = false,
+  onChange,
+}: {
+  title: string;
+  description: string;
+  rule: ReminderSettings[ReminderRuleKey];
+  fixedDays?: number;
+  overdue?: boolean;
+  onChange: (patch: Partial<ReminderSettings[ReminderRuleKey]>) => void;
+}) {
+  return (
+    <article className="reminder-rule-card">
+      <div className="reminder-rule-head">
+        <div>
+          <strong>{title}</strong>
+          <span>{description}</span>
+        </div>
+        <label className="switch-control">
+          <input type="checkbox" checked={rule.enabled} onChange={(event) => onChange({ enabled: event.target.checked })} />
+          <span />
+        </label>
+      </div>
+      <div className="reminder-rule-controls">
+        <label>
+          {overdue ? "逾期后多少天开始" : "截止前多少天"}
+          <input
+            type="number"
+            min={0}
+            max={365}
+            value={fixedDays ?? rule.days}
+            disabled={fixedDays !== undefined}
+            onChange={(event) => onChange({ days: Math.max(0, Number(event.target.value) || 0) })}
+          />
+        </label>
+        <label>
+          提醒时间
+          <input type="time" value={rule.time} onChange={(event) => onChange({ time: event.target.value })} />
+        </label>
+      </div>
+    </article>
+  );
+}
+
+function CompletedRecycleView({
+  events,
+  tags,
+  tagMap,
+  refresh,
+  onSelect,
+  requestConfirm,
+}: {
+  events: EventItem[];
+  tags: Tag[];
+  tagMap: Map<string, Tag>;
+  refresh: () => Promise<void>;
+  onSelect: (event: EventItem) => void;
+  requestConfirm: (action: ConfirmAction) => void;
+}) {
+  const [status, setStatus] = useState<Extract<EventItem["status"], "done" | "archived" | "trashed">>("done");
+  const statusTabs: Array<{ id: typeof status; label: string }> = [
+    { id: "done", label: "已完成" },
+    { id: "archived", label: "已归档" },
+    { id: "trashed", label: "回收站" },
+  ];
+  const counts = {
+    done: events.filter((event) => event.status === "done").length,
+    archived: events.filter((event) => event.status === "archived").length,
+    trashed: events.filter((event) => event.status === "trashed").length,
+  };
+  const visibleEvents = events
+    .filter((event) => event.status === status)
+    .sort((left, right) => compareEvents(left, right, "deadline"));
+
+  const setEventStatus = async (event: EventItem, nextStatus: EventItem["status"]) => {
+    await api.updateEvent(event.id, { status: nextStatus });
+    await refresh();
+  };
+
+  const moveToTrash = (event: EventItem) => {
+    requestConfirm({
+      title: "删除事件",
+      body: `确认删除「${event.title}」吗？事件会进入回收站。`,
+      confirmText: "移入回收站",
+      tone: "danger",
+      onConfirm: async () => {
+        await api.deleteEvent(event.id);
+        await refresh();
+      },
+    });
+  };
+
+  const permanentDelete = (event: EventItem) => {
+    requestConfirm({
+      title: "永久删除",
+      body: `确认永久删除「${event.title}」吗？该操作无法撤销。`,
+      confirmText: "永久删除",
+      tone: "danger",
+      onConfirm: async () => {
+        await api.permanentlyDeleteEvent(event.id);
+        await refresh();
+      },
+    });
+  };
+
+  const restore = async (event: EventItem) => {
+    await api.restoreEvent(event.id);
+    await refresh();
+  };
+
+  return (
+    <section className="archive-panel embedded-panel">
+      <div className="archive-tabs" role="tablist" aria-label="已完成和回收">
+        {statusTabs.map((tab) => (
+          <button
+            key={tab.id}
+            className={status === tab.id ? "archive-tab active" : "archive-tab"}
+            onClick={() => setStatus(tab.id)}
+          >
+            <span>{tab.label}</span>
+            <strong>{counts[tab.id]}</strong>
+          </button>
+        ))}
+      </div>
+      <div className="archive-list">
+        {visibleEvents.map((event) => {
+          const tag = event.tag_id ? tagMap.get(event.tag_id) : null;
+          return (
+            <article className="archive-event" key={event.id} onClick={() => onSelect(event)}>
+              <span className="tag-dot" style={{ background: tag?.color ?? "#8f98a8" }} />
+              <div className="archive-event-main">
+                <strong>{event.title}</strong>
+                <span>{tag ? formatTagName(tag, tagMap) : "未分类"} · {formatDateTime(event.deadline_at)}</span>
+              </div>
+              <div className="archive-event-actions" onClick={(click) => click.stopPropagation()}>
+                {status === "done" && (
+                  <>
+                    <button className="mini-button" title="转回待处理" onClick={() => void setEventStatus(event, "pending")}>
+                      <RotateCcw size={15} />
+                    </button>
+                    <button className="mini-button" title="归档" onClick={() => void setEventStatus(event, "archived")}>
+                      <Check size={15} />
+                    </button>
+                    <button className="mini-button danger" title="删除" onClick={() => moveToTrash(event)}>
+                      <Trash2 size={15} />
+                    </button>
+                  </>
+                )}
+                {status === "archived" && (
+                  <>
+                    <button className="mini-button" title="恢复到待处理" onClick={() => void setEventStatus(event, "pending")}>
+                      <RotateCcw size={15} />
+                    </button>
+                    <button className="mini-button danger" title="删除" onClick={() => moveToTrash(event)}>
+                      <Trash2 size={15} />
+                    </button>
+                  </>
+                )}
+                {status === "trashed" && (
+                  <>
+                    <button className="mini-button" title="恢复" onClick={() => void restore(event)}>
+                      <RotateCcw size={15} />
+                    </button>
+                    <button className="mini-button danger" title="永久删除" onClick={() => permanentDelete(event)}>
+                      <Trash2 size={15} />
+                    </button>
+                  </>
+                )}
+              </div>
+            </article>
+          );
+        })}
+        {!visibleEvents.length && (
+          <div className="empty-state archive-empty">
+            <Check size={34} />
+            <span>暂无{statusTabs.find((tab) => tab.id === status)?.label}事件</span>
+          </div>
+        )}
+      </div>
     </section>
   );
 }
@@ -470,11 +1142,15 @@ function InboxView({
   const [draftSourceId, setDraftSourceId] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [voiceError, setVoiceError] = useState<string | null>(null);
-  const [listening, setListening] = useState(false);
+  const [voicePhase, setVoicePhase] = useState<VoicePhase>("idle");
   const voiceSessionRef = useRef<VoiceSession | null>(null);
+  const voicePhaseRef = useRef<VoicePhase>("idle");
+  const voiceStopRequestedRef = useRef(false);
   const contentRef = useRef(content);
   const defaultModel = models.find((model) => model.is_default) ?? models[0];
   const activeWarnings = result?.warnings ?? [];
+  const isRecording = voicePhase === "recording";
+  const isTranscribing = voicePhase === "transcribing";
 
   useEffect(() => {
     contentRef.current = content;
@@ -571,44 +1247,68 @@ function InboxView({
     setContent(baseText.trim() ? `${baseText.trim()}\n${cleanTranscript}` : cleanTranscript);
   };
 
+  const updateVoicePhase = (phase: VoicePhase) => {
+    voicePhaseRef.current = phase;
+    setVoicePhase(phase);
+  };
+
   const startVoiceInput = async () => {
-    if (voiceSessionRef.current) {
+    if (voiceSessionRef.current || voicePhaseRef.current !== "idle") {
       return;
     }
 
     setMessage(null);
     setVoiceError(null);
-    setListening(true);
+    voiceStopRequestedRef.current = false;
+    updateVoicePhase("recording");
     const baseText = content;
     try {
+      if (Capacitor.isNativePlatform()) {
+        const nativeSession = await startNativeRecorderSession(defaultModel?.id);
+        voiceSessionRef.current = nativeSession;
+        setMessage("正在录音，松开后自动转写到草稿");
+        if (voiceStopRequestedRef.current) void stopVoiceInput();
+        return;
+      }
       try {
         const recorderSession = await startAudioRecorderSession(defaultModel?.id);
         voiceSessionRef.current = recorderSession;
         setMessage("正在录音，松开后自动转写到草稿");
+        if (voiceStopRequestedRef.current) void stopVoiceInput();
         return;
-      } catch (recorderError) {
-        if (Capacitor.isNativePlatform()) throw recorderError;
+      } catch {
+        const webSession = startWebSpeechVoiceSession((text) => applySpeechText(baseText, text));
+        voiceSessionRef.current = webSession;
+        setMessage("正在录音，松开后结束");
+        if (voiceStopRequestedRef.current) void stopVoiceInput();
       }
-      const webSession = startWebSpeechVoiceSession((text) => applySpeechText(baseText, text));
-      voiceSessionRef.current = webSession;
-      setMessage("正在录音，松开后结束");
     } catch (err) {
       setVoiceError(formatVoiceError(err, "当前环境暂不支持语音输入"));
-      setListening(false);
+      updateVoicePhase("idle");
       voiceSessionRef.current = null;
+      voiceStopRequestedRef.current = false;
     }
   };
 
   const stopVoiceInput = async () => {
+    if (voicePhaseRef.current === "transcribing") return;
     const activeSession = voiceSessionRef.current;
-    if (!activeSession) return;
+    if (!activeSession) {
+      if (voicePhaseRef.current === "recording") {
+        voiceStopRequestedRef.current = true;
+        setMessage("正在启动录音，请稍候");
+      }
+      return;
+    }
     voiceSessionRef.current = null;
-    setListening(false);
+    voiceStopRequestedRef.current = false;
+    updateVoicePhase("transcribing");
     setVoiceError(null);
+    setMessage("正在识别语音，请稍候");
     try {
       const finalText = await activeSession.stop();
       if (finalText.trim()) {
-        if (isAudioRecorderSession(activeSession)) {
+        if (isAudioRecorderSession(activeSession) || isNativeRecorderSession(activeSession)) {
           applySpeechText(contentRef.current, finalText);
         }
         setMessage("语音输入已结束，转写内容已填入草稿");
@@ -617,12 +1317,16 @@ function InboxView({
       }
     } catch (err) {
       setVoiceError(formatVoiceError(err, "停止语音输入失败"));
+    } finally {
+      updateVoicePhase("idle");
     }
   };
 
   useEffect(() => () => {
     const activeSession = voiceSessionRef.current;
     voiceSessionRef.current = null;
+    voiceStopRequestedRef.current = false;
+    voicePhaseRef.current = "idle";
     if (activeSession) void activeSession.stop();
   }, []);
 
@@ -683,30 +1387,39 @@ function InboxView({
             />
           </label>
           <button
-            className={listening ? "secondary-button voice-hold-button listening" : "secondary-button voice-hold-button"}
-            disabled={loading && !listening}
+            className={`secondary-button voice-hold-button ${isRecording ? "recording" : ""} ${isTranscribing ? "transcribing" : ""}`.trim()}
+            disabled={isTranscribing || (loading && !isRecording)}
             onPointerDown={(event) => {
               event.preventDefault();
+              if (voicePhaseRef.current === "transcribing") return;
+              if (!event.currentTarget.hasPointerCapture(event.pointerId)) {
+                event.currentTarget.setPointerCapture(event.pointerId);
+              }
               void startVoiceInput();
             }}
             onPointerUp={(event) => {
               event.preventDefault();
+              if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+                event.currentTarget.releasePointerCapture(event.pointerId);
+              }
               void stopVoiceInput();
             }}
-            onPointerCancel={() => void stopVoiceInput()}
-            onPointerLeave={() => {
-              if (listening) void stopVoiceInput();
+            onPointerCancel={(event) => {
+              if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+                event.currentTarget.releasePointerCapture(event.pointerId);
+              }
+              void stopVoiceInput();
             }}
           >
-            <Mic size={18} />
-            {listening ? "松开结束录音" : "按住语音输入"}
+            {isTranscribing ? <Loader2 className="spin" size={18} /> : <Mic size={18} />}
+            {isTranscribing ? "正在识别……" : isRecording ? "松开结束录音" : "按住语音输入"}
           </button>
-          <button className="primary-button ai-parse-button" disabled={loading || !content.trim()} onClick={() => void runExtract()}>
+          <button className="primary-button ai-parse-button" disabled={loading || isTranscribing || !content.trim()} onClick={() => void runExtract()}>
             {loading ? <Loader2 className="spin" size={18} /> : <Sparkles size={18} />}
             AI 解析
           </button>
         </div>
-        {message && <p className="inline-message">{message}</p>}
+        <p className={message ? "inline-message" : "inline-message inline-message-placeholder"}>{message ?? " "}</p>
         {voiceError && (
           <div className="voice-error" role="alert">
             <div>
@@ -920,14 +1633,13 @@ function EventsView({
 }) {
   const [query, setQuery] = useState("");
   const [tagFilter, setTagFilter] = useState("");
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>("active");
   const [quickFilter, setQuickFilter] = useState<EventQuickFilter>("all");
-  const [sortMode, setSortMode] = useState<EventSortMode>("urgency");
+  const [sortMode, setSortMode] = useState<EventSortMode>("deadline");
   const [showCreate, setShowCreate] = useState(false);
   const searchableEvents = events.filter((event) => {
     const matchesQuery = !query || event.title.toLowerCase().includes(query.toLowerCase()) || event.notes?.toLowerCase().includes(query.toLowerCase());
     const matchesTag = !tagFilter || event.tag_id === tagFilter;
-    return matchesQuery && matchesTag && matchesStatusFilter(event, statusFilter);
+    return matchesQuery && matchesTag && isOverviewEvent(event);
   });
   const visibleEvents = searchableEvents
     .filter((event) => matchesQuickFilter(event, quickFilter))
@@ -946,7 +1658,7 @@ function EventsView({
     { id: "overdue", label: "已逾期" },
     { id: "lowConfidence", label: "低置信度" },
   ];
-  const hasFilters = Boolean(query || tagFilter || statusFilter !== "active" || quickFilter !== "all");
+  const hasFilters = Boolean(query || tagFilter || quickFilter !== "all");
 
   const markDone = async (event: EventItem) => {
     await api.updateEvent(event.id, { status: event.status === "done" ? "pending" : "done" });
@@ -966,50 +1678,22 @@ function EventsView({
     });
   };
 
-  const permanentDelete = (event: EventItem) => {
-    requestConfirm({
-      title: "永久删除",
-      body: `确认永久删除「${event.title}」吗？该操作无法撤销。`,
-      confirmText: "永久删除",
-      tone: "danger",
-      onConfirm: async () => {
-        await api.permanentlyDeleteEvent(event.id);
-        await refresh();
-      },
-    });
-  };
-
-  const restore = async (event: EventItem) => {
-    await api.restoreEvent(event.id);
-    await refresh();
-  };
-
   return (
     <section className="table-panel glass">
       <div className="toolbar">
-        <div className="toolbar-left">
+        <div className="toolbar-left event-filter-bar">
           <div className="search-box">
             <Search size={18} />
             <input placeholder="搜索事件、备注" value={query} onChange={(event) => setQuery(event.target.value)} />
           </div>
           <select value={tagFilter} onChange={(event) => setTagFilter(event.target.value)}>
-            <option value="">全部标签</option>
+            <option value="">类型</option>
             {buildTagOptions(tags, tagMap).map((tag) => <option key={tag.id} value={tag.id}>{formatTagName(tag, tagMap)}</option>)}
           </select>
-          <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as StatusFilter)}>
-            <option value="active">未删除</option>
-            <option value="all">全部事件</option>
-            <option value="pending">待处理</option>
-            <option value="in_progress">进行中</option>
-            <option value="done">已完成</option>
-            <option value="archived">已归档</option>
-            <option value="trashed">回收站</option>
-          </select>
           <select value={sortMode} onChange={(event) => setSortMode(event.target.value as EventSortMode)}>
-            <option value="urgency">按紧急程度</option>
-            <option value="deadline">按截止时间</option>
-            <option value="remaining">按剩余时间</option>
-            <option value="created">按创建时间</option>
+            <option value="deadline">时间</option>
+            <option value="remaining">剩余时间</option>
+            <option value="created">创建时间</option>
           </select>
         </div>
         <div className="toolbar-actions events-toolbar-actions">
@@ -1085,25 +1769,12 @@ function EventsView({
                 {event.notes && <span>备注：{event.notes}</span>}
               </div>
               <div className="event-card-actions" onClick={(click) => click.stopPropagation()}>
-                {event.status === "trashed" ? (
-                  <>
-                    <button className="mini-button" title="恢复" onClick={() => void restore(event)}>
-                      <RotateCcw size={15} />
-                    </button>
-                    <button className="mini-button danger" title="永久删除" onClick={() => permanentDelete(event)}>
-                      <Trash2 size={15} />
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <button className="mini-button" title="完成" onClick={() => void markDone(event)}>
-                      <Check size={15} />
-                    </button>
-                    <button className="mini-button danger" title="删除" onClick={() => moveToTrash(event)}>
-                      <Trash2 size={15} />
-                    </button>
-                  </>
-                )}
+                <button className="mini-button" title="完成" onClick={() => void markDone(event)}>
+                  <Check size={15} />
+                </button>
+                <button className="mini-button danger" title="删除" onClick={() => moveToTrash(event)}>
+                  <Trash2 size={15} />
+                </button>
               </div>
             </article>
           );
@@ -1331,6 +2002,8 @@ function CalendarView({
     date.setHours(0, 0, 0, 0);
     return date;
   });
+  const calendarSwipeRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
+  const calendarSwipeClickRef = useRef(false);
   const filtered = events.filter((event) => {
     const normalizedQuery = query.trim().toLowerCase();
     const matchesQuery = !normalizedQuery || event.title.toLowerCase().includes(normalizedQuery) || event.notes?.toLowerCase().includes(normalizedQuery);
@@ -1349,6 +2022,26 @@ function CalendarView({
       next.setDate(1);
       return next;
     });
+  };
+
+  const handleCalendarPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    calendarSwipeClickRef.current = false;
+    calendarSwipeRef.current = { x: event.clientX, y: event.clientY, pointerId: event.pointerId };
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+  };
+
+  const handleCalendarPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const start = calendarSwipeRef.current;
+    calendarSwipeRef.current = null;
+    event.currentTarget.releasePointerCapture?.(event.pointerId);
+    if (!start || start.pointerId !== event.pointerId) return;
+
+    const deltaX = event.clientX - start.x;
+    const deltaY = event.clientY - start.y;
+    if (Math.abs(deltaX) < 48 || Math.abs(deltaX) < Math.abs(deltaY) * 1.35) return;
+    calendarSwipeClickRef.current = true;
+    moveMonth(deltaX < 0 ? 1 : -1);
   };
 
   const goToday = () => {
@@ -1390,7 +2083,20 @@ function CalendarView({
           <option value="trashed">回收站</option>
         </select>
       </div>
-      <div className="wechat-calendar-grid">
+      <div
+        className="wechat-calendar-grid"
+        onPointerDown={handleCalendarPointerDown}
+        onPointerUp={handleCalendarPointerUp}
+        onPointerCancel={() => {
+          calendarSwipeRef.current = null;
+        }}
+        onClickCapture={(event) => {
+          if (!calendarSwipeClickRef.current) return;
+          calendarSwipeClickRef.current = false;
+          event.preventDefault();
+          event.stopPropagation();
+        }}
+      >
         {["日", "一", "二", "三", "四", "五", "六"].map((day) => (
           <div className="wechat-weekday" key={day}>{day}</div>
         ))}
@@ -1499,13 +2205,22 @@ function GanttView({
 
     const rootStyles = getComputedStyle(document.documentElement);
     const dayWidth = Number.parseFloat(rootStyles.getPropertyValue("--day-width")) || 92;
-    const targetLeft = Math.max(0, (range.todayIndex - 2) * dayWidth);
+    const targetLeft = Math.max(0, range.todayIndex * dayWidth);
     const frame = window.requestAnimationFrame(() => {
       scrollContainer.scrollLeft = targetLeft;
     });
 
     return () => window.cancelAnimationFrame(frame);
   }, [range.days.length, range.start, range.todayIndex]);
+
+  useEffect(() => {
+    document.body.classList.toggle("gantt-fullscreen-active", fullscreen);
+    document.documentElement.classList.toggle("gantt-fullscreen-active", fullscreen);
+    return () => {
+      document.body.classList.remove("gantt-fullscreen-active");
+      document.documentElement.classList.remove("gantt-fullscreen-active");
+    };
+  }, [fullscreen]);
 
   useEffect(() => {
     const onFullscreenChange = () => {
@@ -1523,6 +2238,16 @@ function GanttView({
     const panel = panelRef.current;
     if (!panel) return;
     try {
+      if (Capacitor.isNativePlatform()) {
+        if (fullscreen) {
+          await unlockOrientation();
+          setFullscreen(false);
+        } else {
+          await lockLandscapeOrientation();
+          setFullscreen(true);
+        }
+        return;
+      }
       if (document.fullscreenElement === panel) {
         await document.exitFullscreen();
         await unlockOrientation();
@@ -1556,11 +2281,11 @@ function GanttView({
             <option value="archived">已归档</option>
             <option value="trashed">回收站</option>
           </select>
-          <button className="secondary-button" onClick={() => void toggleFullscreen()}>
-            <Expand size={18} />
-            {fullscreen ? "退出全屏" : "全屏横屏"}
-          </button>
         </div>
+        <button className="secondary-button gantt-fullscreen-button" onClick={() => void toggleFullscreen()}>
+          <Expand size={18} />
+          {fullscreen ? "退出全屏" : "全屏横屏"}
+        </button>
       </div>
       <div className="timeline-scroll" ref={timelineScrollRef}>
         <div className="timeline-grid" style={{ "--days": range.days.length, "--rows": filtered.length } as React.CSSProperties}>
@@ -2099,7 +2824,7 @@ type ModelDraft = {
 
 const MODEL_PRESETS = [
   { name: "DeepSeek", provider: "deepseek", baseUrl: "https://api.deepseek.com", modelId: "deepseek-chat", supportsVision: false, supportsAudio: false },
-  { name: "Kimi", provider: "moonshot", baseUrl: "https://api.moonshot.ai/v1", modelId: "kimi-k2.6", supportsVision: false, supportsAudio: false },
+  { name: "Kimi", provider: "moonshot", baseUrl: "https://api.moonshot.cn/v1", modelId: "kimi-k2.6", supportsVision: false, supportsAudio: false },
   { name: "自定义", provider: "custom", baseUrl: "https://example.com/v1", modelId: "your-model-id", supportsVision: false, supportsAudio: false },
 ] as const;
 
@@ -2308,6 +3033,130 @@ function averageConfidence(draft: Draft) {
   return values.reduce((sum, value) => sum + value, 0) / values.length;
 }
 
+function isOverviewEvent(event: EventItem) {
+  return event.status === "pending" || event.status === "in_progress";
+}
+
+async function scheduleEventReminders(events: EventItem[], settings: ReminderSettings) {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    const permission = await LocalNotifications.checkPermissions();
+    if (permission.display !== "granted") {
+      const requested = await LocalNotifications.requestPermissions();
+      if (requested.display !== "granted") return;
+    }
+
+    const pending = await LocalNotifications.getPending();
+    const eventReminderIds = pending.notifications
+      .map((notification) => notification.id)
+      .filter((id) => id >= 100000 && id < 900000);
+    if (eventReminderIds.length) {
+      await LocalNotifications.cancel({ notifications: eventReminderIds.map((id) => ({ id })) });
+    }
+
+    const notifications = buildReminderNotifications(events, settings);
+    if (!notifications.length) return;
+    await LocalNotifications.schedule({ notifications });
+  } catch {
+    // Notification permission or scheduling can fail on web previews and restricted Android builds.
+  }
+}
+
+function buildReminderNotifications(events: EventItem[], settings: ReminderSettings) {
+  const now = Date.now();
+  const notifications: Array<{
+    id: number;
+    title: string;
+    body: string;
+    schedule: { at: Date; repeats?: boolean; every?: "day" };
+    extra?: Record<string, string>;
+  }> = [];
+  const rules: Array<{ key: Exclude<ReminderRuleKey, "overdueDaily">; label: string }> = [
+    { key: "dueToday", label: "今天截止" },
+    { key: "beforeOneDay", label: "明天截止" },
+    { key: "beforeOneWeek", label: "一周后截止" },
+    { key: "beforeCustom", label: "即将截止" },
+  ];
+
+  for (const event of events) {
+    if (event.status === "done" || event.status === "trashed" || event.status === "archived") continue;
+    const deadline = new Date(event.deadline_at);
+    if (!isValidDate(deadline)) continue;
+
+    for (const ruleInfo of rules) {
+      const rule = settings[ruleInfo.key];
+      if (!rule.enabled) continue;
+      const at = reminderDateBeforeDeadline(deadline, rule.days, rule.time);
+      if (at.getTime() <= now) continue;
+      notifications.push({
+        id: reminderNotificationId(event.id, ruleInfo.key),
+        title: `事件提醒：${event.title}`,
+        body: `${ruleInfo.label}，截止时间 ${formatDateTime(event.deadline_at)}`,
+        schedule: { at },
+        extra: { eventId: event.id, rule: ruleInfo.key },
+      });
+    }
+
+    const overdueRule = settings.overdueDaily;
+    if (overdueRule.enabled) {
+      const firstOverdueAt = reminderDateAfterDeadline(deadline, overdueRule.days, overdueRule.time);
+      const nextOverdueAt = nextDailyReminderDate(firstOverdueAt, overdueRule.time, now);
+      notifications.push({
+        id: reminderNotificationId(event.id, "overdueDaily"),
+        title: `逾期提醒：${event.title}`,
+        body: `事件已逾期，请完成或删除。截止时间 ${formatDateTime(event.deadline_at)}`,
+        schedule: { at: nextOverdueAt, repeats: true, every: "day" },
+        extra: { eventId: event.id, rule: "overdueDaily" },
+      });
+    }
+  }
+
+  return notifications.slice(0, 64);
+}
+
+function reminderDateBeforeDeadline(deadline: Date, daysBefore: number, time: string) {
+  const date = new Date(deadline);
+  date.setDate(date.getDate() - daysBefore);
+  applyReminderTime(date, time);
+  return date;
+}
+
+function reminderDateAfterDeadline(deadline: Date, daysAfter: number, time: string) {
+  const date = new Date(deadline);
+  date.setDate(date.getDate() + daysAfter);
+  applyReminderTime(date, time);
+  return date;
+}
+
+function nextDailyReminderDate(firstAt: Date, time: string, now: number) {
+  const next = new Date(firstAt);
+  while (next.getTime() <= now) {
+    next.setDate(next.getDate() + 1);
+    applyReminderTime(next, time);
+  }
+  return next;
+}
+
+function applyReminderTime(date: Date, time: string) {
+  const [hour, minute] = time.split(":").map((value) => Number(value));
+  date.setHours(Number.isFinite(hour) ? hour : 9, Number.isFinite(minute) ? minute : 0, 0, 0);
+}
+
+function reminderNotificationId(eventId: string, rule: ReminderRuleKey) {
+  const ruleOffsets: Record<ReminderRuleKey, number> = {
+    dueToday: 1,
+    beforeOneDay: 2,
+    beforeOneWeek: 3,
+    beforeCustom: 4,
+    overdueDaily: 5,
+  };
+  let hash = 0;
+  for (let index = 0; index < eventId.length; index += 1) {
+    hash = (hash * 31 + eventId.charCodeAt(index)) % 80000;
+  }
+  return 100000 + hash * 10 + ruleOffsets[rule];
+}
+
 function matchesStatusFilter(event: EventItem, statusFilter: StatusFilter) {
   if (statusFilter === "active") return event.status !== "trashed";
   if (statusFilter === "all") return true;
@@ -2395,87 +3244,21 @@ function priorityToneClass(priority: EventItem["priority"]) {
   return "event-priority-pill";
 }
 
-async function startCapacitorVoiceSession(onTranscript: (text: string) => void): Promise<VoiceSession | null> {
-  if (!Capacitor.isNativePlatform()) return null;
-  const module = await import("@capgo/capacitor-speech-recognition");
-  const SpeechRecognition = module.SpeechRecognition;
-  const available = await SpeechRecognition.available();
-  if (!available.available) {
-    throw new Error("当前设备没有可用的系统语音识别服务。请确认手机已安装并启用 Google/系统语音识别服务，且应用已更新到最新安装包。");
-  }
-  const permission = await SpeechRecognition.checkPermissions();
-  if (permission.speechRecognition !== "granted") {
-    const requested = await SpeechRecognition.requestPermissions();
-    if (requested.speechRecognition !== "granted") {
-      throw new Error("未授予麦克风权限。请到系统设置 > 应用 > 事件计划 > 权限，允许麦克风后再试。");
-    }
-  }
-
-  let latestText = "";
-  let lastNativeError = "";
-  const isAndroid = Capacitor.getPlatform() === "android";
-  await SpeechRecognition.removeAllListeners();
-  const partialHandle = await SpeechRecognition.addListener("partialResults", (event) => {
-    latestText = event.accumulatedText || event.accumulated || event.matches?.join("\n") || latestText;
-    onTranscript(latestText);
-  });
-  const segmentHandle = await SpeechRecognition.addListener("segmentResults", (event) => {
-    latestText = event.matches?.join("\n") || latestText;
-    onTranscript(latestText);
-  });
-  const errorHandle = await SpeechRecognition.addListener("error", (event) => {
-    lastNativeError = `${event.code}${event.message ? `：${event.message}` : ""}`;
-  });
-  const stateHandle = await SpeechRecognition.addListener("listeningState", (event) => {
-    if (event.reason === "error" && event.errorCode) {
-      lastNativeError = event.errorCode;
-    }
-  });
-
-  try {
-    const result = await SpeechRecognition.start({
-      language: "zh-CN",
-      maxResults: 3,
-      partialResults: !isAndroid,
-      ...(isAndroid
-        ? { popup: true }
-        : {
-            continuousPTT: true,
-            allowForSilence: 1200,
-          }),
-      prompt: "请说出事件通知内容",
-    });
-    if (!isAndroid) {
-      await SpeechRecognition.setPTTState({ held: true }).catch(() => undefined);
-    }
-    if (result?.matches?.length) {
-      latestText = result.matches.join("\n");
-      onTranscript(latestText);
-    }
-  } catch (err) {
-    await partialHandle.remove().catch(() => undefined);
-    await segmentHandle.remove().catch(() => undefined);
-    await errorHandle.remove().catch(() => undefined);
-    await stateHandle.remove().catch(() => undefined);
-    throw new Error(lastNativeError ? `${readErrorMessage(err)}（${lastNativeError}）` : readErrorMessage(err));
-  }
-
+async function startNativeRecorderSession(modelProfileId?: string): Promise<NativeRecorderSession> {
+  await EventScheduleNative.startRecording();
   return {
+    mode: "native-recorder",
     stop: async () => {
-      if (!isAndroid) {
-        await SpeechRecognition.setPTTState({ held: false }).catch(() => undefined);
+      const recording = await EventScheduleNative.stopRecording();
+      const bytes = base64ToBytes(recording.base64);
+      const file = new File([bytes], recording.fileName || `voice-${Date.now()}.m4a`, {
+        type: recording.mimeType || "audio/mp4",
+      });
+      const response = await api.transcribeAudio(file, modelProfileId);
+      if (response.warnings.length && !response.transcript.trim()) {
+        throw new Error(response.warnings.join("；"));
       }
-      await SpeechRecognition.forceStop({ timeout: 800 }).catch(() => SpeechRecognition.stop());
-      const lastPartial = await SpeechRecognition.getLastPartialResult().catch(() => null);
-      if (lastPartial?.text) {
-        latestText = lastPartial.text;
-        onTranscript(latestText);
-      }
-      await partialHandle.remove().catch(() => undefined);
-      await segmentHandle.remove().catch(() => undefined);
-      await errorHandle.remove().catch(() => undefined);
-      await stateHandle.remove().catch(() => undefined);
-      return latestText;
+      return response.transcript;
     },
   };
 }
@@ -2521,6 +3304,19 @@ async function startAudioRecorderSession(modelProfileId?: string): Promise<Audio
 
 function isAudioRecorderSession(session: VoiceSession): session is AudioRecorderSession {
   return (session as Partial<AudioRecorderSession>).mode === "audio-recorder";
+}
+
+function isNativeRecorderSession(session: VoiceSession): session is NativeRecorderSession {
+  return (session as Partial<NativeRecorderSession>).mode === "native-recorder";
+}
+
+function base64ToBytes(base64: string) {
+  const binary = window.atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index);
+  }
+  return bytes;
 }
 
 function stopMediaStream(stream: MediaStream) {
@@ -2753,6 +3549,10 @@ function isSameDay(left: Date, right: Date) {
 }
 
 async function lockLandscapeOrientation() {
+  if (Capacitor.isNativePlatform()) {
+    await EventScheduleNative.lockLandscape().catch(() => undefined);
+    return;
+  }
   const orientation = screen.orientation as ScreenOrientation & { lock?: (orientation: "landscape") => Promise<void> };
   if (orientation.lock) {
     await orientation.lock("landscape").catch(() => undefined);
@@ -2760,6 +3560,10 @@ async function lockLandscapeOrientation() {
 }
 
 async function unlockOrientation() {
+  if (Capacitor.isNativePlatform()) {
+    await EventScheduleNative.lockPortrait().catch(() => undefined);
+    return;
+  }
   const orientation = screen.orientation as ScreenOrientation & { unlock?: () => void };
   if (orientation.unlock) {
     orientation.unlock();
@@ -2770,10 +3574,10 @@ function buildTimelineRange(events: EventItem[]) {
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   const start = new Date(today);
-  start.setDate(today.getDate() - 7);
+  start.setDate(today.getDate() - 62);
   const days: Date[] = [];
   const cursor = new Date(start);
-  while (days.length < 62) {
+  while (days.length < 156) {
     days.push(new Date(cursor));
     cursor.setDate(cursor.getDate() + 1);
   }
@@ -2788,7 +3592,10 @@ function eventPosition(event: EventItem, start: Date, totalDays: number) {
   deadline.setHours(0, 0, 0, 0);
   const rawStartIndex = Math.floor((issued.getTime() - start.getTime()) / 86400000);
   const rawEndIndex = Math.floor((deadline.getTime() - start.getTime()) / 86400000) + 1;
-  if (rawEndIndex <= 0 || rawStartIndex >= totalDays) return null;
+  if (rawEndIndex <= 0) {
+    return event.status === "pending" || event.status === "in_progress" ? { start: 0, span: 1 } : null;
+  }
+  if (rawStartIndex >= totalDays) return null;
   const startIndex = Math.max(0, rawStartIndex);
   const endIndex = Math.min(totalDays, Math.max(startIndex + 1, rawEndIndex));
   return { start: startIndex, span: Math.max(1, endIndex - startIndex) };

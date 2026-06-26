@@ -9,23 +9,32 @@ ENV CORS_ALLOW_ORIGIN_REGEX=https?://.*
 ENV DEFAULT_PROVIDER=deepseek
 ENV DEEPSEEK_BASE_URL=https://api.deepseek.com
 ENV DEEPSEEK_MODEL=deepseek-chat
-ENV KIMI_BASE_URL=https://api.moonshot.ai/v1
+ENV KIMI_BASE_URL=https://api.moonshot.cn/v1
 ENV KIMI_MODEL=kimi-k2.6
 ENV APP_TIMEZONE=Asia/Shanghai
+ENV ADMIN_USERNAME=admin
 ENV BACKUP_ENABLED=true
 ENV BACKUP_DIR=/data/backups
 ENV BACKUP_INTERVAL_HOURS=24
-ENV BACKUP_GIT_REPO=https://github.com/archilong/event_schedule.git
+ENV BACKUP_GIT_REPO=https://github.com/archilong/event_schedule_basement.git
 ENV BACKUP_GIT_BRANCH=data-backup
+ENV ASR_MODEL_PATH=/app/models/vosk-model-small-cn-0.22
 
 WORKDIR /app
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends curl ffmpeg git unzip \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
 
-RUN mkdir -p /data/uploads
+RUN mkdir -p /data/uploads /app/models \
+    && curl -L https://alphacephei.com/vosk/models/vosk-model-small-cn-0.22.zip -o /tmp/vosk-cn.zip \
+    && unzip -q /tmp/vosk-cn.zip -d /app/models \
+    && rm /tmp/vosk-cn.zip
 
 EXPOSE 7860
 

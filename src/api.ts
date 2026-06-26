@@ -4,13 +4,51 @@ const rawApiBase = import.meta.env.VITE_API_BASE || "http://127.0.0.1:8000";
 export const API_BASE = rawApiBase.replace(/\/+$/, "");
 
 let authToken = window.localStorage.getItem("event_schedule_token") ?? "";
+const authUserKey = "event_schedule_auth_user";
 
-export function setApiToken(token: string) {
+export class ApiError extends Error {
+  status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+export function hasApiToken() {
+  return Boolean(authToken);
+}
+
+export function getStoredAuthUser(): AuthUser | null {
+  try {
+    const raw = window.localStorage.getItem(authUserKey);
+    if (!raw) return null;
+    const user = JSON.parse(raw) as AuthUser;
+    return user.id && user.username ? user : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredAuthUser(user: AuthUser) {
+  window.localStorage.setItem(authUserKey, JSON.stringify(user));
+}
+
+export function isAuthError(error: unknown) {
+  return error instanceof ApiError && (error.status === 401 || error.status === 403);
+}
+
+export function setApiToken(token: string, user?: AuthUser | null) {
   authToken = token;
   if (token) {
     window.localStorage.setItem("event_schedule_token", token);
+    if (user) {
+      setStoredAuthUser(user);
+    }
   } else {
     window.localStorage.removeItem("event_schedule_token");
+    window.localStorage.removeItem(authUserKey);
   }
 }
 
@@ -25,7 +63,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   });
   if (!response.ok) {
     const body = await response.text();
-    throw new Error(body || response.statusText);
+    throw new ApiError(response.status, body || response.statusText);
   }
   return response.json() as Promise<T>;
 }
@@ -36,6 +74,9 @@ export const api = {
   register: (payload: { username: string; password: string }) =>
     request<AuthResponse>("/auth/register", { method: "POST", body: JSON.stringify(payload) }),
   me: () => request<AuthUser>("/auth/me"),
+  logout: () => request<{ status: string }>("/auth/logout", { method: "POST" }),
+  changePassword: (payload: { current_password: string; new_password: string }) =>
+    request<{ status: string }>("/auth/password", { method: "POST", body: JSON.stringify(payload) }),
   tags: () => request<Tag[]>("/tags"),
   createTag: (payload: { name: string; color: string; parent_id?: string | null }) =>
     request<Tag>("/tags", { method: "POST", body: JSON.stringify(payload) }),

@@ -15,7 +15,7 @@
   "dependencies": {
     "@capacitor/android": "^8.4.0",
     "@capacitor/core": "^8.4.0",
-    "@capgo/capacitor-speech-recognition": "^8.1.6",
+    "@capacitor/local-notifications": "^8.2.0",
     "@tanstack/react-table": "^8.21.3",
     "@vitejs/plugin-react": "^6.0.2",
     "lucide-react": "^0.562.0",

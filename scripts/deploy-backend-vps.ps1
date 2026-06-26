@@ -6,6 +6,7 @@ param(
   [string]$ApiBase,
   [string]$CorsOrigins = "http://localhost:5173,http://127.0.0.1:5173,capacitor://localhost,ionic://localhost",
   [string]$DeepSeekApiKey = "",
+  [string]$AdminPassword = "",
   [switch]$SkipFirewall
 )
 
@@ -27,6 +28,11 @@ if (-not $ApiBase) {
 }
 
 $ApiBase = $ApiBase.TrimEnd("/")
+if (-not $AdminPassword) {
+  $randomBytes = New-Object byte[] 24
+  [System.Security.Cryptography.RandomNumberGenerator]::Fill($randomBytes)
+  $AdminPassword = "ES-admin-" + [Convert]::ToBase64String($randomBytes).TrimEnd("=").Replace("+", "-").Replace("/", "_")
+}
 
 $envText = @"
 DATABASE_URL=sqlite:///$AppDir/data/event_schedule.db
@@ -38,6 +44,8 @@ DEEPSEEK_API_KEY=$DeepSeekApiKey
 DEEPSEEK_BASE_URL=https://api.deepseek.com
 DEEPSEEK_MODEL=deepseek-chat
 APP_TIMEZONE=Asia/Shanghai
+ADMIN_USERNAME=admin
+ADMIN_PASSWORD=$AdminPassword
 "@
 
 Set-Content -Path (Join-Path $bundleRoot "deploy\backend.env") -Value $envText -Encoding UTF8
@@ -131,5 +139,8 @@ $remoteScript | ssh $SshTarget "cat > /tmp/event-schedule-deploy/install.sh && b
 
 Write-Host "Backend target API: $ApiBase"
 Write-Host "Health check: $ApiBase/health"
+Write-Host "Admin URL: $ApiBase/admin"
+Write-Host "Admin username: admin"
+Write-Host "Admin password: $AdminPassword"
 
 Remove-Item -Recurse -Force -LiteralPath $tempRoot

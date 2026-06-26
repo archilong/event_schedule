@@ -35,6 +35,14 @@ https://你的用户名-event-schedule-api.hf.space
 .\scripts\verify-public-api.ps1 -ApiBase https://你的用户名-event-schedule-api.hf.space
 ```
 
+后台管理入口：
+
+```text
+https://你的用户名-event-schedule-api.hf.space/admin
+```
+
+管理员账号来自环境变量 `ADMIN_USERNAME` / `ADMIN_PASSWORD`。本次自动创建的默认管理员账号是 `admin`，密码见交付说明。
+
 让网页和 Android 都连接这个后端：
 
 ```powershell

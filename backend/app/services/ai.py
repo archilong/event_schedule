@@ -79,8 +79,8 @@ async def extract_events_with_llm(
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": json.dumps(user_prompt, ensure_ascii=False)},
         ],
-        "temperature": profile.temperature,
     }
+    payload.update(_chat_completion_options(profile))
     if profile.supports_json:
         payload["response_format"] = {"type": "json_object"}
 
@@ -94,7 +94,7 @@ async def extract_events_with_llm(
             data = response.json()
     except Exception as exc:
         drafts = rule_based_extract(content, source_time)
-        return drafts, "", True, [f"模型调用失败，已使用本地规则解析：{exc}"]
+        return drafts, "", True, [f"模型调用失败，已使用本地规则解析：{_format_model_error(exc)}"]
 
     raw = data["choices"][0]["message"]["content"]
     try:
@@ -108,6 +108,28 @@ async def extract_events_with_llm(
         return drafts, raw, True, ["模型未返回可创建事件，已尝试本地规则解析。"]
     _apply_rule_deadline_corrections(drafts, content, source_time)
     return drafts, raw, False, []
+
+
+def _chat_completion_options(profile: ModelProfile) -> dict[str, Any]:
+    provider = profile.provider.lower()
+    model_id = profile.model_id.lower()
+    if provider in {"moonshot", "kimi"}:
+        options: dict[str, Any] = {}
+        if "kimi-k2.6" in model_id or "kimi-k2.5" in model_id:
+            options["thinking"] = {"type": "disabled"}
+            return options
+        options["temperature"] = profile.temperature
+        return options
+    return {"temperature": profile.temperature}
+
+
+def _format_model_error(exc: Exception) -> str:
+    if isinstance(exc, httpx.HTTPStatusError):
+        response_text = exc.response.text.strip()
+        if len(response_text) > 600:
+            response_text = response_text[:600] + "..."
+        return f"HTTP {exc.response.status_code} {response_text or exc.response.reason_phrase}"
+    return str(exc)
 
 
 def drafts_from_model_output(parsed: dict[str, Any]) -> list[ExtractedEventDraft]:
