@@ -19,7 +19,16 @@ class Settings(BaseSettings):
     deepseek_api_key: str = ""
     deepseek_base_url: str = "https://api.deepseek.com"
     deepseek_model: str = "deepseek-chat"
+    kimi_api_key: str = ""
+    kimi_base_url: str = "https://api.moonshot.ai/v1"
+    kimi_model: str = "kimi-k2.6"
     app_timezone: str = "Asia/Shanghai"
+    backup_enabled: bool = True
+    backup_dir: str = "data_backups"
+    backup_interval_hours: int = 24
+    backup_git_repo: str = "https://github.com/archilong/event_schedule.git"
+    backup_git_branch: str = "data-backup"
+    backup_git_token: str = ""
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
 

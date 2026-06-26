@@ -160,13 +160,16 @@ def rule_based_extract(content: str, source_time: datetime) -> list[ExtractedEve
     tag = _guess_tag(text)
     warnings: list[str] = []
     if not deadline:
-        warnings.append("本地规则未识别到明确截止时间，请手动补充。")
+        deadline = _default_day_end(source_time)
+        warnings.append("未识别到具体日期，已暂按今天 23:59，请在创建前确认或修改。")
+    elif not _has_explicit_time_hint(text):
+        warnings.append("原文没有说明具体时间，已默认截止时间为当天 23:59。")
 
     issued_at = source_time
     confidence = {
         "title": 0.55,
         "issued_at": 0.5,
-        "deadline_at": 0.62 if deadline else 0.0,
+        "deadline_at": 0.62 if _has_explicit_date_hint(text) else 0.3,
         "tag": 0.45,
     }
     return [
@@ -188,26 +191,39 @@ def rule_based_extract(content: str, source_time: datetime) -> list[ExtractedEve
 def _apply_rule_deadline_corrections(drafts: list[ExtractedEventDraft], content: str, source_time: datetime) -> None:
     text = " ".join(content.split())
     rule_deadline = _find_deadline(text, source_time)
-    if not rule_deadline:
-        return
+    has_date_hint = _has_explicit_date_hint(text)
     has_time_hint = _has_explicit_time_hint(text)
+    if not rule_deadline:
+        fallback_deadline = _default_day_end(source_time)
+        for draft in drafts:
+            if not draft.deadline_at:
+                draft.deadline_at = fallback_deadline
+                draft.can_create = True
+            draft.warnings.append("未识别到具体日期，已暂按今天 23:59，请在创建前确认或修改。")
+            draft.confidence["deadline_at"] = min(float(draft.confidence.get("deadline_at", 0.3) or 0.3), 0.3)
+        return
 
     for draft in drafts:
         if not draft.deadline_at:
             draft.deadline_at = rule_deadline
             draft.can_create = True
             draft.warnings.append("已根据原文明确时间补全截止时间。")
+            if has_date_hint and not has_time_hint:
+                draft.warnings.append("原文没有说明具体时间，已默认截止时间为当天 23:59。")
             continue
         model_deadline = _ensure_aware(draft.deadline_at)
         normalized_rule = _ensure_aware(rule_deadline)
         if (
-            has_time_hint
+            (has_time_hint or (has_date_hint and not has_time_hint))
             and model_deadline.date() == normalized_rule.date()
             and abs((model_deadline - normalized_rule).total_seconds()) >= 3600
         ):
             draft.deadline_at = rule_deadline
             draft.can_create = True
-            draft.warnings.append("模型返回时间与原文明确时间不一致，已按原文修正。")
+            if has_time_hint:
+                draft.warnings.append("模型返回时间与原文明确时间不一致，已按原文修正。")
+            else:
+                draft.warnings.append("原文没有说明具体时间，已默认截止时间为当天 23:59。")
             deadline_confidence = float(draft.confidence.get("deadline_at", 0.0) or 0.0)
             draft.confidence["deadline_at"] = max(deadline_confidence, 0.82)
 
@@ -311,6 +327,20 @@ def _has_explicit_time_hint(text: str) -> bool:
     if re.search(rf"(凌晨|早上|上午|中午|下午|晚上|晚)?\s*{chinese_hour}\s*(点|时)", text):
         return True
     return any(period in text for period in ["凌晨", "早上", "上午", "中午", "下午", "晚上"])
+
+
+def _has_explicit_date_hint(text: str) -> bool:
+    if re.search(r"\d{1,4}\s*[-/年月]\s*\d{1,2}", text):
+        return True
+    if any(label in text for label in ["今天", "今日", "明天", "明日", "后天", "周一", "周二", "周三", "周四", "周五", "周六", "周日", "周天", "星期"]):
+        return True
+    return False
+
+
+def _default_day_end(source_time: datetime) -> datetime:
+    zone = ZoneInfo(get_settings().app_timezone)
+    base = source_time.astimezone(zone) if source_time.tzinfo else source_time.replace(tzinfo=zone)
+    return base.replace(hour=23, minute=59, second=0, microsecond=0).astimezone(timezone.utc)
 
 
 def _normalize_hour(hour: int, period: str | None) -> int:

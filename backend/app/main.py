@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 from pathlib import Path
+import re
 import secrets
 from typing import Annotated, Optional
 
@@ -12,6 +13,7 @@ from app.models import Event, EventStatus, ExtractionJob, ExtractionMethod, Mode
 from app.schemas import (
     AuthResponse,
     AuthUserRead,
+    DraftCreateRequest,
     EventCreate,
     EventRead,
     EventUpdate,
@@ -31,6 +33,7 @@ from app.seed import seed_defaults, seed_user_workspace
 from app.serializers import read_event, read_profile, read_source, read_tag
 from app.services.ai import extract_events_with_llm
 from app.services.asr import convert_to_wav, transcribe_audio
+from app.services.backup import run_backup_once, start_backup_scheduler
 from app.services.documents import extract_text_from_file
 from app.utils import dumps_json, ensure_aware, loads_json, urgency_for, hash_password, verify_password
 from app.config import get_settings
@@ -69,6 +72,7 @@ def on_startup() -> None:
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     with next(get_session()) as session:
         seed_defaults(session)
+    start_backup_scheduler()
 
 
 @app.get("/health")
@@ -264,6 +268,48 @@ def create_event(payload: EventCreate, session: SessionDep, user: CurrentUser) -
     session.commit()
     session.refresh(event)
     return read_event(event)
+
+
+@app.post("/events/from-drafts", response_model=list[EventRead])
+def create_events_from_drafts(payload: DraftCreateRequest, session: SessionDep, user: CurrentUser) -> list[EventRead]:
+    source = None
+    if payload.source_id:
+        source = session.get(Source, payload.source_id)
+        if not source or source.user_id != user.id:
+            raise HTTPException(status_code=404, detail="Source not found")
+    created_events: list[EventRead] = []
+    for draft in payload.drafts:
+        if not draft.title.strip() or not draft.deadline_at:
+            continue
+        if draft.matched_tag_id:
+            tag = session.get(Tag, draft.matched_tag_id)
+            if not tag or tag.user_id != user.id or tag.deleted_at:
+                raise HTTPException(status_code=404, detail="Tag not found")
+        issued_at = draft.issued_at or (source.imported_at if source else datetime.now(timezone.utc))
+        confidence_values = list(draft.confidence.values())
+        confidence = sum(confidence_values) / len(confidence_values) if confidence_values else 0.72
+        event = Event(
+            user_id=user.id,
+            title=draft.title.strip(),
+            issued_at=issued_at,
+            deadline_at=draft.deadline_at,
+            start_at=draft.start_at or issued_at,
+            priority=draft.priority,
+            tag_id=draft.matched_tag_id,
+            source_id=source.id if source else None,
+            confidence=confidence,
+            extraction_method=ExtractionMethod.text_llm,
+            location=draft.location,
+            participants_json=dumps_json(draft.participants),
+            source_quote=_first_quote(draft),
+            warnings_json=dumps_json(draft.warnings),
+            notes=draft.notes,
+        )
+        session.add(event)
+        session.commit()
+        session.refresh(event)
+        created_events.append(read_event(event))
+    return created_events
 
 
 @app.patch("/events/{event_id}", response_model=EventRead)
@@ -588,6 +634,12 @@ async def transcribe_audio_upload(
     }
 
 
+@app.post("/admin/backup")
+def backup_now(user: CurrentUser) -> dict[str, str]:
+    backup_dir = run_backup_once()
+    return {"status": "ok", "path": str(backup_dir)}
+
+
 def _clear_default_models(session: Session, user_id: str) -> None:
     profiles = session.exec(select(ModelProfile).where(ModelProfile.user_id == user_id, ModelProfile.is_default == True)).all()  # noqa: E712
     for profile in profiles:
@@ -597,6 +649,7 @@ def _clear_default_models(session: Session, user_id: str) -> None:
 
 def _match_tags(drafts: list, session: Session, user_id: str) -> None:
     tags = session.exec(select(Tag).where(Tag.user_id == user_id, Tag.deleted_at.is_(None))).all()
+    tag_by_id = {tag.id: tag for tag in tags}
     for draft in drafts:
         suggestion = draft.tag_suggestion or {}
         child = suggestion.get("child") if isinstance(suggestion, dict) else None
@@ -608,7 +661,36 @@ def _match_tags(drafts: list, session: Session, user_id: str) -> None:
                 match = next((tag for tag in tags if tag.name == child and tag.parent_id == parent_tag.id), None)
         if not match and parent:
             match = next((tag for tag in tags if tag.name == parent and tag.parent_id is None), None)
+        if not match:
+            match = _infer_tag_from_text(draft, tags, tag_by_id)
         draft.matched_tag_id = match.id if match else None
+
+
+def _infer_tag_from_text(draft, tags: list[Tag], tag_by_id: dict[str, Tag]) -> Tag | None:
+    text_parts = [draft.title or "", draft.notes or "", draft.location or ""]
+    for evidence in draft.evidence:
+        if isinstance(evidence, dict):
+            text_parts.append(str(evidence.get("quote") or ""))
+    normalized_text = _normalize_match_text(" ".join(text_parts))
+    scored: list[tuple[int, Tag]] = []
+    for tag in tags:
+        names = [tag.name]
+        parent = tag_by_id.get(tag.parent_id) if tag.parent_id else None
+        if parent:
+            names.append(parent.name)
+        score = sum(1 for name in names if _normalize_match_text(name) and _normalize_match_text(name) in normalized_text)
+        if tag.parent_id and score:
+            score += 1
+        if score:
+            scored.append((score, tag))
+    if not scored:
+        return None
+    scored.sort(key=lambda item: (item[0], bool(item[1].parent_id), len(item[1].name)), reverse=True)
+    return scored[0][1]
+
+
+def _normalize_match_text(value: str) -> str:
+    return re.sub(r"\s+", "", value.lower())
 
 
 def _first_quote(draft) -> str | None:

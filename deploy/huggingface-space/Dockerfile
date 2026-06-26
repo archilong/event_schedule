@@ -9,7 +9,14 @@ ENV CORS_ALLOW_ORIGIN_REGEX=https?://.*
 ENV DEFAULT_PROVIDER=deepseek
 ENV DEEPSEEK_BASE_URL=https://api.deepseek.com
 ENV DEEPSEEK_MODEL=deepseek-chat
+ENV KIMI_BASE_URL=https://api.moonshot.ai/v1
+ENV KIMI_MODEL=kimi-k2.6
 ENV APP_TIMEZONE=Asia/Shanghai
+ENV BACKUP_ENABLED=true
+ENV BACKUP_DIR=/data/backups
+ENV BACKUP_INTERVAL_HOURS=24
+ENV BACKUP_GIT_REPO=https://github.com/archilong/event_schedule.git
+ENV BACKUP_GIT_BRANCH=data-backup
 
 WORKDIR /app
 

@@ -189,6 +189,11 @@ class ExtractedEventDraft(BaseModel):
     matched_tag_id: Optional[str] = None
 
 
+class DraftCreateRequest(BaseModel):
+    source_id: Optional[str] = None
+    drafts: list[ExtractedEventDraft]
+
+
 class ExtractResponse(BaseModel):
     source: SourceRead
     method: ExtractionMethod

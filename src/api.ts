@@ -1,4 +1,4 @@
-import type { AuthResponse, AuthUser, EventItem, ExtractResponse, ModelProfile, Stats, Tag } from "./types";
+import type { AuthResponse, AuthUser, Draft, EventItem, ExtractResponse, ModelProfile, Stats, Tag } from "./types";
 
 const rawApiBase = import.meta.env.VITE_API_BASE || "http://127.0.0.1:8000";
 export const API_BASE = rawApiBase.replace(/\/+$/, "");
@@ -46,6 +46,8 @@ export const api = {
   events: (params = "") => request<EventItem[]>(`/events${params}`),
   createEvent: (payload: Record<string, unknown>) =>
     request<EventItem>("/events", { method: "POST", body: JSON.stringify(payload) }),
+  createEventsFromDrafts: (payload: { source_id?: string | null; drafts: Draft[] }) =>
+    request<EventItem[]>("/events/from-drafts", { method: "POST", body: JSON.stringify(payload) }),
   updateEvent: (id: string, payload: Record<string, unknown>) =>
     request<EventItem>(`/events/${id}`, { method: "PATCH", body: JSON.stringify(payload) }),
   deleteEvent: (id: string) => request<{ status: string }>(`/events/${id}`, { method: "DELETE" }),

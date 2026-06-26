@@ -5,6 +5,7 @@ import {
   ChartNoAxesGantt,
   Check,
   Clock3,
+  Expand,
   Database,
   Eye,
   EyeOff,
@@ -19,10 +20,10 @@ import {
   Mic,
   Pencil,
   Plus,
-  RefreshCw,
   RotateCcw,
   Search,
   Settings,
+  LogOut,
   Sparkles,
   Tag as TagIcon,
   Trash2,
@@ -38,6 +39,7 @@ import type { AuthUser, Draft, EventItem, ExtractResponse, ModelProfile, Priorit
 
 type View = "inbox" | "events" | "calendar" | "gantt" | "settings";
 type SettingsTab = "tags" | "models";
+type SettingsSection = SettingsTab | null;
 type StatusFilter = "active" | "all" | EventItem["status"];
 type EventQuickFilter = "all" | "today" | "soon" | "overdue" | "lowConfidence";
 type EventSortMode = "urgency" | "deadline" | "remaining" | "created";
@@ -97,6 +99,11 @@ type UploadedAsset = {
   error?: string;
 };
 
+type DraftEdit = Draft & {
+  id: string;
+  selected: boolean;
+};
+
 type VoiceSession = {
   stop: () => Promise<string>;
 };
@@ -109,7 +116,7 @@ function App() {
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [authChecking, setAuthChecking] = useState(true);
   const [view, setView] = useState<View>("inbox");
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>("tags");
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>(null);
   const [events, setEvents] = useState<EventItem[]>([]);
   const [tags, setTags] = useState<Tag[]>([]);
   const [models, setModels] = useState<ModelProfile[]>([]);
@@ -220,17 +227,11 @@ function App() {
       <main className={showStats ? "workspace" : "workspace workspace-no-stats"}>
         <header className="topbar glass">
           <div>
-            <p className="eyebrow">MVP 控制台</p>
-            <h1>{navItems.find((item) => item.id === view)?.label}</h1>
+            <p className="eyebrow">事件计划</p>
+            <h1>{view === "calendar" ? "日历" : view === "settings" ? "设置" : "事件计划"}</h1>
           </div>
           <div className="top-actions">
             {error && <span className="error-pill"><AlertCircle size={14} /> 接口异常</span>}
-            <button className="secondary-button top-logout" onClick={logout}>
-              退出
-            </button>
-            <button className="icon-button" title="刷新" onClick={() => void refresh()}>
-              <RefreshCw size={18} />
-            </button>
           </div>
         </header>
 
@@ -261,11 +262,12 @@ function App() {
         {view === "gantt" && <GanttView events={events} tags={activeTags} tagMap={tagMap} onSelect={setSelectedEvent} />}
         {view === "settings" && (
           <SettingsView
-            activeTab={settingsTab}
-            onTabChange={setSettingsTab}
+            activeSection={settingsSection}
+            onSectionChange={setSettingsSection}
             tags={activeTags}
             models={models}
             refresh={refresh}
+            logout={logout}
           />
         )}
       </main>
@@ -398,34 +400,49 @@ function LoginView({ onLoggedIn }: { onLoggedIn: (user: AuthUser) => void }) {
 }
 
 function SettingsView({
-  activeTab,
-  onTabChange,
+  activeSection,
+  onSectionChange,
   tags,
   models,
   refresh,
+  logout,
 }: {
-  activeTab: SettingsTab;
-  onTabChange: (tab: SettingsTab) => void;
+  activeSection: SettingsSection;
+  onSectionChange: (section: SettingsSection) => void;
   tags: Tag[];
   models: ModelProfile[];
   refresh: () => Promise<void>;
+  logout: () => void;
 }) {
   return (
     <section className="settings-shell glass">
-      <div className="settings-tabs">
-        <button className={activeTab === "tags" ? "settings-tab active" : "settings-tab"} onClick={() => onTabChange("tags")}>
-          <TagIcon size={17} />
-          标签管理
-        </button>
-        <button className={activeTab === "models" ? "settings-tab active" : "settings-tab"} onClick={() => onTabChange("models")}>
-          <BrainCircuit size={17} />
-          模型设置
-        </button>
-      </div>
-      <div className="settings-content">
-        {activeTab === "tags" && <TagsView tags={tags} refresh={refresh} embedded />}
-        {activeTab === "models" && <ModelsView models={models} refresh={refresh} embedded />}
-      </div>
+      {!activeSection ? (
+        <div className="settings-menu">
+          <button className="settings-menu-item" onClick={() => onSectionChange("tags")}>
+            <TagIcon size={19} />
+            <span>标签管理</span>
+          </button>
+          <button className="settings-menu-item" onClick={() => onSectionChange("models")}>
+            <BrainCircuit size={19} />
+            <span>模型设置</span>
+          </button>
+          <button className="settings-menu-item danger-item" onClick={logout}>
+            <LogOut size={19} />
+            <span>退出登录</span>
+          </button>
+        </div>
+      ) : (
+        <>
+          <div className="settings-subhead">
+            <button className="secondary-button" onClick={() => onSectionChange(null)}>返回设置</button>
+            <h2>{activeSection === "tags" ? "标签管理" : "模型设置"}</h2>
+          </div>
+          <div className="settings-content">
+            {activeSection === "tags" && <TagsView tags={tags} refresh={refresh} embedded />}
+            {activeSection === "models" && <ModelsView models={models} refresh={refresh} embedded />}
+          </div>
+        </>
+      )}
     </section>
   );
 }
@@ -447,23 +464,34 @@ function InboxView({
 }) {
   const [content, setContent] = useState("");
   const [result, setResult] = useState<ExtractResponse | null>(null);
-  const [textResults, setTextResults] = useState<ExtractResponse[]>([]);
   const [uploadedAssets, setUploadedAssets] = useState<UploadedAsset[]>([]);
+  const [draftEditorOpen, setDraftEditorOpen] = useState(false);
+  const [draftEdits, setDraftEdits] = useState<DraftEdit[]>([]);
+  const [draftSourceId, setDraftSourceId] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [listening, setListening] = useState(false);
   const voiceSessionRef = useRef<VoiceSession | null>(null);
   const contentRef = useRef(content);
   const defaultModel = models.find((model) => model.is_default) ?? models[0];
-  const uploadedResults = uploadedAssets.flatMap((asset) => asset.response ? [asset.response] : []);
-  const allDrafts = [...uploadedResults, ...textResults].flatMap((item) => item.drafts);
-  const activeWarnings = [...uploadedResults, ...textResults].flatMap((item) => item.warnings);
+  const activeWarnings = result?.warnings ?? [];
 
   useEffect(() => {
     contentRef.current = content;
   }, [content]);
 
-  const runExtract = async (createEvents = false) => {
+  const openDraftEditor = (response: ExtractResponse) => {
+    setResult(response);
+    setDraftSourceId(response.source.id);
+    setDraftEdits(response.drafts.map((draft, index) => ({
+      ...draft,
+      id: `${response.source.id}-${index}`,
+      selected: draft.can_create,
+    })));
+    setDraftEditorOpen(true);
+  };
+
+  const runExtract = async () => {
     setLoading(true);
     setMessage(null);
     try {
@@ -471,14 +499,10 @@ function InboxView({
         content,
         source_name: "AI 收集箱文本",
         model_profile_id: defaultModel?.id,
-        create_events: createEvents,
+        create_events: false,
       });
-      setResult(response);
-      setTextResults((items) => [response, ...items].slice(0, 12));
-      if (createEvents) {
-        await refresh();
-        setMessage(`已创建 ${response.created_events.length} 个事件`);
-      }
+      openDraftEditor(response);
+      setMessage(response.drafts.length ? `已解析出 ${response.drafts.length} 条事件，请确认后创建` : "没有解析到可创建事件");
     } catch (err) {
       setMessage(err instanceof Error ? err.message : "解析失败");
     } finally {
@@ -511,8 +535,8 @@ function InboxView({
           item.id === assetId ? { ...item, status: "done", response } : item
         )));
       }
-      setResult(responses[0] ?? null);
-      setMessage(`已接收 ${responses.length} 个文件，支持文档多选和截图输入`);
+      if (responses[0]) openDraftEditor(responses[0]);
+      setMessage(`已接收 ${responses.length} 个文件，解析结果请在弹窗内确认`);
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : "文档解析失败";
       setUploadedAssets((items) => items.map((item) => (
@@ -537,7 +561,7 @@ function InboxView({
     if (asset?.previewUrl) URL.revokeObjectURL(asset.previewUrl);
     const next = uploadedAssets.filter((item) => item.id !== assetId);
     setUploadedAssets(next);
-    setResult(next.find((item) => item.response)?.response ?? textResults[0] ?? null);
+    setResult(next.find((item) => item.response)?.response ?? null);
     setMessage(null);
   };
 
@@ -547,25 +571,8 @@ function InboxView({
     setContent(baseText.trim() ? `${baseText.trim()}\n${cleanTranscript}` : cleanTranscript);
   };
 
-  const toggleVoiceInput = async () => {
+  const startVoiceInput = async () => {
     if (voiceSessionRef.current) {
-      const activeSession = voiceSessionRef.current;
-      voiceSessionRef.current = null;
-      setListening(false);
-      setVoiceError(null);
-      try {
-        const finalText = await activeSession.stop();
-        if (finalText.trim()) {
-          if (isAudioRecorderSession(activeSession)) {
-            applySpeechText(contentRef.current, finalText);
-          }
-          setMessage("语音输入已结束，转写内容已填入输入框");
-        } else {
-          setMessage("未识别到新的语音内容");
-        }
-      } catch (err) {
-        setVoiceError(formatVoiceError(err, "停止语音输入失败"));
-      }
       return;
     }
 
@@ -574,19 +581,42 @@ function InboxView({
     setListening(true);
     const baseText = content;
     try {
-      if (Capacitor.isNativePlatform()) {
+      try {
         const recorderSession = await startAudioRecorderSession(defaultModel?.id);
         voiceSessionRef.current = recorderSession;
-        setMessage("正在录音，再次点击结束后自动转写");
+        setMessage("正在录音，松开后自动转写到草稿");
         return;
+      } catch (recorderError) {
+        if (Capacitor.isNativePlatform()) throw recorderError;
       }
       const webSession = startWebSpeechVoiceSession((text) => applySpeechText(baseText, text));
       voiceSessionRef.current = webSession;
-      setMessage("正在录音，再次点击结束");
+      setMessage("正在录音，松开后结束");
     } catch (err) {
       setVoiceError(formatVoiceError(err, "当前环境暂不支持语音输入"));
       setListening(false);
       voiceSessionRef.current = null;
+    }
+  };
+
+  const stopVoiceInput = async () => {
+    const activeSession = voiceSessionRef.current;
+    if (!activeSession) return;
+    voiceSessionRef.current = null;
+    setListening(false);
+    setVoiceError(null);
+    try {
+      const finalText = await activeSession.stop();
+      if (finalText.trim()) {
+        if (isAudioRecorderSession(activeSession)) {
+          applySpeechText(contentRef.current, finalText);
+        }
+        setMessage("语音输入已结束，转写内容已填入草稿");
+      } else {
+        setMessage("未识别到新的语音内容");
+      }
+    } catch (err) {
+      setVoiceError(formatVoiceError(err, "停止语音输入失败"));
     }
   };
 
@@ -652,11 +682,26 @@ function InboxView({
               }}
             />
           </label>
-          <button className={listening ? "secondary-button listening" : "secondary-button"} disabled={loading && !listening} onClick={() => void toggleVoiceInput()}>
+          <button
+            className={listening ? "secondary-button voice-hold-button listening" : "secondary-button voice-hold-button"}
+            disabled={loading && !listening}
+            onPointerDown={(event) => {
+              event.preventDefault();
+              void startVoiceInput();
+            }}
+            onPointerUp={(event) => {
+              event.preventDefault();
+              void stopVoiceInput();
+            }}
+            onPointerCancel={() => void stopVoiceInput()}
+            onPointerLeave={() => {
+              if (listening) void stopVoiceInput();
+            }}
+          >
             <Mic size={18} />
-            {listening ? "结束录音" : "语音输入"}
+            {listening ? "松开结束录音" : "按住语音输入"}
           </button>
-          <button className="primary-button" disabled={loading || !content.trim()} onClick={() => void runExtract(false)}>
+          <button className="primary-button ai-parse-button" disabled={loading || !content.trim()} onClick={() => void runExtract()}>
             {loading ? <Loader2 className="spin" size={18} /> : <Sparkles size={18} />}
             AI 解析
           </button>
@@ -674,64 +719,185 @@ function InboxView({
           </div>
         )}
       </section>
-
-      <section className="draft-panel glass">
-        <div className="panel-heading">
-          <div>
-            <p className="eyebrow">待确认草稿</p>
-            <h2>{result ? `${result.drafts.length} 个候选事件` : "等待解析"}</h2>
-          </div>
-          {result?.fallback_used && <span className="status-chip warn">fallback</span>}
-        </div>
-        {activeWarnings.map((warning, index) => <div className="warning-line" key={`${warning}-${index}`}>{warning}</div>)}
-        <div className="draft-list">
-          {allDrafts.map((draft, index) => (
-            <DraftCard key={`${draft.title}-${index}`} draft={draft} tags={tags} />
-          ))}
-          {!allDrafts.length && (
-            <div className="empty-state">
-              <FileText size={36} />
-              <p>AI 解析结果会显示在这里。确认前不会写入正式事件表。</p>
-            </div>
-          )}
-        </div>
-        {allDrafts.length > 0 && (
-          <div className="draft-actions">
-            <button className="secondary-button" onClick={onOpenEvents}>
-              查看总览
-            </button>
-            <button className="primary-button" disabled={loading} onClick={() => void runExtract(true)}>
-              <Check size={18} />
-              创建可用草稿
-            </button>
-          </div>
-        )}
-      </section>
+      {draftEditorOpen && (
+        <DraftConfirmModal
+          drafts={draftEdits}
+          sourceId={draftSourceId}
+          tags={tags}
+          loading={loading}
+          fallbackUsed={Boolean(result?.fallback_used)}
+          warnings={activeWarnings}
+          onChange={setDraftEdits}
+          onClose={() => setDraftEditorOpen(false)}
+          onCreated={async (count) => {
+            setDraftEditorOpen(false);
+            setContent("");
+            setDraftEdits([]);
+            await refresh();
+            setMessage(`已创建 ${count} 个事件`);
+            onOpenEvents();
+          }}
+        />
+      )}
     </div>
   );
 }
 
-function DraftCard({ draft, tags }: { draft: Draft; tags: Tag[] }) {
-  const tag = tags.find((item) => item.id === draft.matched_tag_id);
-  const tagMap = new Map(tags.map((item) => [item.id, item]));
-  const confidence = averageConfidence(draft);
-  return (
-    <article className="draft-card">
-      <div className="draft-title">
-        <strong>{draft.title}</strong>
-        <span className={draft.can_create ? "status-chip ok" : "status-chip warn"}>{draft.can_create ? "可创建" : "需补充"}</span>
-      </div>
-      <div className="draft-meta">
-        <span>通知：{formatDateTime(draft.issued_at)}</span>
-        <span>截止：{formatDateTime(draft.deadline_at)}</span>
-        <span>置信度：{Math.round(confidence * 100)}%</span>
-      </div>
-      <div className="tag-row">
-        <span className="tag-dot" style={{ background: tag?.color ?? "#9aa3b2" }} />
-        {tag ? formatTagName(tag, tagMap) : `${draft.tag_suggestion?.parent ?? "未分类"}${draft.tag_suggestion?.child ? `：${draft.tag_suggestion.child}` : ""}`}
-      </div>
-      {draft.warnings.map((warning) => <p className="warning-line" key={warning}>{warning}</p>)}
-    </article>
+function DraftConfirmModal({
+  drafts,
+  sourceId,
+  tags,
+  loading,
+  fallbackUsed,
+  warnings,
+  onChange,
+  onClose,
+  onCreated,
+}: {
+  drafts: DraftEdit[];
+  sourceId: string | null;
+  tags: Tag[];
+  loading: boolean;
+  fallbackUsed: boolean;
+  warnings: string[];
+  onChange: (drafts: DraftEdit[]) => void;
+  onClose: () => void;
+  onCreated: (count: number) => Promise<void>;
+}) {
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const tagMap = useMemo(() => new Map(tags.map((item) => [item.id, item])), [tags]);
+  const selectedDrafts = drafts.filter((draft) => draft.selected);
+
+  const updateDraft = (id: string, patch: Partial<DraftEdit>) => {
+    onChange(drafts.map((draft) => draft.id === id ? { ...draft, ...patch } : draft));
+  };
+
+  const createSelected = async () => {
+    if (!selectedDrafts.length) {
+      setMessage("请至少选择一条事件");
+      return;
+    }
+    const invalid = selectedDrafts.find((draft) => !draft.title.trim() || !draft.deadline_at);
+    if (invalid) {
+      setMessage("请补齐已选择事件的标题和截止时间");
+      return;
+    }
+    setSaving(true);
+    setMessage(null);
+    try {
+      const created = await api.createEventsFromDrafts({
+        source_id: sourceId,
+        drafts: selectedDrafts.map(({ id: _id, selected: _selected, ...draft }) => draft),
+      });
+      await onCreated(created.length);
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : "创建失败");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return createPortal(
+    <div className="modal-layer" role="presentation">
+      <section className="draft-confirm-modal glass" role="dialog" aria-modal="true" aria-labelledby="draft-confirm-title">
+        <button className="drawer-close" onClick={onClose}>×</button>
+        <div className="panel-heading">
+          <div>
+            <p className="eyebrow">AI 创建确认</p>
+            <h2 id="draft-confirm-title">确认每一条事件信息</h2>
+          </div>
+          <span className={fallbackUsed ? "status-chip warn" : "status-chip ok"}>{fallbackUsed ? "规则兜底" : "AI 解析"}</span>
+        </div>
+        {warnings.map((warning, index) => <p className="warning-line" key={`${warning}-${index}`}>{warning}</p>)}
+        <div className="draft-edit-list">
+          {drafts.map((draft, index) => {
+            const tag = draft.matched_tag_id ? tagMap.get(draft.matched_tag_id) : null;
+            return (
+              <article className={draft.selected ? "draft-edit-card selected" : "draft-edit-card"} key={draft.id}>
+                <label className="draft-select-line">
+                  <input
+                    type="checkbox"
+                    checked={draft.selected}
+                    onChange={(event) => updateDraft(draft.id, { selected: event.target.checked })}
+                  />
+                  <span>事件 {index + 1}</span>
+                  <strong>{Math.round(averageConfidence(draft) * 100)}%</strong>
+                </label>
+                <div className="draft-edit-grid">
+                  <label className="wide">
+                    事件名称
+                    <input value={draft.title} onChange={(event) => updateDraft(draft.id, { title: event.target.value })} />
+                  </label>
+                  <label>
+                    通知时间
+                    <input
+                      type="datetime-local"
+                      value={draft.issued_at ? toLocalInput(draft.issued_at) : ""}
+                      onChange={(event) => updateDraft(draft.id, { issued_at: event.target.value ? new Date(event.target.value).toISOString() : null })}
+                    />
+                  </label>
+                  <label>
+                    截止时间
+                    <input
+                      type="datetime-local"
+                      value={draft.deadline_at ? toLocalInput(draft.deadline_at) : ""}
+                      onChange={(event) => updateDraft(draft.id, { deadline_at: event.target.value ? new Date(event.target.value).toISOString() : null })}
+                    />
+                  </label>
+                  <label>
+                    标签
+                    <select value={draft.matched_tag_id ?? ""} onChange={(event) => updateDraft(draft.id, { matched_tag_id: event.target.value || null })}>
+                      <option value="">未分类</option>
+                      {buildTagOptions(tags, tagMap).map((item) => <option key={item.id} value={item.id}>{formatTagName(item, tagMap)}</option>)}
+                    </select>
+                  </label>
+                  <label>
+                    优先级
+                    <select value={draft.priority} onChange={(event) => updateDraft(draft.id, { priority: event.target.value as Priority })}>
+                      <option value="low">低</option>
+                      <option value="normal">普通</option>
+                      <option value="high">高</option>
+                      <option value="urgent">紧急</option>
+                    </select>
+                  </label>
+                  <label className="wide">
+                    备注
+                    <textarea className="small-textarea" value={draft.notes ?? ""} onChange={(event) => updateDraft(draft.id, { notes: event.target.value })} />
+                  </label>
+                </div>
+                <div className="draft-edit-foot">
+                  <span className="tag-pill" style={{ borderColor: tag?.color ?? "#d8d6d1" }}>
+                    <span className="tag-dot" style={{ background: tag?.color ?? "#8f98a8" }} />
+                    {tag ? formatTagName(tag, tagMap) : `${draft.tag_suggestion?.parent ?? "未分类"}${draft.tag_suggestion?.child ? `：${draft.tag_suggestion.child}` : ""}`}
+                  </span>
+                  {draft.warnings.map((warning) => (
+                    <span className={warning.includes("未识别到具体日期") ? "draft-warning danger-text" : "draft-warning"} key={warning}>
+                      {warning}
+                    </span>
+                  ))}
+                </div>
+              </article>
+            );
+          })}
+          {!drafts.length && (
+            <div className="empty-state">
+              <FileText size={36} />
+              <p>没有解析到可创建事件。</p>
+            </div>
+          )}
+        </div>
+        {message && <p className="warning-line">{message}</p>}
+        <div className="modal-actions">
+          <button className="secondary-button" onClick={onClose}>取消</button>
+          <button className="primary-button" onClick={() => void createSelected()} disabled={loading || saving || !drafts.length}>
+            {saving ? <Loader2 className="spin" size={18} /> : <Check size={18} />}
+            创建选中事件
+          </button>
+        </div>
+      </section>
+    </div>,
+    document.body,
   );
 }
 
@@ -781,13 +947,6 @@ function EventsView({
     { id: "lowConfidence", label: "低置信度" },
   ];
   const hasFilters = Boolean(query || tagFilter || statusFilter !== "active" || quickFilter !== "all");
-
-  const clearFilters = () => {
-    setQuery("");
-    setTagFilter("");
-    setStatusFilter("active");
-    setQuickFilter("all");
-  };
 
   const markDone = async (event: EventItem) => {
     await api.updateEvent(event.id, { status: event.status === "done" ? "pending" : "done" });
@@ -853,12 +1012,7 @@ function EventsView({
             <option value="created">按创建时间</option>
           </select>
         </div>
-        <div className="toolbar-actions">
-          {hasFilters && (
-            <button className="secondary-button" onClick={clearFilters}>
-              清空筛选
-            </button>
-          )}
+        <div className="toolbar-actions events-toolbar-actions">
           <button className="secondary-button" onClick={onAiCreate}>
             <Sparkles size={18} />
             AI 创建
@@ -959,11 +1113,6 @@ function EventsView({
             <ListChecks size={36} />
             <strong>{hasFilters ? "没有符合筛选的事件" : "暂无事件"}</strong>
             <p>{hasFilters ? "调整关键词、标签或快速视图后再查看。" : "创建事件后会在这里按紧急程度排列。"}</p>
-            {hasFilters && (
-              <button className="secondary-button" onClick={clearFilters}>
-                清空筛选
-              </button>
-            )}
           </div>
         )}
       </div>
@@ -1167,9 +1316,15 @@ function CalendarView({
   onSelect: (event: EventItem) => void;
   refresh: () => Promise<void>;
 }) {
+  const [query, setQuery] = useState("");
   const [tagFilter, setTagFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("active");
   const [createDate, setCreateDate] = useState<Date | null>(null);
+  const [selectedDate, setSelectedDate] = useState(() => {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    return today;
+  });
   const [anchorDate, setAnchorDate] = useState(() => {
     const date = new Date();
     date.setDate(1);
@@ -1177,11 +1332,14 @@ function CalendarView({
     return date;
   });
   const filtered = events.filter((event) => {
+    const normalizedQuery = query.trim().toLowerCase();
+    const matchesQuery = !normalizedQuery || event.title.toLowerCase().includes(normalizedQuery) || event.notes?.toLowerCase().includes(normalizedQuery);
     const matchesTag = !tagFilter || event.tag_id === tagFilter;
-    return matchesTag && matchesStatusFilter(event, statusFilter);
+    return matchesQuery && matchesTag && matchesStatusFilter(event, statusFilter);
   });
   const days = useMemo(() => buildCalendarDays(anchorDate), [anchorDate]);
   const eventsByDate = useMemo(() => groupEventsByDeadlineDate(filtered), [filtered]);
+  const selectedEvents = eventsByDate.get(dateKey(selectedDate)) ?? [];
   const monthTitle = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "long" }).format(anchorDate);
 
   const moveMonth = (offset: number) => {
@@ -1195,79 +1353,108 @@ function CalendarView({
 
   const goToday = () => {
     const today = new Date();
+    const selected = new Date();
+    selected.setHours(0, 0, 0, 0);
     today.setDate(1);
     today.setHours(0, 0, 0, 0);
     setAnchorDate(today);
+    setSelectedDate(selected);
   };
 
   return (
     <section className="calendar-panel glass">
-      <div className="toolbar calendar-toolbar">
-        <div className="calendar-title">
-          <h2>{monthTitle}</h2>
-          <span>{filtered.length} 个事件按截止日期展示</span>
-        </div>
-        <div className="calendar-controls">
-          <button className="secondary-button" onClick={() => moveMonth(-1)}>上月</button>
-          <button className="secondary-button" onClick={goToday}>今天</button>
-          <button className="secondary-button" onClick={() => moveMonth(1)}>下月</button>
-          <select value={tagFilter} onChange={(event) => setTagFilter(event.target.value)}>
-            <option value="">全部标签</option>
-            {buildTagOptions(tags, tagMap).map((tag) => <option key={tag.id} value={tag.id}>{formatTagName(tag, tagMap)}</option>)}
-          </select>
-          <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as StatusFilter)}>
-            <option value="active">未删除</option>
-            <option value="all">全部事件</option>
-            <option value="pending">待处理</option>
-            <option value="in_progress">进行中</option>
-            <option value="done">已完成</option>
-            <option value="archived">已归档</option>
-            <option value="trashed">回收站</option>
-          </select>
+      <div className="calendar-appbar">
+        <button className="icon-button calendar-arrow" title="上月" onClick={() => moveMonth(-1)}>‹</button>
+        <h2>{monthTitle}</h2>
+        <div className="calendar-app-actions">
+          <button className="icon-button" title="今天" onClick={goToday}><CalendarDays size={20} /></button>
+          <button className="icon-button calendar-arrow" title="下月" onClick={() => moveMonth(1)}>›</button>
         </div>
       </div>
-      <div className="calendar-grid">
-        {["周日", "周一", "周二", "周三", "周四", "周五", "周六"].map((day) => (
-          <div className="calendar-weekday" key={day}>{day}</div>
+      <div className="calendar-search-row">
+        <div className="search-box calendar-search">
+          <Search size={18} />
+          <input placeholder="搜索事件" value={query} onChange={(event) => setQuery(event.target.value)} />
+        </div>
+        <select value={tagFilter} onChange={(event) => setTagFilter(event.target.value)}>
+          <option value="">全部标签</option>
+          {buildTagOptions(tags, tagMap).map((tag) => <option key={tag.id} value={tag.id}>{formatTagName(tag, tagMap)}</option>)}
+        </select>
+        <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as StatusFilter)}>
+          <option value="active">未删除</option>
+          <option value="all">全部事件</option>
+          <option value="pending">待处理</option>
+          <option value="in_progress">进行中</option>
+          <option value="done">已完成</option>
+          <option value="archived">已归档</option>
+          <option value="trashed">回收站</option>
+        </select>
+      </div>
+      <div className="wechat-calendar-grid">
+        {["日", "一", "二", "三", "四", "五", "六"].map((day) => (
+          <div className="wechat-weekday" key={day}>{day}</div>
         ))}
         {days.map((day) => {
           const dayEvents = eventsByDate.get(dateKey(day)) ?? [];
           const inMonth = day.getMonth() === anchorDate.getMonth();
           const today = isSameDay(day, new Date());
+          const selected = isSameDay(day, selectedDate);
           return (
-            <div className={inMonth ? "calendar-day" : "calendar-day muted-day"} key={day.toISOString()}>
-              <div className="calendar-day-head">
-                <span className={today ? "today-pill" : ""}>{day.getDate()}</span>
-                {dayEvents.length > 3 && <small>+{dayEvents.length - 3}</small>}
-              </div>
-              <button
-                className="calendar-create-day"
-                type="button"
-                onClick={() => setCreateDate(new Date(day))}
-              >
-                <Plus size={14} />
-                创建事件
-              </button>
-              <div className="calendar-events">
-                {dayEvents.slice(0, 4).map((event) => {
-                  const tag = event.tag_id ? tagMap.get(event.tag_id) : null;
-                  return (
-                    <button
-                      className={remainingSeconds(event) < 0 ? "calendar-event overdue" : "calendar-event"}
-                      key={event.id}
-                      onClick={() => onSelect(event)}
-                      title={event.title}
-                    >
-                      <span className="tag-dot" style={{ background: tag?.color ?? "#8f98a8" }} />
-                      <span>{event.title}</span>
-                      <small>{formatTime(event.deadline_at)}</small>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+            <button
+              className={[
+                "wechat-calendar-day",
+                inMonth ? "" : "muted-day",
+                today ? "today" : "",
+                selected ? "selected" : "",
+              ].filter(Boolean).join(" ")}
+              key={day.toISOString()}
+              onClick={() => {
+                const nextSelected = new Date(day);
+                nextSelected.setHours(0, 0, 0, 0);
+                setSelectedDate(nextSelected);
+                if (day.getMonth() !== anchorDate.getMonth()) {
+                  const nextAnchor = new Date(day);
+                  nextAnchor.setDate(1);
+                  nextAnchor.setHours(0, 0, 0, 0);
+                  setAnchorDate(nextAnchor);
+                }
+              }}
+            >
+              <span className="wechat-day-number">{day.getDate()}</span>
+              <span className="wechat-day-sub">{today ? "今天" : formatShortWeekday(day)}</span>
+              {dayEvents.length > 0 && <span className="deadline-dot" aria-label={`${dayEvents.length} 个截止事件`} />}
+            </button>
           );
         })}
+      </div>
+      <div className="calendar-day-agenda">
+        <div className="calendar-agenda-head">
+          <h3>{formatAgendaDate(selectedDate)}</h3>
+          <button className="secondary-button" onClick={() => setCreateDate(new Date(selectedDate))}>
+            <Plus size={16} />
+            创建
+          </button>
+        </div>
+        <div className="calendar-agenda-list">
+          {selectedEvents.map((event) => {
+            const tag = event.tag_id ? tagMap.get(event.tag_id) : null;
+            return (
+              <button className={remainingSeconds(event) < 0 ? "agenda-event overdue" : "agenda-event"} key={event.id} onClick={() => onSelect(event)}>
+                <span className="tag-dot" style={{ background: tag?.color ?? "#8f98a8" }} />
+                <div>
+                  <strong>{event.title}</strong>
+                  <span>{formatTime(event.deadline_at)} 截止 · {tag ? formatTagName(tag, tagMap) : "未分类"}</span>
+                </div>
+              </button>
+            );
+          })}
+          {!selectedEvents.length && (
+            <div className="agenda-empty">
+              <span>当日没有截止事件</span>
+              <small>点击创建可添加这一天的待办。</small>
+            </div>
+          )}
+        </div>
       </div>
       {createDate && (
         <CreateEventModal
@@ -1297,6 +1484,8 @@ function GanttView({
 }) {
   const [tagFilter, setTagFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("active");
+  const [fullscreen, setFullscreen] = useState(false);
+  const panelRef = useRef<HTMLElement | null>(null);
   const timelineScrollRef = useRef<HTMLDivElement | null>(null);
   const filtered = useMemo(() => events.filter((event) => {
     const matchesTag = !tagFilter || event.tag_id === tagFilter;
@@ -1318,26 +1507,60 @@ function GanttView({
     return () => window.cancelAnimationFrame(frame);
   }, [range.days.length, range.start, range.todayIndex]);
 
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      const active = document.fullscreenElement === panelRef.current;
+      setFullscreen(active);
+      if (!active) {
+        void unlockOrientation();
+      }
+    };
+    document.addEventListener("fullscreenchange", onFullscreenChange);
+    return () => document.removeEventListener("fullscreenchange", onFullscreenChange);
+  }, []);
+
+  const toggleFullscreen = async () => {
+    const panel = panelRef.current;
+    if (!panel) return;
+    try {
+      if (document.fullscreenElement === panel) {
+        await document.exitFullscreen();
+        await unlockOrientation();
+      } else {
+        await panel.requestFullscreen();
+        await lockLandscapeOrientation();
+      }
+    } catch {
+      setFullscreen((current) => !current);
+    }
+  };
+
   return (
-    <section className="timeline-panel glass">
-      <div className="toolbar">
+    <section className={fullscreen ? "timeline-panel glass gantt-fullscreen" : "timeline-panel glass"} ref={panelRef}>
+      <div className="toolbar gantt-toolbar">
         <div className="toolbar-title">
           <ChartNoAxesGantt size={18} />
           <span>按标签和状态查看事件跨度</span>
         </div>
-        <select value={tagFilter} onChange={(event) => setTagFilter(event.target.value)}>
-          <option value="">全部标签</option>
-          {buildTagOptions(tags, tagMap).map((tag) => <option key={tag.id} value={tag.id}>{formatTagName(tag, tagMap)}</option>)}
-        </select>
-        <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as StatusFilter)}>
-          <option value="active">未删除</option>
-          <option value="all">全部事件</option>
-          <option value="pending">待处理</option>
-          <option value="in_progress">进行中</option>
-          <option value="done">已完成</option>
-          <option value="archived">已归档</option>
-          <option value="trashed">回收站</option>
-        </select>
+        <div className="gantt-controls">
+          <select value={tagFilter} onChange={(event) => setTagFilter(event.target.value)}>
+            <option value="">全部标签</option>
+            {buildTagOptions(tags, tagMap).map((tag) => <option key={tag.id} value={tag.id}>{formatTagName(tag, tagMap)}</option>)}
+          </select>
+          <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as StatusFilter)}>
+            <option value="active">未删除</option>
+            <option value="all">全部事件</option>
+            <option value="pending">待处理</option>
+            <option value="in_progress">进行中</option>
+            <option value="done">已完成</option>
+            <option value="archived">已归档</option>
+            <option value="trashed">回收站</option>
+          </select>
+          <button className="secondary-button" onClick={() => void toggleFullscreen()}>
+            <Expand size={18} />
+            {fullscreen ? "退出全屏" : "全屏横屏"}
+          </button>
+        </div>
       </div>
       <div className="timeline-scroll" ref={timelineScrollRef}>
         <div className="timeline-grid" style={{ "--days": range.days.length, "--rows": filtered.length } as React.CSSProperties}>
@@ -1876,10 +2099,7 @@ type ModelDraft = {
 
 const MODEL_PRESETS = [
   { name: "DeepSeek", provider: "deepseek", baseUrl: "https://api.deepseek.com", modelId: "deepseek-chat", supportsVision: false, supportsAudio: false },
-  { name: "OpenAI", provider: "openai", baseUrl: "https://api.openai.com/v1", modelId: "gpt-4.1-mini", supportsVision: true, supportsAudio: true },
-  { name: "OpenRouter", provider: "openrouter", baseUrl: "https://openrouter.ai/api/v1", modelId: "openai/gpt-4.1-mini", supportsVision: true, supportsAudio: false },
-  { name: "SiliconFlow", provider: "siliconflow", baseUrl: "https://api.siliconflow.cn/v1", modelId: "deepseek-ai/DeepSeek-V3", supportsVision: false, supportsAudio: false },
-  { name: "Moonshot Kimi", provider: "moonshot", baseUrl: "https://api.moonshot.cn/v1", modelId: "kimi-k2-0711-preview", supportsVision: false, supportsAudio: false },
+  { name: "Kimi", provider: "moonshot", baseUrl: "https://api.moonshot.ai/v1", modelId: "kimi-k2.6", supportsVision: false, supportsAudio: false },
   { name: "自定义", provider: "custom", baseUrl: "https://example.com/v1", modelId: "your-model-id", supportsVision: false, supportsAudio: false },
 ] as const;
 
@@ -2186,11 +2406,14 @@ async function startCapacitorVoiceSession(onTranscript: (text: string) => void):
   const permission = await SpeechRecognition.checkPermissions();
   if (permission.speechRecognition !== "granted") {
     const requested = await SpeechRecognition.requestPermissions();
-    if (requested.speechRecognition !== "granted") throw new Error("未授予麦克风/语音识别权限");
+    if (requested.speechRecognition !== "granted") {
+      throw new Error("未授予麦克风权限。请到系统设置 > 应用 > 事件计划 > 权限，允许麦克风后再试。");
+    }
   }
 
   let latestText = "";
   let lastNativeError = "";
+  const isAndroid = Capacitor.getPlatform() === "android";
   await SpeechRecognition.removeAllListeners();
   const partialHandle = await SpeechRecognition.addListener("partialResults", (event) => {
     latestText = event.accumulatedText || event.accumulated || event.matches?.join("\n") || latestText;
@@ -2213,12 +2436,18 @@ async function startCapacitorVoiceSession(onTranscript: (text: string) => void):
     const result = await SpeechRecognition.start({
       language: "zh-CN",
       maxResults: 3,
-      partialResults: true,
-      continuousPTT: true,
-      allowForSilence: 1200,
+      partialResults: !isAndroid,
+      ...(isAndroid
+        ? { popup: true }
+        : {
+            continuousPTT: true,
+            allowForSilence: 1200,
+          }),
       prompt: "请说出事件通知内容",
     });
-    await SpeechRecognition.setPTTState({ held: true }).catch(() => undefined);
+    if (!isAndroid) {
+      await SpeechRecognition.setPTTState({ held: true }).catch(() => undefined);
+    }
     if (result?.matches?.length) {
       latestText = result.matches.join("\n");
       onTranscript(latestText);
@@ -2233,7 +2462,9 @@ async function startCapacitorVoiceSession(onTranscript: (text: string) => void):
 
   return {
     stop: async () => {
-      await SpeechRecognition.setPTTState({ held: false }).catch(() => undefined);
+      if (!isAndroid) {
+        await SpeechRecognition.setPTTState({ held: false }).catch(() => undefined);
+      }
       await SpeechRecognition.forceStop({ timeout: 800 }).catch(() => SpeechRecognition.stop());
       const lastPartial = await SpeechRecognition.getLastPartialResult().catch(() => null);
       if (lastPartial?.text) {
@@ -2451,6 +2682,16 @@ function formatTimelineDay(value: Date) {
   return `${value.getMonth() + 1}/${value.getDate()} 周${weekday}`;
 }
 
+function formatShortWeekday(value: Date) {
+  return ["周日", "周一", "周二", "周三", "周四", "周五", "周六"][value.getDay()];
+}
+
+function formatAgendaDate(value: Date) {
+  const today = new Date();
+  const suffix = isSameDay(value, today) ? "（今天）" : "";
+  return `${value.getMonth() + 1}月${value.getDate()}日 ${formatShortWeekday(value)}${suffix}`;
+}
+
 function formatRemaining(event: EventItem) {
   if (event.status === "done") return "已完成";
   const seconds = remainingSeconds(event);
@@ -2509,6 +2750,20 @@ function isSameDay(left: Date, right: Date) {
   return left.getFullYear() === right.getFullYear()
     && left.getMonth() === right.getMonth()
     && left.getDate() === right.getDate();
+}
+
+async function lockLandscapeOrientation() {
+  const orientation = screen.orientation as ScreenOrientation & { lock?: (orientation: "landscape") => Promise<void> };
+  if (orientation.lock) {
+    await orientation.lock("landscape").catch(() => undefined);
+  }
+}
+
+async function unlockOrientation() {
+  const orientation = screen.orientation as ScreenOrientation & { unlock?: () => void };
+  if (orientation.unlock) {
+    orientation.unlock();
+  }
 }
 
 function buildTimelineRange(events: EventItem[]) {

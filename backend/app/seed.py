@@ -55,4 +55,31 @@ def seed_user_workspace(session: Session, user: User) -> None:
                 is_default=True,
             )
         )
+    kimi_profile = session.exec(select(ModelProfile).where(ModelProfile.user_id == user.id, ModelProfile.provider == "moonshot")).first()
+    if not kimi_profile:
+        session.add(
+            ModelProfile(
+                user_id=user.id,
+                name="Kimi",
+                provider="moonshot",
+                base_url=settings.kimi_base_url,
+                model_id=settings.kimi_model,
+                api_key=settings.kimi_api_key,
+                supports_text=True,
+                supports_vision=False,
+                supports_audio=False,
+                supports_json=True,
+                is_default=False,
+            )
+        )
+    else:
+        changed = False
+        if kimi_profile.base_url in {"https://api.moonshot.cn", "https://api.moonshot.cn/v1"}:
+            kimi_profile.base_url = settings.kimi_base_url
+            changed = True
+        if kimi_profile.model_id == "kimi-k2-0711-preview":
+            kimi_profile.model_id = settings.kimi_model
+            changed = True
+        if changed:
+            session.add(kimi_profile)
     session.commit()
