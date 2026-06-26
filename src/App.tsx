@@ -196,11 +196,30 @@ function App() {
   const [featureVisibility, setFeatureVisibility] = useState<FeatureVisibility>(() => readStoredFeatureVisibility());
   const [reminderSettings, setReminderSettings] = useState<ReminderSettings>(() => readStoredReminderSettings());
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const refreshRetryTimerRef = useRef<number | null>(null);
+  const refreshRetryDelayRef = useRef(8_000);
+  const refreshInFlightRef = useRef(false);
+
+  const clearRefreshRetry = () => {
+    if (refreshRetryTimerRef.current === null) return;
+    window.clearTimeout(refreshRetryTimerRef.current);
+    refreshRetryTimerRef.current = null;
+  };
+
+  const scheduleRefreshRetry = () => {
+    if (refreshRetryTimerRef.current !== null) return;
+    const delay = refreshRetryDelayRef.current;
+    refreshRetryTimerRef.current = window.setTimeout(() => {
+      refreshRetryTimerRef.current = null;
+      void refresh();
+    }, delay);
+    refreshRetryDelayRef.current = Math.min(delay * 2, 60_000);
+  };
 
   const refresh = async () => {
     if (!authUser) return;
-    setError(null);
+    if (refreshInFlightRef.current) return;
+    refreshInFlightRef.current = true;
     try {
       const [eventData, tagData, modelData, statData] = await Promise.all([
         api.events("?sort=urgency"),
@@ -215,8 +234,17 @@ function App() {
       if (selectedEvent) {
         setSelectedEvent(eventData.find((event) => event.id === selectedEvent.id) ?? null);
       }
+      clearRefreshRetry();
+      refreshRetryDelayRef.current = 8_000;
     } catch (err) {
-      setError(err instanceof Error ? err.message : "加载失败");
+      if (isAuthError(err)) {
+        setApiToken("");
+        setAuthUser(null);
+        return;
+      }
+      scheduleRefreshRetry();
+    } finally {
+      refreshInFlightRef.current = false;
     }
   };
 
@@ -243,7 +271,10 @@ function App() {
     if (!authUser) return undefined;
     void refresh();
     const timer = window.setInterval(() => void refresh(), 60_000);
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearInterval(timer);
+      clearRefreshRetry();
+    };
   }, [authUser]);
 
   useEffect(() => {
@@ -278,6 +309,7 @@ function App() {
     } catch {
       // Local logout should still work if the network is unavailable.
     }
+    clearRefreshRetry();
     setApiToken("");
     setAuthUser(null);
     setEvents([]);
@@ -335,12 +367,6 @@ function App() {
       </aside>
 
       <main className={showStats ? "workspace" : "workspace workspace-no-stats"}>
-        {error && (
-          <div className="app-error-line">
-            <span className="error-pill"><AlertCircle size={14} /> 接口异常</span>
-          </div>
-        )}
-
         {stats && showStats && <StatsStrip stats={stats} />}
 
         {view === "inbox" && (
