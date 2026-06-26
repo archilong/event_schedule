@@ -1,53 +1,44 @@
-# Event Schedule
+# 事件计划
 
-AI-first event and deadline management app. It turns pasted notices, documents,
-screenshots, and voice input into structured events, then lets users manage them
-from a web app, Android app, and an operations admin console.
+事件计划是一个 AI 优先的事项和截止日期管理应用。它可以把通知文本、文档、截图和语音输入转成结构化事项，并支持用户在网页端、Android 端和运营管理后台中统一管理。
 
-## Features
+## 功能特性
 
-- Text inbox: paste notices and extract event drafts with an LLM or local rules.
-- Document parsing: extract text from PDF, DOCX, XLSX, TXT, MD, and CSV files.
-- Voice input: upload or record audio, transcribe it with the bundled offline Vosk
-  model, and use the transcript as event source material.
-- Event management: sort by urgency, filter by status, edit, complete, archive,
-  or delete events.
-- Timeline view: display notice time, start time, and deadline in a compact
-  schedule layout.
-- Tags and model profiles: manage user tags and OpenAI-compatible model settings.
-- Android support: Capacitor Android project with local notifications and native
-  audio integration.
-- Operations admin console: manage users, reset passwords, create user events,
-  inspect aggregate activity, and trigger offsite backups.
-- Offsite backup: daily Git-based backup to a private backup repository, with
-  post-backup cleanup of same-day raw audio and raw text input on the cloud host.
+- 文本收集箱：粘贴通知内容后，通过大模型或本地规则抽取事项草稿。
+- 文档解析：支持从 PDF、DOCX、XLSX、TXT、MD、CSV 中抽取文本并进入 AI 解析。
+- 语音输入：上传或录制音频后，使用内置离线 Vosk 中文模型转写，再生成事项来源内容。
+- 事项管理：按紧急程度展示，支持筛选、编辑、完成、归档和删除。
+- 时间轴视图：以紧凑的时间线方式展示通知时间、开始时间和截止时间。
+- 标签与模型配置：支持用户标签、模型配置和 OpenAI 兼容接口设置。
+- Android 支持：基于 Capacitor Android，包含本地通知和原生音频能力。
+- 运营管理后台：支持用户管理、密码重置、用户事项创建、数据总览和异地备份。
+- 异地备份：每天自动将数据备份到私有 GitHub 备份仓库，并在备份成功后清理云端当天产生的原始音频和原始文本输入。
 
-## Tech Stack
+## 技术栈
 
-- Frontend: React, TypeScript, Vite, lucide-react
-- Mobile: Capacitor Android
-- Backend: FastAPI, SQLModel, SQLite
-- AI: DeepSeek or any OpenAI-compatible chat completions provider
-- ASR: Vosk offline Chinese speech recognition
-- Deployment: Docker-ready FastAPI backend, currently prepared for Hugging Face
-  Spaces
+- 前端：React、TypeScript、Vite、lucide-react
+- 移动端：Capacitor Android
+- 后端：FastAPI、SQLModel、SQLite
+- AI：DeepSeek 或其他 OpenAI 兼容 Chat Completions 服务
+- 语音识别：Vosk 离线中文语音识别
+- 部署：Docker 化 FastAPI 后端，当前支持部署到 Hugging Face Spaces
 
-## Local Development
+## 本地开发
 
-Install dependencies:
+安装依赖：
 
 ```powershell
 python -m pip install -r backend/requirements.txt
 npm install
 ```
 
-Create backend environment file:
+创建后端环境变量文件：
 
 ```powershell
 Copy-Item backend/.env.example backend/.env
 ```
 
-Common backend variables:
+常用后端环境变量：
 
 ```env
 DEEPSEEK_API_KEY=your_deepseek_key
@@ -58,47 +49,44 @@ BACKUP_GIT_BRANCH=data-backup
 BACKUP_GIT_TOKEN=github_token_with_repo_write_access
 ```
 
-Start the backend:
+启动后端：
 
 ```powershell
 cd backend
 python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-Start the frontend:
+启动前端：
 
 ```powershell
 npm run dev
 ```
 
-Open:
+访问本地应用：
 
 ```text
 http://127.0.0.1:5173
 ```
 
-## Admin Console
+## 运营管理后台
 
-The backend serves the admin console at:
+后端会在以下路径提供运营管理后台：
 
 ```text
 /admin
 ```
 
-The admin console provides three sections:
+后台包含三个主要页面：
 
-- Data overview: total users, events, activity, pending and overdue counts.
-- User management: create users, delete users, reset passwords, view and create
-  user events, batch-select users, and sort the user list.
-- Data backup: trigger offsite backup and view GitHub push and cleanup status.
+- 数据总览：查看用户总数、事项总数、活跃度、待处理和逾期数据。
+- 用户管理：新增用户、删除用户、重置用户密码、查看和创建用户事项，并支持批量选择和排序。
+- 数据备份：手动触发异地备份，并查看 GitHub 推送状态和备份后清理结果。
 
-Admin credentials are controlled by environment variables. In cloud deployment,
-store `ADMIN_PASSWORD` as a secret instead of committing it.
+管理员账号由环境变量控制。云端部署时，请把 `ADMIN_PASSWORD` 放在平台 Secret 中，不要提交到代码仓库。
 
-## Backup Behavior
+## 备份策略
 
-Backups are written under `server-data/` in the configured backup repository and
-branch. The current default target is:
+备份数据会写入配置的 GitHub 备份仓库和分支下的 `server-data/` 目录。当前默认备份目标为：
 
 ```text
 https://github.com/archilong/event_schedule_basement.git
@@ -106,78 +94,74 @@ branch: data-backup
 directory: server-data/
 ```
 
-The backend scheduler runs once per day. Manual backups from the admin console
-can still be triggered on demand.
+后端调度器每天自动执行一次备份。运营后台中的手动备份按钮仍然可以按需立即触发。
 
-After a successful GitHub backup push, the cloud server cleans up same-day raw
-inputs:
+GitHub 推送成功后，云端服务器会清理当天产生的原始输入数据：
 
-- Deletes same-day uploaded audio files from the upload directory.
-- Clears same-day audio source transcript, raw content, and file path.
-- Clears same-day pasted text source content.
-- Clears same-day event source quotes linked to text or audio sources.
-- Clears same-day extraction raw output.
+- 删除当天上传的录音文件。
+- 清空当天音频来源中的转写文本、原始内容和文件路径。
+- 清空当天粘贴文本来源中的原始文本。
+- 清空当天文本或音频来源关联事项中的原文引用。
+- 清空当天抽取任务中的原始模型输出。
 
-If the GitHub push fails, cleanup is skipped so source data is not lost before a
-successful offsite copy exists.
+如果 GitHub 推送失败，清理会被跳过，避免在异地备份成功前丢失源数据。
 
 ## Android
 
-Build and sync the Android web assets:
+构建并同步 Android Web 资源：
 
 ```powershell
 npm run android:sync
 ```
 
-Open Android Studio:
+打开 Android Studio：
 
 ```powershell
 npm run android:open
 ```
 
-Build a debug APK:
+构建调试 APK：
 
 ```powershell
 npm run android:apk
 ```
 
-## Deployment
+## 部署
 
-Prepare the Hugging Face Space bundle:
+生成 Hugging Face Space 部署包：
 
 ```powershell
 .\scripts\prepare-hf-space.ps1
 ```
 
-The generated bundle is written to:
+生成结果会输出到：
 
 ```text
 output/huggingface-space
 ```
 
-Deploy the backend bundle to the configured Space or server. Required production
-secrets include:
+将后端部署包推送到配置好的 Space 或服务器。生产环境至少需要配置以下 Secret：
 
 - `ADMIN_PASSWORD`
-- `DEEPSEEK_API_KEY` or provider-specific API key
+- `DEEPSEEK_API_KEY` 或其他模型服务 API Key
 - `BACKUP_GIT_TOKEN`
 
-## Verification
+## 验证
 
-Frontend production build:
+前端生产构建：
 
 ```powershell
 npm run build
 ```
 
-Backend import check:
+后端导入检查：
 
 ```powershell
 cd backend
 python -c "from app.main import app; print(app.title)"
 ```
 
-Health check:
+健康检查：
 
 ```text
 /health
