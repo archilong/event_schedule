@@ -2035,7 +2035,7 @@ select {
 }
 
 .gantt-fullscreen .gantt-fullscreen-layout.has-editor {
-  grid-template-columns: minmax(0, 1fr) minmax(340px, 390px);
+  grid-template-columns: minmax(0, 1fr) minmax(420px, 44vw);
 }
 
 .gantt-fullscreen .timeline-scroll {
@@ -2094,7 +2094,7 @@ select {
   }
 
   .gantt-fullscreen .gantt-fullscreen-layout.has-editor {
-    grid-template-columns: minmax(0, 1fr) minmax(300px, 34dvh);
+    grid-template-columns: minmax(0, 0.92fr) minmax(420px, 48dvh);
   }
 
   .gantt-fullscreen .timeline-scroll {
@@ -2126,6 +2126,77 @@ select {
 
   .gantt-fullscreen .timeline-bar small {
     display: none;
+  }
+
+  .gantt-fullscreen-editor {
+    grid-template-rows: auto minmax(0, 1fr) auto;
+  }
+
+  .gantt-fullscreen-editor .drawer-header {
+    min-height: 44px;
+    padding: 8px 12px 4px;
+  }
+
+  .gantt-fullscreen-editor .drawer-header .eyebrow {
+    display: none;
+  }
+
+  .gantt-fullscreen-editor .drawer-header h2 {
+    grid-row: 1;
+    font-size: 18px;
+  }
+
+  .gantt-fullscreen-editor .drawer-close {
+    top: 8px;
+    right: 8px;
+  }
+
+  .gantt-fullscreen-editor .drawer-body {
+    padding: 0 12px 8px;
+    gap: 7px 9px;
+  }
+
+  .gantt-fullscreen-editor label {
+    gap: 4px;
+    font-size: 11px;
+  }
+
+  .gantt-fullscreen-editor input,
+  .gantt-fullscreen-editor select {
+    min-height: 34px;
+    font-size: 12px;
+  }
+
+  .gantt-fullscreen-editor .drawer-notes {
+    min-height: 42px;
+    max-height: 58px;
+  }
+
+  .gantt-fullscreen-editor .source-box {
+    min-height: 32px;
+    padding: 7px 9px;
+  }
+
+  .gantt-fullscreen-editor .source-box p {
+    max-height: 24px;
+  }
+
+  .gantt-fullscreen-editor .drawer-footer {
+    min-height: 52px;
+    padding: 7px 12px;
+  }
+
+  .gantt-fullscreen-editor .drawer-footer .tag-pill {
+    min-width: 0;
+    max-width: 48%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .gantt-fullscreen-editor .drawer-footer .primary-button {
+    min-width: 118px;
+    min-height: 38px;
   }
 }
 
@@ -2724,21 +2795,103 @@ select {
 }
 
 .gantt-fullscreen-editor .drawer-header {
-  padding: 12px 12px 6px;
-  gap: 5px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  padding: 10px 14px 6px;
+  gap: 4px 10px;
 }
 
 .gantt-fullscreen-editor .drawer-header h2 {
-  font-size: 18px;
+  grid-column: 1;
+  min-width: 0;
+  padding-right: 0;
+  overflow: hidden;
+  font-size: 20px;
+  line-height: 1.15;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gantt-fullscreen-editor .drawer-header .eyebrow {
+  margin: 0;
+}
+
+.gantt-fullscreen-editor .drawer-header .urgency {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  align-self: center;
 }
 
 .gantt-fullscreen-editor .drawer-body {
-  padding: 0 12px 10px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-content: start;
+  padding: 0 14px 10px;
+  gap: 8px 10px;
+}
+
+.gantt-fullscreen-editor .drawer-body > label:first-child,
+.gantt-fullscreen-editor .drawer-body > .warning-line,
+.gantt-fullscreen-editor .drawer-body > .drawer-static-meta,
+.gantt-fullscreen-editor .drawer-body > .source-box {
+  grid-column: 1 / -1;
+}
+
+.gantt-fullscreen-editor .drawer-body > .drawer-time-grid {
+  display: contents;
+}
+
+.gantt-fullscreen-editor .drawer-body > label,
+.gantt-fullscreen-editor .drawer-body > .drawer-time-grid > label {
+  min-width: 0;
+}
+
+.gantt-fullscreen-editor .drawer-static-meta {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  min-height: 34px;
+  padding: 7px 10px;
+}
+
+.gantt-fullscreen-editor .drawer-static-meta strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gantt-fullscreen-editor .drawer input,
+.gantt-fullscreen-editor .drawer select,
+.gantt-fullscreen-editor input,
+.gantt-fullscreen-editor select {
+  min-height: 36px;
+}
+
+.gantt-fullscreen-editor .drawer-notes {
+  min-height: 48px;
+  max-height: 72px;
+}
+
+.gantt-fullscreen-editor .source-box {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
   gap: 8px;
+  min-height: 36px;
+  padding: 8px 10px;
+}
+
+.gantt-fullscreen-editor .source-box p {
+  max-height: 34px;
+  overflow: auto;
 }
 
 .gantt-fullscreen-editor .drawer-footer {
-  padding: 10px 12px;
+  min-height: 58px;
+  padding: 9px 14px;
+}
+
+.gantt-fullscreen-editor .drawer-footer .primary-button {
+  min-width: 132px;
+  min-height: 42px;
 }
 
 .drawer-header {
