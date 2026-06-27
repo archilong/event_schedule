@@ -2872,11 +2872,16 @@ select {
 
 .gantt-fullscreen-editor .source-box {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: center;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
   gap: 8px;
   min-height: 36px;
   padding: 8px 10px;
+}
+
+.gantt-fullscreen-editor .source-image-preview {
+  max-height: 84px;
+  margin-top: 0;
 }
 
 .gantt-fullscreen-editor .source-box p {
@@ -3089,6 +3094,17 @@ select {
   color: var(--muted);
   line-height: 1.6;
   overflow: auto;
+}
+
+.source-image-preview {
+  display: block;
+  width: 100%;
+  max-height: 180px;
+  margin-top: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  object-fit: contain;
+  background: #fff;
 }
 
 .drawer-footer {

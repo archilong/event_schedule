@@ -36,7 +36,7 @@ import type { ComponentType, PointerEvent as ReactPointerEvent } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, getStoredAuthUser, hasApiToken, isAuthError, setApiToken } from "./api";
-import type { AuthUser, Draft, EventItem, ExtractResponse, ModelProfile, Priority, Stats, Tag } from "./types";
+import type { AuthUser, Draft, EventItem, ExtractResponse, ModelProfile, Priority, Source, Stats, Tag } from "./types";
 
 type View = "inbox" | "events" | "calendar" | "gantt" | "settings";
 type SettingsTab = "tags" | "models" | "archive" | "user" | "options" | "reminders";
@@ -2846,6 +2846,8 @@ function EventDrawer({
   const [priority, setPriority] = useState<EventItem["priority"]>(event.priority);
   const [notes, setNotes] = useState(event.notes ?? "");
   const [message, setMessage] = useState<string | null>(null);
+  const [source, setSource] = useState<Source | null>(null);
+  const [sourceImageUrl, setSourceImageUrl] = useState<string | null>(null);
   const selectedTag = tagId ? tagMap.get(tagId) : null;
 
   useEffect(() => {
@@ -2860,6 +2862,39 @@ function EventDrawer({
     setNotes(event.notes ?? "");
     setMessage(null);
   }, [event.id, event.title, event.deadline_at, event.start_at, event.issued_at, event.tag_id, event.status, event.priority, event.notes, tagMap]);
+
+  useEffect(() => {
+    let cancelled = false;
+    let objectUrl: string | null = null;
+    setSource(null);
+    setSourceImageUrl(null);
+    if (!event.source_id) return undefined;
+
+    const loadSource = async () => {
+      try {
+        const nextSource = await api.source(event.source_id as string);
+        if (cancelled) return;
+        setSource(nextSource);
+        if (nextSource.type === "image") {
+          const blob = await api.sourceFile(nextSource.id);
+          if (cancelled) return;
+          objectUrl = URL.createObjectURL(blob);
+          setSourceImageUrl(objectUrl);
+        }
+      } catch {
+        if (!cancelled) {
+          setSource(null);
+          setSourceImageUrl(null);
+        }
+      }
+    };
+
+    void loadSource();
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [event.source_id]);
 
   const save = async () => {
     const startDate = new Date(start);
@@ -2954,7 +2989,8 @@ function EventDrawer({
         </label>
         <div className="source-box">
           <strong>来源证据</strong>
-          <p>{event.source_quote || "暂无证据片段"}</p>
+          {sourceImageUrl && <img className="source-image-preview" src={sourceImageUrl} alt="来源图片" />}
+          <p>{event.source_quote || source?.content_text || "暂无证据片段"}</p>
         </div>
       </div>
       <div className="drawer-footer">

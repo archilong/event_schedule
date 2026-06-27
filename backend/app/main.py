@@ -46,6 +46,7 @@ from app.services.ai import extract_events_with_llm
 from app.services.asr import transcribe_audio
 from app.services.backup import run_backup_once, start_backup_scheduler
 from app.services.documents import extract_text_from_file
+from app.services.ocr import extract_text_from_image
 from app.utils import dumps_json, ensure_aware, loads_json, urgency_for, hash_password, verify_password
 from app.config import get_settings
 
@@ -502,6 +503,28 @@ def list_sources(session: SessionDep, user: CurrentUser) -> list[SourceRead]:
     return [read_source(source) for source in sources]
 
 
+@app.get("/sources/{source_id}", response_model=SourceRead)
+def get_source(source_id: str, session: SessionDep, user: CurrentUser) -> SourceRead:
+    source = session.get(Source, source_id)
+    if not source or source.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Source not found")
+    return read_source(source)
+
+
+@app.get("/sources/{source_id}/file")
+def get_source_file(source_id: str, session: SessionDep, user: CurrentUser) -> FileResponse:
+    source = session.get(Source, source_id)
+    if not source or source.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Source not found")
+    if not source.file_path:
+        raise HTTPException(status_code=404, detail="Source file not found")
+
+    file_path = _resolve_upload_path(source.file_path)
+    if not file_path.exists() or not file_path.is_file():
+        raise HTTPException(status_code=404, detail="Source file not found")
+    return FileResponse(file_path, filename=source.original_name)
+
+
 @app.get("/events", response_model=list[EventRead])
 def list_events(
     session: SessionDep,
@@ -595,10 +618,10 @@ def create_events_from_drafts(payload: DraftCreateRequest, session: SessionDep, 
             tag_id=draft.matched_tag_id,
             source_id=source.id if source else None,
             confidence=confidence,
-            extraction_method=ExtractionMethod.text_llm,
+            extraction_method=_method_for_source(source),
             location=draft.location,
             participants_json=dumps_json(draft.participants),
-            source_quote=_first_quote(draft),
+            source_quote=_first_quote(draft) or _fallback_source_quote(source),
             warnings_json=dumps_json(draft.warnings),
             notes=draft.notes,
         )
@@ -830,7 +853,7 @@ async def extract_document(
     model_profile_id: Optional[str] = None,
     create_events: bool = False,
 ) -> ExtractResponse:
-    destination = UPLOAD_DIR / f"{datetime.now(timezone.utc).timestamp()}-{file.filename}"
+    destination = _upload_destination(file.filename, "uploaded-document")
     content = await file.read()
     destination.write_bytes(content)
     try:
@@ -869,30 +892,91 @@ async def extract_image(
         profile = session.get(ModelProfile, model_profile_id)
         if not profile or profile.user_id != user.id:
             raise HTTPException(status_code=404, detail="Model profile not found")
-    destination = UPLOAD_DIR / f"{datetime.now(timezone.utc).timestamp()}-{file.filename or 'pasted-image.png'}"
+    destination = _upload_destination(file.filename, "pasted-image.png")
     content = await file.read()
     destination.write_bytes(content)
+    source_time = datetime.now(timezone.utc)
+    ocr_text, ocr_warnings = await extract_text_from_image(destination)
     source = Source(
         user_id=user.id,
         type=SourceType.image,
         original_name=file.filename or "Pasted screenshot",
-        content_text="",
+        content_text=ocr_text,
         file_path=str(destination),
-        imported_at=datetime.now(timezone.utc),
+        imported_at=source_time,
         model_profile_id=model_profile_id,
     )
     session.add(source)
     session.commit()
     session.refresh(source)
 
+    warnings = list(ocr_warnings)
+    if not ocr_text.strip():
+        warnings.append("图片已保存到来源证据，但没有识别到可解析的文字。")
+        return ExtractResponse(
+            source=read_source(source),
+            method=ExtractionMethod.ocr_then_llm,
+            drafts=[],
+            created_events=[],
+            raw_output=None,
+            fallback_used=True,
+            warnings=warnings,
+        )
+
+    drafts, raw_output, fallback_used, llm_warnings = await extract_events_with_llm(
+        ocr_text,
+        source_time,
+        session,
+        model_profile_id,
+    )
+    _match_tags(drafts, session, user.id)
+    warnings.extend(llm_warnings)
+
+    job = ExtractionJob(
+        source_id=source.id,
+        method=ExtractionMethod.ocr_then_llm,
+        raw_output=raw_output or "",
+    )
+    session.add(job)
+    session.commit()
+
+    created_events: list[EventRead] = []
+    if create_events:
+        for draft in drafts:
+            if not draft.can_create or not draft.deadline_at:
+                continue
+            confidence_values = list(draft.confidence.values())
+            confidence = sum(confidence_values) / len(confidence_values) if confidence_values else 0.5
+            event = Event(
+                user_id=user.id,
+                title=draft.title,
+                issued_at=source_time,
+                deadline_at=draft.deadline_at,
+                start_at=draft.start_at or source_time,
+                priority=draft.priority,
+                tag_id=draft.matched_tag_id,
+                source_id=source.id,
+                confidence=confidence,
+                extraction_method=ExtractionMethod.ocr_then_llm,
+                location=draft.location,
+                participants_json=dumps_json(draft.participants),
+                source_quote=_first_quote(draft) or ocr_text[:300],
+                warnings_json=dumps_json(draft.warnings),
+                notes=draft.notes,
+            )
+            session.add(event)
+            session.commit()
+            session.refresh(event)
+            created_events.append(read_event(event))
+
     return ExtractResponse(
         source=read_source(source),
         method=ExtractionMethod.ocr_then_llm,
-        drafts=[],
-        created_events=[],
-        raw_output=None,
-        fallback_used=True,
-        warnings=["截图已保存。当前模型未启用视觉识别时，将使用内置 OCR 脚本；OCR 实现接入后会在这里生成事件草稿。"],
+        drafts=drafts,
+        created_events=created_events,
+        raw_output=raw_output,
+        fallback_used=fallback_used,
+        warnings=warnings,
     )
 
 
@@ -907,7 +991,7 @@ async def transcribe_audio_upload(
         profile = session.get(ModelProfile, model_profile_id)
         if not profile or profile.user_id != user.id:
             raise HTTPException(status_code=404, detail="Model profile not found")
-    destination = UPLOAD_DIR / f"{datetime.now(timezone.utc).timestamp()}-{file.filename or 'voice.wav'}"
+    destination = _upload_destination(file.filename, "voice.wav")
     content = await file.read()
     destination.write_bytes(content)
     transcript, warnings = await transcribe_audio(destination)
@@ -1031,9 +1115,45 @@ def _normalize_match_text(value: str) -> str:
     return re.sub(r"\s+", "", value.lower())
 
 
+def _method_for_source(source: Source | None) -> ExtractionMethod:
+    if not source:
+        return ExtractionMethod.text_llm
+    if source.type == SourceType.image:
+        return ExtractionMethod.ocr_then_llm
+    if source.type == SourceType.document:
+        return ExtractionMethod.document_then_llm
+    if source.type == SourceType.audio:
+        return ExtractionMethod.asr_then_llm
+    return ExtractionMethod.text_llm
+
+
+def _resolve_upload_path(file_path: str) -> Path:
+    root = UPLOAD_DIR.resolve()
+    candidate = Path(file_path)
+    resolved = candidate.resolve() if candidate.is_absolute() else (Path.cwd() / candidate).resolve()
+    try:
+        resolved.relative_to(root)
+    except ValueError as exc:
+        raise HTTPException(status_code=403, detail="Source file is outside upload directory") from exc
+    return resolved
+
+
+def _upload_destination(filename: str | None, fallback: str) -> Path:
+    safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", filename or fallback).strip("._")
+    if not safe_name:
+        safe_name = fallback
+    return UPLOAD_DIR / f"{datetime.now(timezone.utc).timestamp()}-{safe_name}"
+
+
 def _first_quote(draft) -> str | None:
     for evidence in draft.evidence:
         quote = evidence.get("quote") if isinstance(evidence, dict) else None
         if quote:
             return str(quote)
     return None
+
+
+def _fallback_source_quote(source: Source | None) -> str | None:
+    if not source or not source.content_text.strip():
+        return None
+    return source.content_text.strip()[:300]

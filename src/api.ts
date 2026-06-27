@@ -1,4 +1,4 @@
-import type { AuthResponse, AuthUser, Draft, EventItem, ExtractResponse, ModelProfile, Stats, Tag } from "./types";
+import type { AuthResponse, AuthUser, Draft, EventItem, ExtractResponse, ModelProfile, Source, Stats, Tag } from "./types";
 
 const rawApiBase = import.meta.env.VITE_API_BASE || "http://127.0.0.1:8000";
 export const API_BASE = rawApiBase.replace(/\/+$/, "");
@@ -95,6 +95,16 @@ export const api = {
   restoreEvent: (id: string) => request<EventItem>(`/events/${id}/restore`, { method: "POST" }),
   permanentlyDeleteEvent: (id: string) => request<{ status: string }>(`/events/${id}/permanent`, { method: "DELETE" }),
   stats: () => request<Stats>("/stats"),
+  source: (id: string) => request<Source>(`/sources/${id}`),
+  sourceFile: async (id: string) => {
+    const response = await fetch(`${API_BASE}/sources/${id}/file`, {
+      headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+    });
+    if (!response.ok) {
+      throw new ApiError(response.status, await response.text() || response.statusText);
+    }
+    return response.blob();
+  },
 
   models: () => request<ModelProfile[]>("/models"),
   updateModel: (id: string, payload: Record<string, unknown>) =>
