@@ -357,7 +357,7 @@ def admin_list_user_events(
     if q:
         statement = statement.where(col(Event.title).contains(q.strip()))
     events = session.exec(statement.order_by(col(Event.deadline_at).desc())).all()
-    return [read_event(event) for event in events]
+    return _read_events_with_sources(events, session)
 
 
 @app.post("/admin/api/users/{user_id}/events", response_model=EventRead)
@@ -398,7 +398,7 @@ def admin_create_user_event(
     session.add(event)
     session.commit()
     session.refresh(event)
-    return read_event(event)
+    return _read_event_with_source(event, session)
 
 
 @app.patch("/admin/api/users/{user_id}/events/{event_id}", response_model=EventRead)
@@ -430,7 +430,7 @@ def admin_update_user_event(
     session.add(event)
     session.commit()
     session.refresh(event)
-    return read_event(event)
+    return _read_event_with_source(event, session)
 
 
 @app.post("/admin/api/backup")
@@ -551,7 +551,7 @@ def list_events(
         events.sort(key=lambda event: event.issued_at)
     else:
         events.sort(key=lambda event: urgency_for(event)[1], reverse=True)
-    return [read_event(event) for event in events]
+    return _read_events_with_sources(events, session)
 
 
 @app.post("/events", response_model=EventRead)
@@ -587,7 +587,7 @@ def create_event(payload: EventCreate, session: SessionDep, user: CurrentUser) -
     session.add(event)
     session.commit()
     session.refresh(event)
-    return read_event(event)
+    return _read_event_with_source(event, session)
 
 
 @app.post("/events/from-drafts", response_model=list[EventRead])
@@ -628,7 +628,7 @@ def create_events_from_drafts(payload: DraftCreateRequest, session: SessionDep, 
         session.add(event)
         session.commit()
         session.refresh(event)
-        created_events.append(read_event(event))
+        created_events.append(_read_event_with_source(event, session))
     return created_events
 
 
@@ -655,7 +655,7 @@ def update_event(event_id: str, payload: EventUpdate, session: SessionDep, user:
     session.add(event)
     session.commit()
     session.refresh(event)
-    return read_event(event)
+    return _read_event_with_source(event, session)
 
 
 @app.delete("/events/{event_id}")
@@ -680,7 +680,7 @@ def restore_event(event_id: str, session: SessionDep, user: CurrentUser) -> Even
     session.add(event)
     session.commit()
     session.refresh(event)
-    return read_event(event)
+    return _read_event_with_source(event, session)
 
 
 @app.delete("/events/{event_id}/permanent")
@@ -832,7 +832,7 @@ async def extract_text(payload: ExtractTextRequest, session: SessionDep, user: C
             session.add(event)
             session.commit()
             session.refresh(event)
-            created_events.append(read_event(event))
+            created_events.append(_read_event_with_source(event, session))
 
     return ExtractResponse(
         source=read_source(source),
@@ -967,7 +967,7 @@ async def extract_image(
             session.add(event)
             session.commit()
             session.refresh(event)
-            created_events.append(read_event(event))
+            created_events.append(_read_event_with_source(event, session))
 
     return ExtractResponse(
         source=read_source(source),
@@ -1062,7 +1062,7 @@ def _admin_user_detail(session: Session, user: User) -> AdminUserDetailRead:
     sources = list(session.exec(select(Source).where(Source.user_id == user.id).order_by(col(Source.imported_at).desc())).all())[:20]
     return AdminUserDetailRead(
         **summary.model_dump(),
-        recent_events=[read_event(event) for event in recent_events],
+        recent_events=_read_events_with_sources(recent_events, session),
         tags=[read_tag(tag) for tag in tags],
         models=[read_profile(profile) for profile in models],
         sources=[read_source(source) for source in sources],
@@ -1113,6 +1113,20 @@ def _infer_tag_from_text(draft, tags: list[Tag], tag_by_id: dict[str, Tag]) -> T
 
 def _normalize_match_text(value: str) -> str:
     return re.sub(r"\s+", "", value.lower())
+
+
+def _read_event_with_source(event: Event, session: Session) -> EventRead:
+    source = session.get(Source, event.source_id) if event.source_id else None
+    return read_event(event, source.type if source else None)
+
+
+def _read_events_with_sources(events: list[Event], session: Session) -> list[EventRead]:
+    source_ids = {event.source_id for event in events if event.source_id}
+    sources = {}
+    if source_ids:
+        rows = session.exec(select(Source).where(Source.id.in_(source_ids))).all()
+        sources = {source.id: source.type for source in rows}
+    return [read_event(event, sources.get(event.source_id)) for event in events]
 
 
 def _method_for_source(source: Source | None) -> ExtractionMethod:

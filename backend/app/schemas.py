@@ -154,6 +154,7 @@ class EventRead(BaseModel):
     priority: Priority
     tag_id: Optional[str]
     source_id: Optional[str]
+    source_type: Optional[SourceType] = None
     confidence: float
     extraction_method: ExtractionMethod
     location: Optional[str]

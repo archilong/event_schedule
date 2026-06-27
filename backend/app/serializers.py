@@ -1,4 +1,4 @@
-from app.models import Event, ModelProfile, Source, Tag
+from app.models import Event, ModelProfile, Source, SourceType, Tag
 from app.schemas import EventRead, ModelProfileRead, SourceRead, TagRead
 from app.utils import ensure_aware, loads_json, remaining_seconds, urgency_for
 
@@ -11,7 +11,7 @@ def read_source(source: Source) -> SourceRead:
     return SourceRead.model_validate(source, from_attributes=True)
 
 
-def read_event(event: Event) -> EventRead:
+def read_event(event: Event, source_type: SourceType | None = None) -> EventRead:
     urgency_level, urgency_score = urgency_for(event)
     return EventRead(
         id=event.id,
@@ -23,6 +23,7 @@ def read_event(event: Event) -> EventRead:
         priority=event.priority,
         tag_id=event.tag_id,
         source_id=event.source_id,
+        source_type=source_type,
         confidence=event.confidence,
         extraction_method=event.extraction_method,
         location=event.location,

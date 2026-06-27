@@ -1628,7 +1628,10 @@ function EventsView({
               </div>
               <div className="event-card-main">
                 <span className="tag-dot" style={{ background: tag?.color ?? "#8f98a8" }} />
-                <h3>{event.title}</h3>
+                <h3>
+                  <ImageSourceBadge event={event} />
+                  {event.title}
+                </h3>
               </div>
               <div className="event-card-meta">
                 <span className="tag-pill card-tag" style={{ borderColor: tag?.color ?? "#d8d6d1" }}>
@@ -2034,7 +2037,7 @@ function CalendarView({
               <button className={remainingSeconds(event) < 0 ? "agenda-event overdue" : "agenda-event"} key={event.id} onClick={() => onSelect(event)}>
                 <span className="tag-dot" style={{ background: tag?.color ?? "#8f98a8" }} />
                 <div>
-                  <strong>{event.title}</strong>
+                  <strong><ImageSourceBadge event={event} />{event.title}</strong>
                   <span>{formatDateRange(event)} · {tag ? formatTagName(tag, tagMap) : "未分类"}</span>
                 </div>
               </button>
@@ -2239,7 +2242,7 @@ function GanttView({
                   onClick={() => openEvent(event)}
                   title={event.title}
                 >
-                  <span>{event.title}</span>
+                  <span><ImageSourceBadge event={event} />{event.title}</span>
                   <small>{formatRemaining(event)}</small>
                 </button>
               ) : null;
@@ -2251,7 +2254,7 @@ function GanttView({
                   onClick={() => openEvent(event)}
                 >
                   <span className="tag-dot" style={{ background: tag?.color ?? "#8f98a8" }} />
-                  <span>{event.title}</span>
+                  <span><ImageSourceBadge event={event} />{event.title}</span>
                   <small>{tag ? formatTagName(tag, tagMap) : "未分类"}</small>
                 </button>,
                 ...cells,
@@ -2848,6 +2851,7 @@ function EventDrawer({
   const [message, setMessage] = useState<string | null>(null);
   const [source, setSource] = useState<Source | null>(null);
   const [sourceImageUrl, setSourceImageUrl] = useState<string | null>(null);
+  const [imagePreviewOpen, setImagePreviewOpen] = useState(false);
   const selectedTag = tagId ? tagMap.get(tagId) : null;
 
   useEffect(() => {
@@ -2868,6 +2872,7 @@ function EventDrawer({
     let objectUrl: string | null = null;
     setSource(null);
     setSourceImageUrl(null);
+    setImagePreviewOpen(false);
     if (!event.source_id) return undefined;
 
     const loadSource = async () => {
@@ -2928,7 +2933,7 @@ function EventDrawer({
       <div className="drawer-header">
         <button className="drawer-close" onClick={onClose}>×</button>
         <p className="eyebrow">事件详情</p>
-        <h2>{event.title}</h2>
+        <h2><ImageSourceBadge event={event} />{event.title}</h2>
         <UrgencyBadge level={event.urgency_level} />
       </div>
       <div className="drawer-body">
@@ -2989,7 +2994,11 @@ function EventDrawer({
         </label>
         <div className="source-box">
           <strong>来源证据</strong>
-          {sourceImageUrl && <img className="source-image-preview" src={sourceImageUrl} alt="来源图片" />}
+          {sourceImageUrl && (
+            <button className="source-image-button" type="button" onClick={() => setImagePreviewOpen(true)} title="放大查看来源图片">
+              <img className="source-image-preview" src={sourceImageUrl} alt="来源图片" />
+            </button>
+          )}
           <p>{event.source_quote || source?.content_text || "暂无证据片段"}</p>
         </div>
       </div>
@@ -3003,8 +3012,31 @@ function EventDrawer({
           保存
         </button>
       </div>
+      {sourceImageUrl && imagePreviewOpen && createPortal(
+        <ImagePreviewModal imageUrl={sourceImageUrl} title={source?.original_name ?? event.title} onClose={() => setImagePreviewOpen(false)} />,
+        document.body,
+      )}
     </aside>
   );
+}
+
+function ImagePreviewModal({ imageUrl, title, onClose }: { imageUrl: string; title: string; onClose: () => void }) {
+  return (
+    <div className="image-preview-layer" role="dialog" aria-modal="true" onClick={onClose}>
+      <div className="image-preview-shell" onClick={(event) => event.stopPropagation()}>
+        <div className="image-preview-header">
+          <strong>{title}</strong>
+          <button className="drawer-close image-preview-close" onClick={onClose}>×</button>
+        </div>
+        <img src={imageUrl} alt={title} />
+      </div>
+    </div>
+  );
+}
+
+function ImageSourceBadge({ event }: { event: EventItem }) {
+  if (event.source_type !== "image") return null;
+  return <span className="image-source-badge" title="图片来源事件">图</span>;
 }
 
 function UrgencyBadge({ level }: { level: string }) {

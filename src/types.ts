@@ -21,6 +21,7 @@ export interface EventItem {
   priority: Priority;
   tag_id: string | null;
   source_id: string | null;
+  source_type: "text" | "image" | "document" | "audio" | "manual" | null;
   confidence: number;
   extraction_method: string;
   location: string | null;
