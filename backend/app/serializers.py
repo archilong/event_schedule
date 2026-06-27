@@ -48,6 +48,7 @@ def read_profile(profile: ModelProfile) -> ModelProfileRead:
         base_url=profile.base_url,
         model_id=profile.model_id,
         api_key_configured=bool(profile.api_key),
+        is_system=profile.provider == "limited_free",
         supports_text=profile.supports_text,
         supports_vision=profile.supports_vision,
         supports_audio=profile.supports_audio,

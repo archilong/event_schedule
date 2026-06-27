@@ -2598,6 +2598,19 @@ select {
   background: #eef7ff;
 }
 
+.model-provider-card.system-model-card {
+  cursor: default;
+}
+
+.model-provider-card.system-model-card:hover {
+  border-color: var(--line);
+  box-shadow: none;
+}
+
+.system-chip {
+  white-space: nowrap;
+}
+
 .provider-handle {
   display: grid;
   place-items: center;

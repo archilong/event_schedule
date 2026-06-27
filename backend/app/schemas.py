@@ -174,7 +174,7 @@ class ModelProfileCreate(BaseModel):
     name: str
     provider: str = "deepseek"
     base_url: str = "https://api.deepseek.com"
-    model_id: str = "deepseek-chat"
+    model_id: str = "deepseek-v4-flash"
     api_key: str = ""
     supports_text: bool = True
     supports_vision: bool = False
@@ -207,6 +207,7 @@ class ModelProfileRead(BaseModel):
     base_url: str
     model_id: str
     api_key_configured: bool
+    is_system: bool = False
     supports_text: bool
     supports_vision: bool
     supports_audio: bool

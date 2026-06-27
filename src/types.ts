@@ -56,6 +56,7 @@ export interface ModelProfile {
   base_url: string;
   model_id: string;
   api_key_configured: boolean;
+  is_system: boolean;
   supports_text: boolean;
   supports_vision: boolean;
   supports_audio: boolean;

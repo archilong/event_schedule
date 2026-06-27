@@ -1250,7 +1250,7 @@ function InboxView({
             <h2>粘贴通知，生成事件草稿</h2>
           </div>
           <span className={defaultModel?.api_key_configured ? "status-chip ok" : "status-chip warn"}>
-            {defaultModel?.api_key_configured ? "DeepSeek 已配置" : "未配置 API Key，使用本地 fallback"}
+            {defaultModel?.is_system ? "限时免费模型" : defaultModel?.api_key_configured ? `${defaultModel.name} 已配置` : "未配置 API Key，使用本地 fallback"}
           </span>
         </div>
         <textarea
@@ -2414,6 +2414,7 @@ function ModelsView({ models, refresh, embedded = false }: { models: ModelProfil
   };
 
   const openEdit = (model: ModelProfile) => {
+    if (model.is_system) return;
     setDraft(modelDraftFromProfile(model));
     setEditingModel(model);
     setMessage(null);
@@ -2514,7 +2515,11 @@ function ModelsView({ models, refresh, embedded = false }: { models: ModelProfil
         )}
         {models.map((model) => (
           <article
-            className={model.is_default ? "model-provider-card active" : "model-provider-card"}
+            className={[
+              "model-provider-card",
+              model.is_default ? "active" : "",
+              model.is_system ? "system-model-card" : "",
+            ].filter(Boolean).join(" ")}
             key={model.id}
             onClick={() => openEdit(model)}
           >
@@ -2530,8 +2535,9 @@ function ModelsView({ models, refresh, embedded = false }: { models: ModelProfil
             <div className="provider-main">
               <div className="provider-title-line">
                 <strong>{model.name}</strong>
+                {model.is_system && <span className="status-chip ok">限时免费</span>}
                 {model.is_default && <span className="status-chip ok">默认</span>}
-                {!model.api_key_configured && <span className="status-chip warn">未配置 Key</span>}
+                {!model.api_key_configured && !model.is_system && <span className="status-chip warn">未配置 Key</span>}
               </div>
               <span className="provider-url">{model.base_url}</span>
               <span className="provider-model-id">{model.model_id}</span>
@@ -2548,16 +2554,20 @@ function ModelsView({ models, refresh, embedded = false }: { models: ModelProfil
               </div>
             </div>
             <div className="provider-actions">
-              <button
-                className="mini-button"
-                title="编辑模型"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  openEdit(model);
-                }}
-              >
-                <Pencil size={15} />
-              </button>
+              {model.is_system ? (
+                <span className="status-chip system-chip">系统提供</span>
+              ) : (
+                <button
+                  className="mini-button"
+                  title="编辑模型"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    openEdit(model);
+                  }}
+                >
+                  <Pencil size={15} />
+                </button>
+              )}
               {!model.is_default && (
                 <button
                   className="secondary-button"
@@ -2746,7 +2756,7 @@ type ModelDraft = {
 };
 
 const MODEL_PRESETS = [
-  { name: "DeepSeek", provider: "deepseek", baseUrl: "https://api.deepseek.com", modelId: "deepseek-chat", supportsVision: false, supportsAudio: false },
+  { name: "DeepSeek", provider: "deepseek", baseUrl: "https://api.deepseek.com", modelId: "deepseek-v4-flash", supportsVision: false, supportsAudio: false },
   { name: "Kimi", provider: "moonshot", baseUrl: "https://api.moonshot.cn/v1", modelId: "kimi-k2.6", supportsVision: false, supportsAudio: false },
   { name: "自定义", provider: "custom", baseUrl: "https://example.com/v1", modelId: "your-model-id", supportsVision: false, supportsAudio: false },
 ] as const;

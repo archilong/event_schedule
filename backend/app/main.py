@@ -745,6 +745,10 @@ def update_model(profile_id: str, payload: ModelProfileUpdate, session: SessionD
     if not profile or profile.user_id != user.id:
         raise HTTPException(status_code=404, detail="Model profile not found")
     data = payload.model_dump(exclude_unset=True)
+    if profile.provider == "limited_free":
+        disallowed = set(data) - {"is_default"}
+        if disallowed:
+            raise HTTPException(status_code=403, detail="限时免费模型由系统提供，不能编辑配置")
     if data.get("is_default"):
         _clear_default_models(session, user.id)
     for key, value in data.items():
