@@ -11,7 +11,12 @@ from pathlib import Path
 from app.config import get_settings
 
 
-def transcribe_audio(path: Path, language: str = "zh") -> tuple[str, list[str]]:
+async def transcribe_audio(path: Path, language: str = "zh") -> tuple[str, list[str]]:
+    """Transcribe uploaded audio with the bundled offline Vosk model."""
+    return transcribe_audio_with_vosk(path, language)
+
+
+def transcribe_audio_with_vosk(path: Path, language: str = "zh") -> tuple[str, list[str]]:
     """Transcribe uploaded audio with the bundled offline Vosk model."""
     if language != "zh":
         language = "zh"

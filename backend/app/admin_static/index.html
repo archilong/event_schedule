@@ -446,6 +446,25 @@
         padding: 12px;
       }
 
+      .info-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+      }
+
+      .info-grid .stat {
+        min-height: 64px;
+        padding: 10px;
+        box-shadow: none;
+      }
+
+      .info-grid .stat strong {
+        min-width: 0;
+        overflow-wrap: anywhere;
+        font-size: 14px;
+        line-height: 1.25;
+      }
+
       .rank-row {
         display: grid;
         grid-template-columns: 28px 1fr auto;
@@ -993,7 +1012,7 @@
           <section class="panel user-management-panel">
             <div class="panel-head">
               <h2>用户列表</h2>
-              <span class="subtle">已选择 ${state.selectedUserIds.size} 个</span>
+              <span class="subtle" id="selected-user-count">已选择 ${state.selectedUserIds.size} 个</span>
             </div>
             ${renderUserToolbar()}
             ${renderUserTable(false)}
@@ -1009,7 +1028,7 @@
               ${option("activity", "按活跃度", state.userSort)}
               ${option("events", "按事件数", state.userSort)}
               ${option("overdue", "按逾期数", state.userSort)}
-              ${option("created", "按创建时间", state.userSort)}
+              ${option("created", "按注册时间", state.userSort)}
               ${option("username", "按用户名", state.userSort)}
             </select>
             <select id="user-order">
@@ -1030,6 +1049,7 @@
                 <tr>
                   <th class="check-cell"><input id="select-all-users" type="checkbox" ${users.length && users.every((user) => state.selectedUserIds.has(user.id)) ? "checked" : ""} /></th>
                   <th>用户</th>
+                  <th>注册时间</th>
                   <th>活跃度</th>
                   <th>事件</th>
                   <th>待处理</th>
@@ -1042,13 +1062,14 @@
                   <tr class="${user.id === state.selectedUser?.id ? "active" : ""}" data-user-row="${escapeHtml(user.id)}">
                     <td class="check-cell"><input class="user-check" data-user-check="${escapeHtml(user.id)}" type="checkbox" ${state.selectedUserIds.has(user.id) ? "checked" : ""} /></td>
                     <td class="name-cell"><strong>${escapeHtml(user.username)}</strong><span class="subtle">${escapeHtml(user.id.slice(0, 8))}</span></td>
+                    <td>${formatDate(user.created_at)}</td>
                     <td><span class="badge ${activityScore(user) ? "ok" : ""}">${activityScore(user)}</span></td>
                     <td>${user.event_count || 0}</td>
                     <td>${user.pending_count || 0}</td>
                     <td><span class="badge ${user.overdue_count ? "hot" : ""}">${user.overdue_count || 0}</span></td>
                     ${compact ? "" : `<td>${user.source_count || 0}</td><td>${formatDate(user.last_event_at || user.updated_at)}</td>`}
                   </tr>
-                `).join("") || `<tr><td colspan="${compact ? 6 : 8}"><div class="empty">暂无用户</div></td></tr>`}
+                `).join("") || `<tr><td colspan="${compact ? 7 : 9}"><div class="empty">暂无用户</div></td></tr>`}
               </tbody>
             </table>
           </div>
@@ -1114,8 +1135,21 @@
             <div class="subnav">
               ${userActions.map(([id, label]) => `<button class="subnav-item ${state.userAction === id ? "active" : ""}" data-action="${id}">${label}</button>`).join("")}
             </div>
+            ${renderSelectedUserInfo()}
             ${renderUserActionPanel()}
           </div>
+        `;
+      }
+
+      function renderSelectedUserInfo() {
+        const user = state.selectedUser;
+        return `
+          <section class="section">
+            <div class="section-head"><h3>当前用户</h3><span class="subtle">${user ? "已选择" : "未选择"}</span></div>
+            ${user
+              ? `<div class="info-grid">${fact("用户名", user.username)}${fact("注册时间", formatDate(user.created_at))}</div>`
+              : `<p class="subtle">请先在中间用户列表选择一个用户。</p>`}
+          </section>
         `;
       }
 
@@ -1124,6 +1158,37 @@
         if (state.userAction === "delete") return renderDeleteUsers();
         if (state.userAction === "password") return renderPasswordPanel();
         return renderEventsPanel();
+      }
+
+      function refreshSelectionUi(options = {}) {
+        const { refreshDeletePanel = true } = options;
+        const users = sortedUsers();
+        let visibleSelectedCount = 0;
+
+        users.forEach((user) => {
+          if (state.selectedUserIds.has(user.id)) visibleSelectedCount += 1;
+        });
+
+        document.querySelectorAll("[data-user-check]").forEach((input) => {
+          input.checked = state.selectedUserIds.has(input.dataset.userCheck);
+        });
+
+        const selectAll = byId("select-all-users");
+        if (selectAll) {
+          selectAll.checked = users.length > 0 && visibleSelectedCount === users.length;
+          selectAll.indeterminate = visibleSelectedCount > 0 && visibleSelectedCount < users.length;
+        }
+
+        const selectedCount = byId("selected-user-count");
+        if (selectedCount) selectedCount.textContent = `已选择 ${state.selectedUserIds.size} 个`;
+
+        if (refreshDeletePanel && state.activeView === "users" && state.userAction === "delete") {
+          const section = byId("delete-users-section");
+          if (section) {
+            section.outerHTML = renderDeleteUsers();
+            byId("delete-selected-users")?.addEventListener("click", deleteSelectedUsers);
+          }
+        }
       }
 
       function renderCreateUser() {
@@ -1149,7 +1214,7 @@
       function renderDeleteUsers() {
         const users = selectedUsers();
         return `
-          <section class="section">
+          <section class="section" id="delete-users-section">
             <div class="section-head"><h3>删除用户</h3><span class="subtle">${users.length} 个</span></div>
             <p class="subtle">删除会移除用户及其事项、标签、来源、模型配置。</p>
             <div class="stack">${users.map((user) => `<span class="badge hot">${escapeHtml(user.username)}</span>`).join("") || `<span class="subtle">请先在中间列表选择用户</span>`}</div>
@@ -1246,14 +1311,14 @@
           input.addEventListener("change", () => {
             if (input.checked) state.selectedUserIds.add(input.dataset.userCheck);
             else state.selectedUserIds.delete(input.dataset.userCheck);
-            renderShell();
+            refreshSelectionUi();
           });
         });
         byId("select-all-users")?.addEventListener("change", (event) => {
           const users = sortedUsers();
           if (event.currentTarget.checked) users.forEach((user) => state.selectedUserIds.add(user.id));
           else users.forEach((user) => state.selectedUserIds.delete(user.id));
-          renderShell();
+          refreshSelectionUi();
         });
         byId("refresh-all")?.addEventListener("click", () => loadAll().catch((error) => toast(error.message, true)));
         byId("logout")?.addEventListener("click", logout);
@@ -1271,7 +1336,7 @@
         });
         byId("user-sort")?.addEventListener("change", (event) => { state.userSort = event.currentTarget.value; renderShell(); });
         byId("user-order")?.addEventListener("change", (event) => { state.userOrder = event.currentTarget.value; renderShell(); });
-        byId("clear-selection")?.addEventListener("click", () => { state.selectedUserIds.clear(); renderShell(); });
+        byId("clear-selection")?.addEventListener("click", () => { state.selectedUserIds.clear(); refreshSelectionUi(); });
         byId("backup-now")?.addEventListener("click", backupNow);
         byId("backup-now-side")?.addEventListener("click", backupNow);
         byId("create-user")?.addEventListener("click", createUser);
@@ -1297,6 +1362,7 @@
         byId("save-event")?.addEventListener("click", saveEvent);
         byId("create-event")?.addEventListener("click", createEvent);
         byId("new-event-mode")?.addEventListener("click", () => { state.selectedEvent = null; renderShell(); });
+        refreshSelectionUi({ refreshDeletePanel: false });
       }
 
       function byId(id) { return document.getElementById(id); }
@@ -1497,6 +1563,7 @@
         const date = new Date(value);
         if (!Number.isFinite(date.getTime())) return "无记录";
         return new Intl.DateTimeFormat("zh-CN", {
+          year: "numeric",
           month: "2-digit",
           day: "2-digit",
           hour: "2-digit",

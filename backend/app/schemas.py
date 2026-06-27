@@ -110,7 +110,7 @@ class SourceRead(BaseModel):
 
 class EventCreate(BaseModel):
     title: str
-    issued_at: datetime
+    issued_at: Optional[datetime] = None
     deadline_at: datetime
     start_at: Optional[datetime] = None
     status: EventStatus = EventStatus.pending

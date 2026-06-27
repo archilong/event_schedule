@@ -43,7 +43,7 @@ from app.schemas import (
 from app.seed import seed_defaults, seed_user_workspace
 from app.serializers import read_event, read_profile, read_source, read_tag
 from app.services.ai import extract_events_with_llm
-from app.services.asr import convert_to_wav, transcribe_audio
+from app.services.asr import transcribe_audio
 from app.services.backup import run_backup_once, start_backup_scheduler
 from app.services.documents import extract_text_from_file
 from app.utils import dumps_json, ensure_aware, loads_json, urgency_for, hash_password, verify_password
@@ -380,7 +380,7 @@ def admin_create_user_event(
         title=payload.title,
         issued_at=payload.issued_at,
         deadline_at=payload.deadline_at,
-        start_at=payload.start_at,
+        start_at=payload.start_at or payload.issued_at,
         status=payload.status,
         priority=payload.priority,
         tag_id=payload.tag_id,
@@ -541,12 +541,13 @@ def create_event(payload: EventCreate, session: SessionDep, user: CurrentUser) -
         source = session.get(Source, payload.source_id)
         if not source or source.user_id != user.id:
             raise HTTPException(status_code=404, detail="Source not found")
+    issued_at = datetime.now(timezone.utc)
     event = Event(
         user_id=user.id,
         title=payload.title,
-        issued_at=payload.issued_at,
+        issued_at=issued_at,
         deadline_at=payload.deadline_at,
-        start_at=payload.start_at,
+        start_at=payload.start_at or issued_at,
         status=payload.status,
         priority=payload.priority,
         tag_id=payload.tag_id,
@@ -581,7 +582,7 @@ def create_events_from_drafts(payload: DraftCreateRequest, session: SessionDep, 
             tag = session.get(Tag, draft.matched_tag_id)
             if not tag or tag.user_id != user.id or tag.deleted_at:
                 raise HTTPException(status_code=404, detail="Tag not found")
-        issued_at = draft.issued_at or (source.imported_at if source else datetime.now(timezone.utc))
+        issued_at = datetime.now(timezone.utc)
         confidence_values = list(draft.confidence.values())
         confidence = sum(confidence_values) / len(confidence_values) if confidence_values else 0.72
         event = Event(
@@ -614,6 +615,7 @@ def update_event(event_id: str, payload: EventUpdate, session: SessionDep, user:
     if not event or event.user_id != user.id:
         raise HTTPException(status_code=404, detail="Event not found")
     data = payload.model_dump(exclude_unset=True)
+    data.pop("issued_at", None)
     if "tag_id" in data and data["tag_id"]:
         tag = session.get(Tag, data["tag_id"])
         if not tag or tag.user_id != user.id or tag.deleted_at:
@@ -790,9 +792,9 @@ async def extract_text(payload: ExtractTextRequest, session: SessionDep, user: C
             event = Event(
                 user_id=user.id,
                 title=draft.title,
-                issued_at=draft.issued_at or source_time,
+                issued_at=source_time,
                 deadline_at=draft.deadline_at,
-                start_at=draft.start_at or draft.issued_at or source_time,
+                start_at=draft.start_at or source_time,
                 priority=draft.priority,
                 tag_id=draft.matched_tag_id,
                 source_id=source.id,
@@ -908,8 +910,7 @@ async def transcribe_audio_upload(
     destination = UPLOAD_DIR / f"{datetime.now(timezone.utc).timestamp()}-{file.filename or 'voice.wav'}"
     content = await file.read()
     destination.write_bytes(content)
-    audio_path = convert_to_wav(destination)
-    transcript, warnings = transcribe_audio(audio_path)
+    transcript, warnings = await transcribe_audio(destination)
     source = Source(
         user_id=user.id,
         type=SourceType.audio,
