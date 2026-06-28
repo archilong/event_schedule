@@ -30,6 +30,7 @@ import {
   Upload,
   Volume2,
 } from "lucide-react";
+import { App as CapacitorApp } from "@capacitor/app";
 import { Capacitor, registerPlugin } from "@capacitor/core";
 import { LocalNotifications } from "@capacitor/local-notifications";
 import type { ComponentType, PointerEvent as ReactPointerEvent } from "react";
@@ -181,6 +182,7 @@ type EventScheduleNativePlugin = {
 };
 
 const EventScheduleNative = registerPlugin<EventScheduleNativePlugin>("EventScheduleNative");
+const appBackEventName = "event-schedule-back";
 
 function App() {
   const [authUser, setAuthUser] = useState<AuthUser | null>(() => getStoredAuthUser());
@@ -294,6 +296,43 @@ function App() {
     window.localStorage.setItem("event_schedule_reminders", JSON.stringify(reminderSettings));
     void scheduleEventReminders(events, reminderSettings);
   }, [events, reminderSettings]);
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return undefined;
+    let active = true;
+    let removeListener: (() => void) | undefined;
+    void CapacitorApp.addListener("backButton", () => {
+      const handled = window.dispatchEvent(new CustomEvent(appBackEventName, { cancelable: true }));
+      if (!handled) return;
+      if (confirmAction) {
+        setConfirmAction(null);
+        return;
+      }
+      if (selectedEvent) {
+        setSelectedEvent(null);
+        return;
+      }
+      if (view === "settings" && settingsSection) {
+        setSettingsSection(null);
+        return;
+      }
+      if (view !== "inbox") {
+        setView("inbox");
+        return;
+      }
+      void CapacitorApp.exitApp();
+    }).then((handle) => {
+      if (!active) {
+        void handle.remove();
+        return;
+      }
+      removeListener = () => void handle.remove();
+    });
+    return () => {
+      active = false;
+      removeListener?.();
+    };
+  }, [confirmAction, selectedEvent, settingsSection, view]);
 
   const tagMap = useMemo(() => new Map(tags.map((tag) => [tag.id, tag])), [tags]);
   const activeTags = useMemo(() => tags.filter((tag) => !tag.deleted_at), [tags]);
@@ -656,7 +695,16 @@ function SettingsView({
             <h2>{sectionTitle}</h2>
           </div>
           <div className="settings-content">
-            {activeSection === "user" && <UserSettingsView user={user} stats={stats} events={events} logout={logout} />}
+            {activeSection === "user" && (
+              <UserSettingsView
+                user={user}
+                stats={stats}
+                events={events}
+                tagMap={tagMap}
+                onSelect={onSelect}
+                logout={logout}
+              />
+            )}
             {activeSection === "options" && (
               <OptionsSettingsView
                 themeMode={themeMode}
@@ -694,14 +742,18 @@ function UserSettingsView({
   user,
   stats,
   events,
+  tagMap,
+  onSelect,
   logout,
 }: {
   user: AuthUser;
   stats: Stats | null;
   events: EventItem[];
+  tagMap: Map<string, Tag>;
+  onSelect: (event: EventItem) => void;
   logout: () => void;
 }) {
-  const [panel, setPanel] = useState<"menu" | "overview" | "password">("menu");
+  const [panel, setPanel] = useState<"menu" | "overview" | "images" | "password">("menu");
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -712,6 +764,20 @@ function UserSettingsView({
     counts[event.status] = (counts[event.status] ?? 0) + 1;
     return counts;
   }, {});
+  const imageEvents = useMemo(
+    () => events.filter((item) => item.source_type === "image" && item.status !== "trashed"),
+    [events],
+  );
+
+  useEffect(() => {
+    if (panel === "menu") return undefined;
+    const onBack = (event: Event) => {
+      event.preventDefault();
+      setPanel("menu");
+    };
+    window.addEventListener(appBackEventName, onBack);
+    return () => window.removeEventListener(appBackEventName, onBack);
+  }, [panel]);
 
   const changePassword = async () => {
     if (newPassword !== confirmPassword) {
@@ -749,6 +815,10 @@ function UserSettingsView({
             <Database size={19} />
             <span>事件总览</span>
           </button>
+          <button className="settings-menu-item" onClick={() => setPanel("images")}>
+            <ImageIcon size={19} />
+            <span>图片事件</span>
+          </button>
           <button className="settings-menu-item" onClick={() => setPanel("password")}>
             <KeyRound size={19} />
             <span>修改密码</span>
@@ -761,20 +831,24 @@ function UserSettingsView({
       ) : (
         <div className="settings-subpage-head">
           <button className="secondary-button" onClick={() => setPanel("menu")}>返回用户</button>
-          <h3>{panel === "overview" ? "事件总览" : "修改密码"}</h3>
+          <h3>{panel === "overview" ? "事件总览" : panel === "images" ? "图片事件" : "修改密码"}</h3>
         </div>
       )}
       {message && <p className="inline-message">{message}</p>}
       {panel === "overview" && (
-        <div className="user-stats-grid">
-          <div><span>全部事件</span><strong>{stats?.total ?? events.length}</strong></div>
-          <div><span>待处理</span><strong>{stats?.pending ?? statusCounts.pending ?? 0}</strong></div>
-          <div><span>已完成</span><strong>{stats?.done ?? statusCounts.done ?? 0}</strong></div>
-          <div><span>已逾期</span><strong>{stats?.overdue ?? 0}</strong></div>
-          <div><span>3 天内</span><strong>{stats?.due_soon ?? 0}</strong></div>
-          <div><span>回收站</span><strong>{statusCounts.trashed ?? 0}</strong></div>
-        </div>
+        <>
+          <div className="user-stats-grid">
+            <button type="button" onClick={() => setPanel("images")}><span>图片事件</span><strong>{imageEvents.length}</strong></button>
+            <div><span>全部事件</span><strong>{stats?.total ?? events.length}</strong></div>
+            <div><span>待处理</span><strong>{stats?.pending ?? statusCounts.pending ?? 0}</strong></div>
+            <div><span>已完成</span><strong>{stats?.done ?? statusCounts.done ?? 0}</strong></div>
+            <div><span>已逾期</span><strong>{stats?.overdue ?? 0}</strong></div>
+            <div><span>3 天内</span><strong>{stats?.due_soon ?? 0}</strong></div>
+            <div><span>回收站</span><strong>{statusCounts.trashed ?? 0}</strong></div>
+          </div>
+        </>
       )}
+      {panel === "images" && <ImageEventGallery events={imageEvents} tagMap={tagMap} onSelect={onSelect} />}
       {panel === "password" && (
         <div className="password-panel">
           <label>
@@ -803,6 +877,90 @@ function UserSettingsView({
         </div>
       )}
     </section>
+  );
+}
+
+function ImageEventGallery({
+  events,
+  tagMap,
+  onSelect,
+}: {
+  events: EventItem[];
+  tagMap: Map<string, Tag>;
+  onSelect: (event: EventItem) => void;
+}) {
+  return (
+    <div className="image-event-gallery">
+      {events.map((event) => (
+        <ImageEventCard key={event.id} event={event} tag={event.tag_id ? tagMap.get(event.tag_id) ?? null : null} onSelect={onSelect} />
+      ))}
+      {!events.length && (
+        <div className="empty-state image-event-empty">
+          <ImageIcon size={34} />
+          <strong>暂无图片事件</strong>
+          <span>通过截图或图片创建的事件会出现在这里。</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ImageEventCard({
+  event,
+  tag,
+  onSelect,
+}: {
+  event: EventItem;
+  tag: Tag | null;
+  onSelect: (event: EventItem) => void;
+}) {
+  const [imageUrl, setImageUrl] = useState<string | null>(null);
+  const [previewOpen, setPreviewOpen] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    let objectUrl: string | null = null;
+    if (!event.source_id) return undefined;
+    const loadImage = async () => {
+      try {
+        const blob = await api.sourceFile(event.source_id as string);
+        if (cancelled) return;
+        objectUrl = URL.createObjectURL(blob);
+        setImageUrl(objectUrl);
+      } catch {
+        if (!cancelled) setImageUrl(null);
+      }
+    };
+    void loadImage();
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [event.source_id]);
+
+  return (
+    <article className="image-event-card">
+      <button className="image-event-thumb" type="button" onClick={() => imageUrl && setPreviewOpen(true)} disabled={!imageUrl}>
+        {imageUrl ? <img src={imageUrl} alt={event.title} /> : <Loader2 className="spin" size={22} />}
+      </button>
+      <div className="image-event-info">
+        <div>
+          <strong><ImageSourceBadge event={event} />{event.title}</strong>
+          <span>{formatDateRange(event)}</span>
+        </div>
+        <div className="image-event-actions">
+          <span className="tag-pill" style={{ borderColor: tag?.color ?? "#8f98a8" }}>
+            <span className="tag-dot" style={{ background: tag?.color ?? "#8f98a8" }} />
+            {tag?.name ?? "未分类"}
+          </span>
+          <button className="secondary-button" onClick={() => onSelect(event)}>查看事件</button>
+        </div>
+      </div>
+      {imageUrl && previewOpen && createPortal(
+        <ImagePreviewModal imageUrl={imageUrl} title={event.title} onClose={() => setPreviewOpen(false)} />,
+        document.body,
+      )}
+    </article>
   );
 }
 
@@ -3049,6 +3207,16 @@ function EventDrawer({
 }
 
 function ImagePreviewModal({ imageUrl, title, onClose }: { imageUrl: string; title: string; onClose: () => void }) {
+  useEffect(() => {
+    const onBack = (event: Event) => {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      onClose();
+    };
+    window.addEventListener(appBackEventName, onBack, true);
+    return () => window.removeEventListener(appBackEventName, onBack, true);
+  }, [onClose]);
+
   return (
     <div className="image-preview-layer" role="dialog" aria-modal="true" onClick={onClose}>
       <div className="image-preview-shell" onClick={(event) => event.stopPropagation()}>

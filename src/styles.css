@@ -1318,14 +1318,26 @@ select {
   gap: 8px;
 }
 
-.user-stats-grid div {
+.user-stats-grid div,
+.user-stats-grid button {
   display: grid;
   gap: 6px;
   min-height: 76px;
   padding: 12px;
   border: 1px solid var(--line);
   border-radius: 8px;
+  color: var(--ink);
   background: var(--panel);
+  text-align: left;
+}
+
+.user-stats-grid button {
+  cursor: pointer;
+}
+
+.user-stats-grid button:hover {
+  border-color: var(--blue);
+  background: #eef4ff;
 }
 
 .user-stats-grid span {
@@ -1354,6 +1366,90 @@ select {
 .password-panel input[aria-invalid="true"] {
   border-color: var(--danger);
   background: #fff8f7;
+}
+
+.image-event-gallery {
+  display: grid;
+  gap: 10px;
+  min-height: 0;
+  overflow: auto;
+}
+
+.image-event-card {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr);
+  gap: 12px;
+  align-items: stretch;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+.image-event-thumb {
+  display: grid;
+  place-items: center;
+  min-height: 112px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  overflow: hidden;
+  cursor: zoom-in;
+}
+
+.image-event-thumb:disabled {
+  cursor: default;
+}
+
+.image-event-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.image-event-info {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.image-event-info strong,
+.image-event-info span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.image-event-info strong {
+  display: block;
+  white-space: nowrap;
+}
+
+.image-event-info > div:first-child {
+  display: grid;
+  gap: 5px;
+}
+
+.image-event-info > div:first-child > span {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.image-event-actions {
+  display: flex;
+  gap: 8px;
+  align-items: end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.image-event-actions .secondary-button {
+  min-width: 92px;
+}
+
+.image-event-empty {
+  min-height: 180px;
 }
 
 .theme-mode-grid {
@@ -3181,16 +3277,19 @@ select {
   z-index: 20000;
   display: grid;
   place-items: center;
-  padding: max(14px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) max(14px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
+  padding: max(10px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
   background: rgba(15, 18, 24, 0.82);
 }
 
 .image-preview-shell {
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
-  gap: 10px;
-  width: min(100%, 980px);
-  height: min(100%, 88dvh);
+  grid-template-rows: minmax(36px, auto) minmax(0, 1fr);
+  gap: 8px;
+  width: 100%;
+  max-width: 1100px;
+  height: 100%;
+  max-height: 100%;
+  min-height: 0;
 }
 
 .image-preview-header {
@@ -3216,12 +3315,16 @@ select {
 }
 
 .image-preview-shell img {
-  width: 100%;
-  height: 100%;
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 100%;
   min-height: 0;
+  place-self: center;
   border-radius: 8px;
   object-fit: contain;
-  background: #fff;
+  background: transparent;
 }
 
 .drawer-footer {
