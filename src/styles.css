@@ -3239,6 +3239,17 @@ select {
   min-width: 108px;
 }
 
+.drawer-delete-button {
+  margin-left: auto;
+  color: var(--danger);
+  border-color: rgba(239, 68, 68, 0.28);
+  background: #fff5f5;
+}
+
+.drawer-delete-button:hover {
+  background: #ffe8e8;
+}
+
 .spin {
   animation: spin 0.9s linear infinite;
 }

@@ -2944,6 +2944,14 @@ function EventDrawer({
     onClose();
   };
 
+  const removeEvent = async () => {
+    const confirmed = window.confirm(`确认删除「${event.title}」吗？事件会进入回收站。`);
+    if (!confirmed) return;
+    await api.deleteEvent(event.id);
+    await refresh();
+    onClose();
+  };
+
   return (
     <aside className={variant === "gantt-fullscreen" ? "drawer glass gantt-fullscreen-editor" : "drawer glass"} onClick={(event) => event.stopPropagation()}>
       <div className="drawer-header">
@@ -3023,6 +3031,10 @@ function EventDrawer({
           <span className="tag-dot" style={{ background: selectedTag?.color ?? "#8f98a8" }} />
           {selectedTag ? formatTagName(selectedTag, tagMap) : "未分类"}
         </span>
+        <button className="secondary-button danger drawer-delete-button" onClick={() => void removeEvent()}>
+          <Trash2 size={18} />
+          删除
+        </button>
         <button className="primary-button" onClick={() => void save()}>
           <Pencil size={18} />
           保存
