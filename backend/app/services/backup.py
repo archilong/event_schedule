@@ -404,12 +404,13 @@ def _cleanup_today_raw_inputs() -> dict[str, int]:
                         session.add(event)
                         cleanup["event_quotes_scrubbed"] += 1
 
-            jobs = session.exec(select(ExtractionJob).where(ExtractionJob.source_id == source.id)).all()
-            for job in jobs:
-                if job.raw_output:
-                    job.raw_output = ""
-                    session.add(job)
-                    cleanup["raw_outputs_scrubbed"] += 1
+            if source.type in {SourceType.audio, SourceType.text}:
+                jobs = session.exec(select(ExtractionJob).where(ExtractionJob.source_id == source.id)).all()
+                for job in jobs:
+                    if job.raw_output:
+                        job.raw_output = ""
+                        session.add(job)
+                        cleanup["raw_outputs_scrubbed"] += 1
         session.commit()
 
     return cleanup

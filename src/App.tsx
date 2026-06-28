@@ -38,6 +38,7 @@ import type { ComponentType, PointerEvent as ReactPointerEvent } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, getStoredAuthUser, hasApiToken, isAuthError, setApiToken } from "./api";
+import { cacheSourceImageFile, loadSourceImageBlob } from "./sourceImageCache";
 import type { AppUpdateInfo, AuthUser, Draft, EventItem, ExtractResponse, ModelProfile, Priority, Source, Stats, Tag } from "./types";
 
 type View = "inbox" | "events" | "calendar" | "gantt" | "settings";
@@ -933,7 +934,7 @@ function ImageEventCard({
     if (!event.source_id) return undefined;
     const loadImage = async () => {
       try {
-        const blob = await api.sourceFile(event.source_id as string);
+        const blob = await loadSourceImageBlob(event.source_id as string);
         if (cancelled) return;
         objectUrl = URL.createObjectURL(blob);
         setImageUrl(objectUrl);
@@ -1438,6 +1439,9 @@ function InboxView({
         const response = file.type.startsWith("image/")
           ? await api.extractImage(file, false, defaultModel?.id)
           : await api.extractDocument(file, false, defaultModel?.id);
+        if (file.type.startsWith("image/")) {
+          await cacheSourceImageFile(response.source.id, file);
+        }
         responses.push(response);
         const assetId = assets[index].id;
         setUploadedAssets((items) => items.map((item) => (
@@ -3130,7 +3134,7 @@ function EventDrawer({
         if (cancelled) return;
         setSource(nextSource);
         if (nextSource.type === "image") {
-          const blob = await api.sourceFile(nextSource.id);
+          const blob = await loadSourceImageBlob(nextSource.id);
           if (cancelled) return;
           objectUrl = URL.createObjectURL(blob);
           setSourceImageUrl(objectUrl);
