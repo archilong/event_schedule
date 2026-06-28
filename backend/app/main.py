@@ -21,6 +21,7 @@ from app.schemas import (
     AdminUserDetailRead,
     AdminUserSummaryRead,
     AdminUserUpdate,
+    AppUpdateRead,
     AuthResponse,
     AuthUserRead,
     ChangePasswordRequest,
@@ -95,6 +96,21 @@ def on_startup() -> None:
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.get("/app/update", response_model=AppUpdateRead)
+def app_update(current_version: str = "0.0", current_version_code: int = 0) -> AppUpdateRead:
+    latest_code = settings.app_update_version_code
+    return AppUpdateRead(
+        current_version=current_version,
+        current_version_code=current_version_code,
+        latest_version=settings.app_update_version,
+        latest_version_code=latest_code,
+        has_update=latest_code > current_version_code,
+        required=settings.app_update_required,
+        apk_url=settings.app_update_apk_url,
+        notes=settings.app_update_notes,
+    )
 
 
 @app.get("/")

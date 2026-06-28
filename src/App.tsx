@@ -17,6 +17,7 @@ import {
   KeyRound,
   ListChecks,
   Loader2,
+  Download,
   Mic,
   Pencil,
   Plus,
@@ -37,10 +38,10 @@ import type { ComponentType, PointerEvent as ReactPointerEvent } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, getStoredAuthUser, hasApiToken, isAuthError, setApiToken } from "./api";
-import type { AuthUser, Draft, EventItem, ExtractResponse, ModelProfile, Priority, Source, Stats, Tag } from "./types";
+import type { AppUpdateInfo, AuthUser, Draft, EventItem, ExtractResponse, ModelProfile, Priority, Source, Stats, Tag } from "./types";
 
 type View = "inbox" | "events" | "calendar" | "gantt" | "settings";
-type SettingsTab = "tags" | "models" | "archive" | "user" | "options" | "reminders";
+type SettingsTab = "tags" | "models" | "archive" | "user" | "options" | "reminders" | "updates";
 type SettingsSection = SettingsTab | null;
 type ThemeMode = "light" | "deep";
 type StatusFilter = "all" | "active" | "done" | "overdue";
@@ -183,6 +184,8 @@ type EventScheduleNativePlugin = {
 
 const EventScheduleNative = registerPlugin<EventScheduleNativePlugin>("EventScheduleNative");
 const appBackEventName = "event-schedule-back";
+const appVersion = "1.2";
+const appVersionCode = 3;
 
 function App() {
   const [authUser, setAuthUser] = useState<AuthUser | null>(() => getStoredAuthUser());
@@ -657,7 +660,9 @@ function SettingsView({
           ? "用户"
           : activeSection === "options"
             ? "选项"
-            : "事件提醒";
+            : activeSection === "updates"
+              ? "App 更新"
+              : "事件提醒";
 
   return (
     <section className="settings-shell glass">
@@ -674,6 +679,10 @@ function SettingsView({
           <button className="settings-menu-item" onClick={() => onSectionChange("reminders")}>
             <Clock3 size={19} />
             <span>事件提醒</span>
+          </button>
+          <button className="settings-menu-item" onClick={() => onSectionChange("updates")}>
+            <Download size={19} />
+            <span>App 更新</span>
           </button>
           <button className="settings-menu-item" onClick={() => onSectionChange("tags")}>
             <TagIcon size={19} />
@@ -719,6 +728,7 @@ function SettingsView({
                 onSettingsChange={onReminderSettingsChange}
               />
             )}
+            {activeSection === "updates" && <AppUpdateSettingsView />}
             {activeSection === "tags" && <TagsView tags={tags} refresh={refresh} embedded />}
             {activeSection === "models" && <ModelsView models={models} refresh={refresh} embedded />}
             {activeSection === "archive" && (
@@ -1113,6 +1123,71 @@ function ReminderSettingsView({
           />
         </div>
       )}
+    </section>
+  );
+}
+
+function AppUpdateSettingsView() {
+  const [checking, setChecking] = useState(false);
+  const [update, setUpdate] = useState<AppUpdateInfo | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+
+  const checkUpdate = async () => {
+    setChecking(true);
+    setMessage(null);
+    try {
+      const result = await api.appUpdate(appVersion, appVersionCode);
+      setUpdate(result);
+      if (!result.has_update) {
+        setMessage("当前已经是最新版本");
+      } else if (!result.apk_url) {
+        setMessage("发现新版本，但还没有配置安装包下载地址");
+      }
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : "检查更新失败");
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const openDownload = () => {
+    if (!update?.apk_url) return;
+    window.open(update.apk_url, "_blank", "noopener,noreferrer");
+  };
+
+  return (
+    <section className="app-update-panel embedded-panel">
+      <div className="app-version-card">
+        <span>当前版本</span>
+        <strong>v{appVersion}</strong>
+        <small>版本号 {appVersionCode}</small>
+      </div>
+      <button className="primary-button app-update-check" onClick={() => void checkUpdate()} disabled={checking}>
+        {checking ? <Loader2 className="spin" size={18} /> : <Download size={18} />}
+        检查更新
+      </button>
+      {update && (
+        <div className={update.has_update ? "app-update-result available" : "app-update-result"}>
+          <div>
+            <span>{update.has_update ? "发现新版本" : "已是最新"}</span>
+            <strong>v{update.latest_version}</strong>
+            <small>最新版本号 {update.latest_version_code}</small>
+          </div>
+          {update.notes && <p>{update.notes}</p>}
+          {update.required && <p className="warning-line">此版本为必要更新，请尽快安装。</p>}
+          {update.has_update && (
+            <button className="primary-button" onClick={openDownload} disabled={!update.apk_url}>
+              <Download size={18} />
+              下载安装包
+            </button>
+          )}
+        </div>
+      )}
+      {message && <p className="inline-message">{message}</p>}
+      <div className="app-update-guide">
+        <strong>发布新版本时需要配置</strong>
+        <span>在 Hugging Face Space 的 Variables/Secrets 中更新 APP_UPDATE_VERSION、APP_UPDATE_VERSION_CODE、APP_UPDATE_APK_URL 和 APP_UPDATE_NOTES。</span>
+      </div>
     </section>
   );
 }

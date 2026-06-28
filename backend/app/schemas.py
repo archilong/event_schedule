@@ -74,6 +74,17 @@ class AdminPasswordResetResponse(BaseModel):
     password: str
 
 
+class AppUpdateRead(BaseModel):
+    current_version: str
+    current_version_code: int
+    latest_version: str
+    latest_version_code: int
+    has_update: bool
+    required: bool = False
+    apk_url: str = ""
+    notes: str = ""
+
+
 class TagCreate(BaseModel):
     name: str
     color: str = "#4A90E2"

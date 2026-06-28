@@ -1526,6 +1526,54 @@ select {
   overflow: auto;
 }
 
+.app-update-panel {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  max-width: 560px;
+}
+
+.app-version-card,
+.app-update-result,
+.app-update-guide {
+  display: grid;
+  gap: 8px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+.app-version-card span,
+.app-update-result span,
+.app-update-guide span,
+.app-version-card small,
+.app-update-result small {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.app-version-card strong,
+.app-update-result strong {
+  font-size: 30px;
+}
+
+.app-update-check {
+  width: fit-content;
+  min-width: 140px;
+}
+
+.app-update-result.available {
+  border-color: rgba(47, 128, 237, 0.28);
+  background: #eef4ff;
+}
+
+.app-update-result p {
+  margin: 0;
+  color: var(--muted);
+  line-height: 1.6;
+}
+
 .reminder-rule-list {
   display: grid;
   gap: 10px;

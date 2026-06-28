@@ -1,4 +1,4 @@
-import type { AuthResponse, AuthUser, Draft, EventItem, ExtractResponse, ModelProfile, Source, Stats, Tag } from "./types";
+import type { AppUpdateInfo, AuthResponse, AuthUser, Draft, EventItem, ExtractResponse, ModelProfile, Source, Stats, Tag } from "./types";
 
 const rawApiBase = import.meta.env.VITE_API_BASE || "http://127.0.0.1:8000";
 export const API_BASE = rawApiBase.replace(/\/+$/, "");
@@ -77,6 +77,8 @@ export const api = {
   logout: () => request<{ status: string }>("/auth/logout", { method: "POST" }),
   changePassword: (payload: { current_password: string; new_password: string }) =>
     request<{ status: string }>("/auth/password", { method: "POST", body: JSON.stringify(payload) }),
+  appUpdate: (currentVersion: string, currentVersionCode: number) =>
+    request<AppUpdateInfo>(`/app/update?current_version=${encodeURIComponent(currentVersion)}&current_version_code=${currentVersionCode}`),
   tags: () => request<Tag[]>("/tags"),
   createTag: (payload: { name: string; color: string; parent_id?: string | null }) =>
     request<Tag>("/tags", { method: "POST", body: JSON.stringify(payload) }),

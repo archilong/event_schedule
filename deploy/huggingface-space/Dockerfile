@@ -20,6 +20,11 @@ ENV BACKUP_INTERVAL_HOURS=24
 ENV BACKUP_GIT_REPO=https://github.com/archilong/event_schedule_basement.git
 ENV BACKUP_GIT_BRANCH=data-backup
 ENV ASR_MODEL_PATH=/app/models/vosk-model-small-cn-0.22
+ENV APP_UPDATE_VERSION=1.2
+ENV APP_UPDATE_VERSION_CODE=3
+ENV APP_UPDATE_APK_URL=
+ENV APP_UPDATE_NOTES=Version_1.2_available
+ENV APP_UPDATE_REQUIRED=false
 
 WORKDIR /app
 

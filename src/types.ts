@@ -114,3 +114,14 @@ export interface AuthResponse {
   token: string;
   user: AuthUser;
 }
+
+export interface AppUpdateInfo {
+  current_version: string;
+  current_version_code: number;
+  latest_version: string;
+  latest_version_code: number;
+  has_update: boolean;
+  required: boolean;
+  apk_url: string;
+  notes: string;
+}
