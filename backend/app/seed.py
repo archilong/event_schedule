@@ -104,7 +104,8 @@ def seed_user_workspace(session: Session, user: User) -> None:
 
 def _ensure_free_model(session: Session, user: User) -> ModelProfile | None:
     settings = get_settings()
-    if not settings.free_deepseek_api_key:
+    api_key = settings.free_deepseek_api_key or settings.deepseek_api_key
+    if not api_key:
         return None
     profile = session.exec(
         select(ModelProfile).where(ModelProfile.user_id == user.id, ModelProfile.provider == FREE_MODEL_PROVIDER)
@@ -116,7 +117,7 @@ def _ensure_free_model(session: Session, user: User) -> ModelProfile | None:
             provider=FREE_MODEL_PROVIDER,
             base_url=settings.free_deepseek_base_url,
             model_id=settings.free_deepseek_model,
-            api_key=settings.free_deepseek_api_key,
+            api_key=api_key,
             supports_text=True,
             supports_vision=False,
             supports_audio=False,
@@ -133,7 +134,7 @@ def _ensure_free_model(session: Session, user: User) -> ModelProfile | None:
     profile.name = settings.free_deepseek_name or FREE_MODEL_NAME
     profile.base_url = settings.free_deepseek_base_url
     profile.model_id = settings.free_deepseek_model
-    profile.api_key = settings.free_deepseek_api_key
+    profile.api_key = api_key
     profile.supports_text = True
     profile.supports_vision = False
     profile.supports_audio = False
