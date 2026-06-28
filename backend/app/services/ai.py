@@ -47,22 +47,26 @@ class LLMUnavailable(RuntimeError):
     pass
 
 
-def get_default_profile(session: Session, profile_id: str | None = None) -> ModelProfile | None:
+def get_default_profile(session: Session, user_id: str, profile_id: str | None = None) -> ModelProfile | None:
     if profile_id:
-        return session.get(ModelProfile, profile_id)
-    profile = session.exec(select(ModelProfile).where(ModelProfile.is_default == True)).first()  # noqa: E712
+        profile = session.get(ModelProfile, profile_id)
+        return profile if profile and profile.user_id == user_id else None
+    profile = session.exec(
+        select(ModelProfile).where(ModelProfile.user_id == user_id, ModelProfile.is_default == True)  # noqa: E712
+    ).first()
     if profile:
         return profile
-    return session.exec(select(ModelProfile)).first()
+    return session.exec(select(ModelProfile).where(ModelProfile.user_id == user_id)).first()
 
 
 async def extract_events_with_llm(
     content: str,
     source_time: datetime,
     session: Session,
+    user_id: str,
     profile_id: str | None = None,
 ) -> tuple[list[ExtractedEventDraft], str, bool, list[str]]:
-    profile = get_default_profile(session, profile_id)
+    profile = get_default_profile(session, user_id, profile_id)
     if not profile or not profile.api_key:
         drafts = rule_based_extract(content, source_time)
         return drafts, "", True, ["未配置模型 API Key，已使用本地规则解析作为 fallback。"]

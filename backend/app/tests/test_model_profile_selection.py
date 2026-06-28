@@ -1,0 +1,52 @@
+from sqlmodel import Session, SQLModel, create_engine
+
+from app.models import ModelProfile, User
+from app.seed import seed_user_workspace
+from app.services.ai import get_default_profile
+from app.utils import hash_password
+
+
+def test_default_model_selection_is_scoped_to_user(monkeypatch):
+    monkeypatch.setenv("FREE_DEEPSEEK_API_KEY", "test-free-key")
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+    SQLModel.metadata.create_all(engine)
+
+    with Session(engine) as session:
+        user_a = User(username="alice", password_hash=hash_password("password-a"))
+        user_b = User(username="bob", password_hash=hash_password("password-b"))
+        session.add(user_a)
+        session.add(user_b)
+        session.commit()
+        session.refresh(user_a)
+        session.refresh(user_b)
+
+        seed_user_workspace(session, user_a)
+        seed_user_workspace(session, user_b)
+
+        profile_a = get_default_profile(session, user_a.id)
+        profile_b = get_default_profile(session, user_b.id)
+
+        assert profile_a is not None
+        assert profile_b is not None
+        assert profile_a.user_id == user_a.id
+        assert profile_b.user_id == user_b.id
+        assert profile_a.provider == "limited_free"
+        assert profile_b.provider == "limited_free"
+        assert profile_a.id != profile_b.id
+
+        assert get_default_profile(session, user_b.id, profile_a.id) is None
+
+        custom_b = ModelProfile(
+            user_id=user_b.id,
+            name="Bob custom",
+            provider="deepseek",
+            base_url="https://api.deepseek.com",
+            model_id="deepseek-v4-flash",
+            api_key="bob-key",
+            is_default=True,
+        )
+        session.add(custom_b)
+        session.commit()
+        session.refresh(custom_b)
+
+        assert get_default_profile(session, user_b.id, custom_b.id).id == custom_b.id

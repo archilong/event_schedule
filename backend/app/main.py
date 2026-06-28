@@ -166,6 +166,7 @@ def login(payload: LoginRequest, session: SessionDep) -> AuthResponse:
     user = session.exec(select(User).where(User.username == payload.username.strip())).first()
     if not user or not verify_password(payload.password, user.password_hash):
         raise HTTPException(status_code=401, detail="用户名或密码错误")
+    seed_user_workspace(session, user)
     return create_auth_response(session, user)
 
 
@@ -724,6 +725,7 @@ def stats(session: SessionDep, user: CurrentUser) -> StatsRead:
 
 @app.get("/models", response_model=list[ModelProfileRead])
 def list_models(session: SessionDep, user: CurrentUser) -> list[ModelProfileRead]:
+    seed_user_workspace(session, user)
     profiles = session.exec(select(ModelProfile).where(ModelProfile.user_id == user.id).order_by(ModelProfile.created_at)).all()
     return [read_profile(profile) for profile in profiles]
 
@@ -797,6 +799,7 @@ async def extract_text(payload: ExtractTextRequest, session: SessionDep, user: C
         payload.content,
         source_time,
         session,
+        user.id,
         payload.model_profile_id,
     )
     _match_tags(drafts, session, user.id)
@@ -931,6 +934,7 @@ async def extract_image(
         ocr_text,
         source_time,
         session,
+        user.id,
         model_profile_id,
     )
     _match_tags(drafts, session, user.id)
