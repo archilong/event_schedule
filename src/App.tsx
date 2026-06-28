@@ -2242,7 +2242,10 @@ function GanttView({
                   onClick={() => openEvent(event)}
                   title={event.title}
                 >
-                  <span><ImageSourceBadge event={event} />{event.title}</span>
+                  <span className="timeline-event-title">
+                    <ImageSourceBadge event={event} />
+                    <span className="timeline-event-text">{event.title}</span>
+                  </span>
                   <small>{formatRemaining(event)}</small>
                 </button>
               ) : null;
@@ -2254,7 +2257,10 @@ function GanttView({
                   onClick={() => openEvent(event)}
                 >
                   <span className="tag-dot" style={{ background: tag?.color ?? "#8f98a8" }} />
-                  <span><ImageSourceBadge event={event} />{event.title}</span>
+                  <span className="timeline-event-title">
+                    <ImageSourceBadge event={event} />
+                    <span className="timeline-event-text">{event.title}</span>
+                  </span>
                   <small>{tag ? formatTagName(tag, tagMap) : "未分类"}</small>
                 </button>,
                 ...cells,

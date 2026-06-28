@@ -2135,9 +2135,13 @@ select {
     width: 280px;
   }
 
-  .gantt-fullscreen .timeline-row-label span:not(.tag-dot) {
+  .gantt-fullscreen .timeline-row-label .timeline-event-title {
     white-space: normal;
     line-height: 1.25;
+  }
+
+  .gantt-fullscreen .timeline-row-label .timeline-event-text {
+    white-space: normal;
   }
 
   .gantt-fullscreen .timeline-row-label small {
@@ -2308,8 +2312,25 @@ select {
   text-align: left;
 }
 
-.timeline-row-label span:not(.tag-dot) {
-  display: block;
+.timeline-event-title {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.timeline-event-title .image-source-badge {
+  flex: 0 0 auto;
+  min-width: 18px;
+  height: 18px;
+  margin-right: 4px;
+  padding: 0 4px;
+  font-size: 11px;
+}
+
+.timeline-event-text {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2346,11 +2367,9 @@ select {
   overflow: hidden;
 }
 
-.timeline-bar span {
+.timeline-bar .timeline-event-title {
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .timeline-bar small {
