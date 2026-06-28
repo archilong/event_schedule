@@ -2,6 +2,7 @@ import {
   AlertCircle,
   BrainCircuit,
   CalendarDays,
+  Camera,
   ChartNoAxesGantt,
   Check,
   Clock3,
@@ -1534,15 +1535,20 @@ function InboxView({
               }}
             />
           </label>
-          <button
-            className="secondary-button voice-hold-button voice-disabled"
-            disabled
-            aria-disabled="true"
-            title="语音输入功能优化中"
-          >
-            <Mic size={18} />
-            语音输入优化中
-          </button>
+          <label className="upload-zone camera-capture-zone">
+            <Camera size={18} />
+            <span>拍照获取</span>
+            <input
+              type="file"
+              accept="image/*"
+              capture="environment"
+              onChange={(event) => {
+                const files = event.target.files;
+                if (files) void uploadFiles(files);
+                event.currentTarget.value = "";
+              }}
+            />
+          </label>
           <button className="primary-button ai-parse-button" disabled={loading || !content.trim()} onClick={() => void runExtract()}>
             {loading ? <Loader2 className="spin" size={18} /> : <Sparkles size={18} />}
             AI 解析
