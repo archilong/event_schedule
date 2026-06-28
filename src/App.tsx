@@ -3224,7 +3224,9 @@ function ImagePreviewModal({ imageUrl, title, onClose }: { imageUrl: string; tit
           <strong>{title}</strong>
           <button className="drawer-close image-preview-close" onClick={onClose}>×</button>
         </div>
-        <img src={imageUrl} alt={title} />
+        <div className="image-preview-stage">
+          <img src={imageUrl} alt={title} />
+        </div>
       </div>
     </div>
   );
