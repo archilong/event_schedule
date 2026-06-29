@@ -4374,171 +4374,182 @@ body.gantt-fullscreen-active .timeline-panel.gantt-fullscreen .timeline-bar.sele
 }
 
 @media (min-width: 901px) {
-  :root {
+  .web-app-shell {
     --chrome-height: 100dvh;
     --stats-height: 64px;
     --module-height: calc(100dvh - var(--stats-height) - 48px);
-  }
-
-  body {
-    background: #f7f7f5;
-  }
-
-  .app-shell {
     grid-template-columns: 264px minmax(0, 1fr);
     background: #f7f7f5;
   }
 
-  .sidebar {
+  .web-app-shell .sidebar {
     padding: 18px 14px;
   }
 
-  .brand {
+  .web-app-shell .brand {
     min-height: 54px;
     margin-bottom: 18px;
   }
 
-  .brand-mark {
+  .web-app-shell .brand-mark {
     width: 38px;
     height: 38px;
   }
 
-  .app-icon-svg {
+  .web-app-shell .app-icon-svg {
     width: 30px;
     height: 30px;
   }
 
-  .brand strong {
+  .web-app-shell .brand strong {
     font-size: 16px;
   }
 
-  .nav-list {
-    gap: 4px;
+  .web-app-shell .nav-list {
+    grid-template-columns: 1fr;
+    gap: 6px;
   }
 
-  .nav-item {
-    min-height: 38px;
+  .web-app-shell .nav-item {
+    grid-template-columns: 22px minmax(0, 1fr);
+    gap: 10px;
+    min-height: 42px;
+    padding: 0 12px;
     border-radius: 8px;
+    font-size: 15px;
+    line-height: 1.2;
+    white-space: nowrap;
   }
 
-  .workspace {
+  .web-app-shell .nav-item span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .web-app-shell .workspace {
     height: 100dvh;
     padding: 18px 24px;
   }
 
-  .workspace-no-stats {
+  .web-app-shell .workspace-no-stats {
     --module-height: calc(100dvh - 36px);
   }
 
-  .stats-grid {
+  .web-app-shell .stats-grid {
     min-height: var(--stats-height);
   }
 
-  .stat {
+  .web-app-shell .stat {
     min-height: var(--stats-height);
     padding: 10px 14px;
     border-radius: 8px;
   }
 
-  .stat strong {
+  .web-app-shell .stat strong {
     font-size: 22px;
   }
 
-  .inbox-layout {
-    max-width: 1180px;
-    margin: 0 auto;
+  .web-app-shell .inbox-layout {
+    width: 100%;
+    max-width: none;
+    margin: 0;
   }
 
-  .ai-panel {
+  .web-app-shell .ai-panel {
     padding: 22px;
   }
 
-  .ai-panel textarea {
+  .web-app-shell .ai-panel textarea {
     min-height: 320px;
     font-size: 15px;
   }
 
-  .input-actions {
+  .web-app-shell .input-actions {
     justify-content: flex-end;
   }
 
-  .asset-list {
+  .web-app-shell .asset-list {
     padding-bottom: 2px;
   }
 
-  .table-panel,
-  .calendar-panel,
-  .timeline-panel,
-  .settings-shell {
+  .web-app-shell .table-panel,
+  .web-app-shell .calendar-panel,
+  .web-app-shell .timeline-panel,
+  .web-app-shell .settings-shell {
     height: var(--module-height);
     padding: 18px;
   }
 
-  .event-card-grid {
+  .web-app-shell .event-card-grid {
     grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
     grid-auto-rows: minmax(176px, auto);
     max-height: calc(var(--module-height) - 118px);
   }
 
-  .event-card-topline,
-  .event-card-meta {
+  .web-app-shell .event-card-topline,
+  .web-app-shell .event-card-meta {
     display: flex;
   }
 
-  .calendar-panel {
+  .web-app-shell .calendar-panel {
     display: grid;
     grid-template-rows: auto auto minmax(0, 1fr);
     grid-template-columns: minmax(520px, 1.15fr) minmax(360px, 0.85fr);
     gap: 12px 16px;
   }
 
-  .calendar-appbar,
-  .calendar-search-row {
+  .web-app-shell .calendar-appbar,
+  .web-app-shell .calendar-search-row {
     grid-column: 1 / -1;
   }
 
-  .wechat-calendar-grid {
+  .web-app-shell .wechat-calendar-grid {
     min-height: 0;
     padding: 6px 0 0;
   }
 
-  .wechat-calendar-day {
+  .web-app-shell .wechat-calendar-day {
     min-height: clamp(68px, calc((var(--module-height) - 156px) / 6), 104px);
   }
 
-  .calendar-day-agenda {
+  .web-app-shell .wechat-day-sub {
+    display: none;
+  }
+
+  .web-app-shell .calendar-day-agenda {
     min-height: 0;
     padding: 0 0 0 16px;
     border-top: 0;
     border-left: 1px solid var(--line);
   }
 
-  .timeline-panel {
+  .web-app-shell .timeline-panel {
     display: flex;
     flex-direction: column;
   }
 
-  .gantt-toolbar {
+  .web-app-shell .gantt-toolbar {
     flex: 0 0 auto;
   }
 
-  .timeline-scroll {
+  .web-app-shell .timeline-scroll {
     flex: 1 1 0;
   }
 
-  .timeline-grid {
+  .web-app-shell .timeline-grid {
     grid-template-rows: 42px repeat(var(--rows), minmax(62px, 1fr));
     min-height: 100%;
   }
 
-  .settings-menu,
-  .settings-third-menu,
-  .feature-toggle-list,
-  .password-panel {
+  .web-app-shell .settings-menu,
+  .web-app-shell .settings-third-menu,
+  .web-app-shell .feature-toggle-list,
+  .web-app-shell .password-panel {
     max-width: 720px;
   }
 
-  .settings-content {
+  .web-app-shell .settings-content {
     max-width: 1120px;
   }
 

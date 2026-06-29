@@ -372,8 +372,10 @@ function App() {
     return <LoginView onLoggedIn={(user) => setAuthUser(user)} />;
   }
 
+  const appShellClassName = import.meta.env.MODE === "android" ? "app-shell" : "app-shell web-app-shell";
+
   return (
-    <div className="app-shell">
+    <div className={appShellClassName}>
       <aside className="sidebar glass">
         <div className="brand">
           <div className="brand-mark">
