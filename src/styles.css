@@ -4515,7 +4515,7 @@ body.gantt-fullscreen-active .timeline-panel.gantt-fullscreen .timeline-bar.sele
     display: grid;
     grid-template-rows: auto auto minmax(0, 1fr);
     grid-template-columns: minmax(520px, 1.15fr) minmax(360px, 0.85fr);
-    gap: 12px 16px;
+    gap: 8px 16px;
   }
 
   .web-app-shell .calendar-appbar,
@@ -4524,9 +4524,11 @@ body.gantt-fullscreen-active .timeline-panel.gantt-fullscreen .timeline-bar.sele
   }
 
   .web-app-shell .wechat-calendar-grid {
-    grid-template-rows: 28px repeat(5, minmax(0, 1fr));
+    align-self: start;
+    grid-template-rows: 22px;
+    grid-auto-rows: 54px;
     min-height: 0;
-    padding: 6px 0 0;
+    padding: 2px 0 8px;
   }
 
   .web-app-shell .wechat-calendar-day,
@@ -4534,8 +4536,20 @@ body.gantt-fullscreen-active .timeline-panel.gantt-fullscreen .timeline-bar.sele
     min-height: 0;
   }
 
+  .web-app-shell .wechat-day-number {
+    width: 34px;
+    height: 34px;
+    font-size: 16px;
+  }
+
   .web-app-shell .wechat-day-sub {
     display: none;
+  }
+
+  .web-app-shell .deadline-dot {
+    bottom: 5px;
+    width: 5px;
+    height: 5px;
   }
 
   .web-app-shell .calendar-day-agenda {
