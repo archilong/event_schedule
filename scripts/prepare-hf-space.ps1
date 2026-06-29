@@ -22,6 +22,13 @@ Copy-Item -Path (Join-Path $repoRoot "backend\app") -Destination (Join-Path $tar
 Copy-Item -Path (Join-Path $repoRoot "dist") -Destination (Join-Path $target "app\web_static") -Recurse -Force
 Get-ChildItem -Path $target -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force
 Get-ChildItem -Path $target -Recurse -File -Include "*.pyc", "*.pyo" | Remove-Item -Force
+foreach ($runtimeDir in @("data_backups", "uploads")) {
+  $runtimePath = Join-Path $target $runtimeDir
+  if (Test-Path $runtimePath) {
+    Remove-Item -LiteralPath $runtimePath -Recurse -Force
+  }
+}
+Get-ChildItem -Path $target -Recurse -File -Include "*.db", "*.sqlite", "*.sqlite3", "*.log", "*.err.log", "*.out.log" | Remove-Item -Force
 
 Write-Host "Hugging Face Space bundle ready:"
 Write-Host $target

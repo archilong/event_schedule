@@ -1,5 +1,12 @@
 __pycache__/
 *.pyc
 .env
+*.env
 *.db
+*.sqlite
+*.sqlite3
 *.log
+*.err.log
+*.out.log
+data_backups/
+uploads/
