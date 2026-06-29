@@ -207,6 +207,7 @@ function App() {
   const refreshRetryTimerRef = useRef<number | null>(null);
   const refreshRetryDelayRef = useRef(8_000);
   const refreshInFlightRef = useRef(false);
+  const refreshQueuedRef = useRef(false);
 
   const clearRefreshRetry = () => {
     if (refreshRetryTimerRef.current === null) return;
@@ -226,7 +227,10 @@ function App() {
 
   const refresh = async () => {
     if (!authUser) return;
-    if (refreshInFlightRef.current) return;
+    if (refreshInFlightRef.current) {
+      refreshQueuedRef.current = true;
+      return;
+    }
     refreshInFlightRef.current = true;
     try {
       const [eventData, tagData, modelData, statData] = await Promise.all([
@@ -253,7 +257,18 @@ function App() {
       scheduleRefreshRetry();
     } finally {
       refreshInFlightRef.current = false;
+      if (refreshQueuedRef.current) {
+        refreshQueuedRef.current = false;
+        void refresh();
+      }
     }
+  };
+
+  const upsertEvent = (createdEvent: EventItem) => {
+    setEvents((current) => {
+      const withoutCreated = current.filter((event) => event.id !== createdEvent.id);
+      return [createdEvent, ...withoutCreated];
+    });
   };
 
   useEffect(() => {
@@ -433,12 +448,13 @@ function App() {
             tags={activeTags}
             tagMap={tagMap}
             refresh={refresh}
+            onEventCreated={upsertEvent}
             onSelect={setSelectedEvent}
             onAiCreate={() => setView("inbox")}
             requestConfirm={setConfirmAction}
           />
         )}
-        {view === "calendar" && <CalendarView events={events} tags={activeTags} tagMap={tagMap} onSelect={setSelectedEvent} refresh={refresh} />}
+        {view === "calendar" && <CalendarView events={events} tags={activeTags} tagMap={tagMap} onSelect={setSelectedEvent} refresh={refresh} onEventCreated={upsertEvent} />}
         {view === "gantt" && <GanttView events={events} tags={activeTags} tagMap={tagMap} onSelect={setSelectedEvent} refresh={refresh} />}
         {view === "settings" && (
           <SettingsView
@@ -1775,6 +1791,7 @@ function EventsView({
   tags,
   tagMap,
   refresh,
+  onEventCreated,
   onSelect,
   onAiCreate,
   requestConfirm,
@@ -1783,6 +1800,7 @@ function EventsView({
   tags: Tag[];
   tagMap: Map<string, Tag>;
   refresh: () => Promise<void>;
+  onEventCreated: (event: EventItem) => void;
   onSelect: (event: EventItem) => void;
   onAiCreate: () => void;
   requestConfirm: (action: ConfirmAction) => void;
@@ -1950,7 +1968,8 @@ function EventsView({
         <CreateEventModal
           tags={tags}
           onClose={() => setShowCreate(false)}
-          onCreated={async () => {
+          onCreated={async (createdEvent) => {
+            onEventCreated(createdEvent);
             setShowCreate(false);
             await refresh();
           }}
@@ -1968,7 +1987,7 @@ function CreateEventModal({
 }: {
   tags: Tag[];
   onClose: () => void;
-  onCreated: () => Promise<void>;
+  onCreated: (event: EventItem) => Promise<void>;
   initialDate?: Date | null;
 }) {
   const now = new Date();
@@ -2012,7 +2031,7 @@ function CreateEventModal({
     setSaving(true);
     setMessage(null);
     try {
-      await api.createEvent({
+      const createdEvent = await api.createEvent({
         title: title.trim(),
         deadline_at: deadline.toISOString(),
         start_at: start.toISOString(),
@@ -2025,7 +2044,7 @@ function CreateEventModal({
         participants: [],
         warnings: [],
       });
-      await onCreated();
+      await onCreated(createdEvent);
     } catch (err) {
       setMessage(err instanceof Error ? err.message : "创建失败");
     } finally {
@@ -2138,12 +2157,14 @@ function CalendarView({
   tagMap,
   onSelect,
   refresh,
+  onEventCreated,
 }: {
   events: EventItem[];
   tags: Tag[];
   tagMap: Map<string, Tag>;
   onSelect: (event: EventItem) => void;
   refresh: () => Promise<void>;
+  onEventCreated: (event: EventItem) => void;
 }) {
   const [query, setQuery] = useState("");
   const [tagFilter, setTagFilter] = useState("");
@@ -2344,7 +2365,8 @@ function CalendarView({
           tags={tags}
           initialDate={createDate}
           onClose={() => setCreateDate(null)}
-          onCreated={async () => {
+          onCreated={async (createdEvent) => {
+            onEventCreated(createdEvent);
             setCreateDate(null);
             await refresh();
           }}
