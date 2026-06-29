@@ -1919,7 +1919,7 @@ select {
 
 .calendar-appbar {
   display: grid;
-  grid-template-columns: 42px minmax(0, 1fr) auto;
+  grid-template-columns: auto auto minmax(0, 1fr);
   gap: 10px;
   align-items: center;
   padding-bottom: 7px;
@@ -1932,10 +1932,15 @@ select {
 }
 
 .calendar-app-actions,
+.calendar-month-controls,
 .calendar-search-row {
   display: flex;
   gap: 8px;
   align-items: center;
+}
+
+.calendar-app-actions {
+  justify-self: end;
 }
 
 .calendar-arrow {
@@ -1973,14 +1978,18 @@ select {
   font-size: 12px;
 }
 
-.wechat-calendar-day {
+.wechat-calendar-day,
+.wechat-calendar-empty {
   position: relative;
+  min-height: 48px;
+}
+
+.wechat-calendar-day {
   display: grid;
   place-items: center;
   gap: 2px;
-  min-height: 48px;
   border: 0;
-  border-radius: 999px;
+  border-radius: 8px;
   color: var(--ink);
   background: transparent;
 }
@@ -1994,8 +2003,8 @@ select {
 }
 
 .wechat-calendar-day.selected {
-  color: #fff;
-  background: var(--blue);
+  color: var(--ink);
+  background: transparent;
 }
 
 .wechat-calendar-day.today:not(.selected) .wechat-day-number {
@@ -2004,8 +2013,18 @@ select {
 }
 
 .wechat-day-number {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 999px;
   font-size: 17px;
   line-height: 1;
+}
+
+.wechat-calendar-day.selected .wechat-day-number {
+  color: #fff;
+  background: var(--blue);
 }
 
 .wechat-day-sub {
@@ -2025,7 +2044,7 @@ select {
 }
 
 .wechat-calendar-day.selected .deadline-dot {
-  background: #fff;
+  background: var(--danger);
 }
 
 .calendar-day-agenda {
@@ -4505,12 +4524,14 @@ body.gantt-fullscreen-active .timeline-panel.gantt-fullscreen .timeline-bar.sele
   }
 
   .web-app-shell .wechat-calendar-grid {
+    grid-template-rows: 28px repeat(5, minmax(0, 1fr));
     min-height: 0;
     padding: 6px 0 0;
   }
 
-  .web-app-shell .wechat-calendar-day {
-    min-height: clamp(68px, calc((var(--module-height) - 156px) / 6), 104px);
+  .web-app-shell .wechat-calendar-day,
+  .web-app-shell .wechat-calendar-empty {
+    min-height: 0;
   }
 
   .web-app-shell .wechat-day-sub {

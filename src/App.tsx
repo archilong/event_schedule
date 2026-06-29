@@ -2141,13 +2141,17 @@ function CalendarView({
   });
   const calendarSwipeRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
   const calendarSwipeClickRef = useRef(false);
+  const isWebCalendar = import.meta.env.MODE !== "android";
   const filtered = events.filter((event) => {
     const normalizedQuery = query.trim().toLowerCase();
     const matchesQuery = !normalizedQuery || event.title.toLowerCase().includes(normalizedQuery) || event.notes?.toLowerCase().includes(normalizedQuery);
     const matchesTag = !tagFilter || event.tag_id === tagFilter;
     return matchesQuery && matchesTag && matchesStatusFilter(event, statusFilter);
   });
-  const days = useMemo(() => buildCalendarDays(anchorDate), [anchorDate]);
+  const days = useMemo(
+    () => isWebCalendar ? buildCurrentMonthCalendarDays(anchorDate) : buildCalendarDays(anchorDate),
+    [anchorDate, isWebCalendar],
+  );
   const eventsByDate = useMemo(() => groupEventsByDeadlineDate(filtered), [filtered]);
   const selectedEvents = eventsByDate.get(dateKey(selectedDate)) ?? [];
   const monthTitle = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "long" }).format(anchorDate);
@@ -2157,12 +2161,20 @@ function CalendarView({
       const next = new Date(current);
       next.setMonth(next.getMonth() + offset);
       next.setDate(1);
+      if (isWebCalendar) {
+        const selectedDay = selectedDate.getDate();
+        const daysInNextMonth = new Date(next.getFullYear(), next.getMonth() + 1, 0).getDate();
+        const nextSelected = new Date(next);
+        nextSelected.setDate(Math.min(selectedDay, daysInNextMonth));
+        nextSelected.setHours(0, 0, 0, 0);
+        setSelectedDate(nextSelected);
+      }
       return next;
     });
   };
 
   const handleCalendarPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.pointerType === "mouse" && event.button !== 0) return;
+    if (event.pointerType === "mouse") return;
     calendarSwipeClickRef.current = false;
     calendarSwipeRef.current = { x: event.clientX, y: event.clientY, pointerId: event.pointerId };
     event.currentTarget.setPointerCapture?.(event.pointerId);
@@ -2194,12 +2206,27 @@ function CalendarView({
   return (
     <section className="calendar-panel glass">
       <div className="calendar-appbar">
-        <button className="icon-button calendar-arrow" title="上月" onClick={() => moveMonth(-1)}>‹</button>
-        <h2>{monthTitle}</h2>
-        <div className="calendar-app-actions">
-          <button className="icon-button" title="今天" onClick={goToday}><CalendarDays size={20} /></button>
-          <button className="icon-button calendar-arrow" title="下月" onClick={() => moveMonth(1)}>›</button>
-        </div>
+        {isWebCalendar ? (
+          <>
+            <div className="calendar-month-controls">
+              <button className="icon-button calendar-arrow" title="上月" onClick={() => moveMonth(-1)}>‹</button>
+              <button className="icon-button calendar-arrow" title="下月" onClick={() => moveMonth(1)}>›</button>
+            </div>
+            <h2>{monthTitle}</h2>
+            <div className="calendar-app-actions">
+              <button className="icon-button" title="今天" onClick={goToday}><CalendarDays size={20} /></button>
+            </div>
+          </>
+        ) : (
+          <>
+            <button className="icon-button calendar-arrow" title="上月" onClick={() => moveMonth(-1)}>‹</button>
+            <h2>{monthTitle}</h2>
+            <div className="calendar-app-actions">
+              <button className="icon-button" title="今天" onClick={goToday}><CalendarDays size={20} /></button>
+              <button className="icon-button calendar-arrow" title="下月" onClick={() => moveMonth(1)}>›</button>
+            </div>
+          </>
+        )}
       </div>
       <div className="calendar-search-row">
         <div className="search-box calendar-search">
@@ -2234,16 +2261,17 @@ function CalendarView({
         {["日", "一", "二", "三", "四", "五", "六"].map((day) => (
           <div className="wechat-weekday" key={day}>{day}</div>
         ))}
-        {days.map((day) => {
+        {days.map((day, index) => {
+          if (!day) {
+            return <div className="wechat-calendar-empty" key={`blank-${index}`} aria-hidden="true" />;
+          }
           const dayEvents = eventsByDate.get(dateKey(day)) ?? [];
-          const inMonth = day.getMonth() === anchorDate.getMonth();
           const today = isSameDay(day, new Date());
           const selected = isSameDay(day, selectedDate);
           return (
             <button
               className={[
                 "wechat-calendar-day",
-                inMonth ? "" : "muted-day",
                 today ? "today" : "",
                 selected ? "selected" : "",
               ].filter(Boolean).join(" ")}
@@ -2252,12 +2280,6 @@ function CalendarView({
                 const nextSelected = new Date(day);
                 nextSelected.setHours(0, 0, 0, 0);
                 setSelectedDate(nextSelected);
-                if (day.getMonth() !== anchorDate.getMonth()) {
-                  const nextAnchor = new Date(day);
-                  nextAnchor.setDate(1);
-                  nextAnchor.setHours(0, 0, 0, 0);
-                  setAnchorDate(nextAnchor);
-                }
               }}
             >
               <span className="wechat-day-number">{day.getDate()}</span>
@@ -3856,6 +3878,20 @@ function buildCalendarDays(anchorDate: Date) {
     day.setDate(start.getDate() + index);
     return day;
   });
+}
+
+function buildCurrentMonthCalendarDays(anchorDate: Date) {
+  const firstDay = new Date(anchorDate);
+  firstDay.setDate(1);
+  firstDay.setHours(0, 0, 0, 0);
+  const daysInMonth = new Date(firstDay.getFullYear(), firstDay.getMonth() + 1, 0).getDate();
+  const currentMonthDays = Array.from({ length: daysInMonth }, (_, index) => {
+    const day = new Date(firstDay);
+    day.setDate(index + 1);
+    return day;
+  });
+  const leadingBlanks = Array.from<null>({ length: firstDay.getDay() }).fill(null);
+  return [...leadingBlanks, ...currentMonthDays];
 }
 
 function dateKey(value: Date) {
