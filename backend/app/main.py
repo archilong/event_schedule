@@ -80,8 +80,14 @@ app.add_middleware(
 
 UPLOAD_DIR = Path(settings.upload_dir)
 ADMIN_STATIC_DIR = Path(__file__).parent / "admin_static"
+WEB_STATIC_DIR = Path(__file__).parent / "web_static"
 if ADMIN_STATIC_DIR.exists():
     app.mount("/admin/assets", StaticFiles(directory=ADMIN_STATIC_DIR), name="admin-assets")
+if WEB_STATIC_DIR.exists():
+    if (WEB_STATIC_DIR / "assets").exists():
+        app.mount("/assets", StaticFiles(directory=WEB_STATIC_DIR / "assets"), name="web-assets")
+    if (WEB_STATIC_DIR / "icon-options").exists():
+        app.mount("/icon-options", StaticFiles(directory=WEB_STATIC_DIR / "icon-options"), name="icon-options")
 
 
 @app.on_event("startup")
@@ -113,8 +119,11 @@ def app_update(current_version: str = "0.0", current_version_code: int = 0) -> A
     )
 
 
-@app.get("/")
-def root() -> dict[str, str]:
+@app.get("/", response_model=None)
+def root():
+    web_index = WEB_STATIC_DIR / "index.html"
+    if web_index.exists():
+        return FileResponse(web_index)
     return {
         "name": "Event Schedule API",
         "status": "ok",
@@ -122,6 +131,14 @@ def root() -> dict[str, str]:
         "docs": "/docs",
         "admin": "/admin",
     }
+
+
+@app.get("/app-icon.svg", include_in_schema=False)
+def web_app_icon() -> FileResponse:
+    icon = WEB_STATIC_DIR / "app-icon.svg"
+    if not icon.exists():
+        raise HTTPException(status_code=404, detail="App icon not bundled")
+    return FileResponse(icon, media_type="image/svg+xml")
 
 
 @app.get("/admin", include_in_schema=False)
@@ -1195,3 +1212,13 @@ def _fallback_source_quote(source: Source | None) -> str | None:
     if not source or not source.content_text.strip():
         return None
     return source.content_text.strip()[:300]
+
+
+@app.get("/{path_name:path}", include_in_schema=False)
+def web_app_fallback(path_name: str) -> FileResponse:
+    if path_name.startswith(("admin", "docs", "redoc", "openapi.json", "health")):
+        raise HTTPException(status_code=404, detail="Not found")
+    web_index = WEB_STATIC_DIR / "index.html"
+    if not web_index.exists():
+        raise HTTPException(status_code=404, detail="Web app not bundled")
+    return FileResponse(web_index)

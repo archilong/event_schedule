@@ -2,6 +2,22 @@
 
 事件计划是一个 AI 优先的事项和截止日期管理应用。它可以把通知文本、文档、截图和语音输入转成结构化事项，并支持用户在网页端、Android 端和运营管理后台中统一管理。
 
+## 网页端访问
+
+生产部署时，FastAPI 服务会同时托管网页端应用。用户打开服务器根网址即可直接使用：
+
+```text
+https://your-domain.example/
+```
+
+网页端和 Android App 使用同一套后端 API、账号、事件、标签和模型配置。生产构建未显式设置 `VITE_API_BASE` 时，网页端会默认请求当前域名下的 API，适合前后端同域部署。
+
+管理后台仍然位于：
+
+```text
+https://your-domain.example/admin
+```
+
 ## 下载最新版
 
 Android 最新调试版 APK 会发布在 GitHub Releases：
@@ -143,6 +159,20 @@ npm run android:apk
 ```
 
 ## 部署
+
+构建网页端：
+
+```powershell
+npm run build
+```
+
+构建结果会输出到：
+
+```text
+dist/
+```
+
+后端部署包会把 `dist/` 复制到 `backend/app/web_static/`，因此同一个 FastAPI 服务可以同时提供网页端、API 和管理后台。
 
 生成 Hugging Face Space 部署包：
 

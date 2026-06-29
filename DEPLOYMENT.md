@@ -23,11 +23,13 @@
 output/huggingface-space
 ```
 
-把这个文件夹里的全部内容上传到 Hugging Face Space 仓库，或用 Git 推送到 Space。Space 构建完成后，后端公网 API 通常是：
+把这个文件夹里的全部内容上传到 Hugging Face Space 仓库，或用 Git 推送到 Space。Space 构建完成后，网页端和后端 API 共用同一个公网地址，通常是：
 
 ```text
 https://你的用户名-event-schedule-api.hf.space
 ```
+
+直接打开这个地址即可使用网页端应用。网页端和 Android App 使用同一套账号、事件、标签和模型配置。
 
 验证：
 
@@ -43,7 +45,7 @@ https://你的用户名-event-schedule-api.hf.space/admin
 
 管理员账号来自环境变量 `ADMIN_USERNAME` / `ADMIN_PASSWORD`。本次自动创建的默认管理员账号是 `admin`，密码见交付说明。
 
-让网页和 Android 都连接这个后端：
+让本地网页构建和 Android 都连接这个后端：
 
 ```powershell
 .\scripts\set-public-api.ps1 -ApiBase https://你的用户名-event-schedule-api.hf.space -BuildWeb -BuildAndroidWeb
@@ -73,13 +75,15 @@ https://你的用户名-event-schedule-api.hf.space/admin
   -CorsOrigins "https://your-web-domain.com,capacitor://localhost,ionic://localhost"
 ```
 
-脚本会把后端安装到 `/opt/event-schedule`，创建 systemd 服务 `event-schedule-backend`，并使用 SQLite 文件 `/opt/event-schedule/data/event_schedule.db`。
+脚本会先构建网页端，再把后端和 `dist/` 一起安装到 `/opt/event-schedule`，创建 systemd 服务 `event-schedule-backend`，并使用 SQLite 文件 `/opt/event-schedule/data/event_schedule.db`。
 
-## 3. 配置网页和 Android 连接公网后端
+## 3. 配置 Android 连接公网后端
 
 ```powershell
 .\scripts\set-public-api.ps1 -ApiBase http://YOUR_SERVER_IP:8000 -BuildWeb -BuildAndroidWeb
 ```
+
+如果网页端和后端同域部署，可以只运行部署脚本；生产网页端默认使用当前域名访问 API，不需要单独配置 `VITE_API_BASE`。
 
 生成 Android debug APK：
 

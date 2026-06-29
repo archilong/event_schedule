@@ -4373,6 +4373,188 @@ body.gantt-fullscreen-active .timeline-panel.gantt-fullscreen .timeline-bar.sele
   outline-offset: 2px;
 }
 
+@media (min-width: 901px) {
+  :root {
+    --chrome-height: 100dvh;
+    --stats-height: 64px;
+    --module-height: calc(100dvh - var(--stats-height) - 48px);
+  }
+
+  body {
+    background: #f7f7f5;
+  }
+
+  .app-shell {
+    grid-template-columns: 264px minmax(0, 1fr);
+    background: #f7f7f5;
+  }
+
+  .sidebar {
+    padding: 18px 14px;
+  }
+
+  .brand {
+    min-height: 54px;
+    margin-bottom: 18px;
+  }
+
+  .brand-mark {
+    width: 38px;
+    height: 38px;
+  }
+
+  .app-icon-svg {
+    width: 30px;
+    height: 30px;
+  }
+
+  .brand strong {
+    font-size: 16px;
+  }
+
+  .nav-list {
+    gap: 4px;
+  }
+
+  .nav-item {
+    min-height: 38px;
+    border-radius: 8px;
+  }
+
+  .workspace {
+    height: 100dvh;
+    padding: 18px 24px;
+  }
+
+  .workspace-no-stats {
+    --module-height: calc(100dvh - 36px);
+  }
+
+  .stats-grid {
+    min-height: var(--stats-height);
+  }
+
+  .stat {
+    min-height: var(--stats-height);
+    padding: 10px 14px;
+    border-radius: 8px;
+  }
+
+  .stat strong {
+    font-size: 22px;
+  }
+
+  .inbox-layout {
+    max-width: 1180px;
+    margin: 0 auto;
+  }
+
+  .ai-panel {
+    padding: 22px;
+  }
+
+  .ai-panel textarea {
+    min-height: 320px;
+    font-size: 15px;
+  }
+
+  .input-actions {
+    justify-content: flex-end;
+  }
+
+  .asset-list {
+    padding-bottom: 2px;
+  }
+
+  .table-panel,
+  .calendar-panel,
+  .timeline-panel,
+  .settings-shell {
+    height: var(--module-height);
+    padding: 18px;
+  }
+
+  .event-card-grid {
+    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+    grid-auto-rows: minmax(176px, auto);
+    max-height: calc(var(--module-height) - 118px);
+  }
+
+  .event-card-topline,
+  .event-card-meta {
+    display: flex;
+  }
+
+  .calendar-panel {
+    display: grid;
+    grid-template-rows: auto auto minmax(0, 1fr);
+    grid-template-columns: minmax(520px, 1.15fr) minmax(360px, 0.85fr);
+    gap: 12px 16px;
+  }
+
+  .calendar-appbar,
+  .calendar-search-row {
+    grid-column: 1 / -1;
+  }
+
+  .wechat-calendar-grid {
+    min-height: 0;
+    padding: 6px 0 0;
+  }
+
+  .wechat-calendar-day {
+    min-height: clamp(68px, calc((var(--module-height) - 156px) / 6), 104px);
+  }
+
+  .calendar-day-agenda {
+    min-height: 0;
+    padding: 0 0 0 16px;
+    border-top: 0;
+    border-left: 1px solid var(--line);
+  }
+
+  .timeline-panel {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .gantt-toolbar {
+    flex: 0 0 auto;
+  }
+
+  .timeline-scroll {
+    flex: 1 1 0;
+  }
+
+  .timeline-grid {
+    grid-template-rows: 42px repeat(var(--rows), minmax(62px, 1fr));
+    min-height: 100%;
+  }
+
+  .settings-menu,
+  .settings-third-menu,
+  .feature-toggle-list,
+  .password-panel {
+    max-width: 720px;
+  }
+
+  .settings-content {
+    max-width: 1120px;
+  }
+
+  .drawer-layer {
+    inset: 0 0 0 264px;
+    padding: 18px;
+    background: rgba(15, 15, 15, 0.08);
+  }
+
+  .drawer {
+    width: min(520px, calc(100vw - 320px));
+    border-radius: 10px;
+    box-shadow: var(--shadow);
+  }
+}
+
 @media (orientation: portrait) and (width <= 900px) {
   body.gantt-fullscreen-active .timeline-panel.gantt-fullscreen {
     top: 50% !important;

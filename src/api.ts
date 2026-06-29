@@ -1,6 +1,6 @@
 import type { AppUpdateInfo, AuthResponse, AuthUser, Draft, EventItem, ExtractResponse, ModelProfile, Source, Stats, Tag } from "./types";
 
-const rawApiBase = import.meta.env.VITE_API_BASE || "http://127.0.0.1:8000";
+const rawApiBase = import.meta.env.VITE_API_BASE || (import.meta.env.DEV ? "http://127.0.0.1:8000" : window.location.origin);
 export const API_BASE = rawApiBase.replace(/\/+$/, "");
 
 let authToken = window.localStorage.getItem("event_schedule_token") ?? "";

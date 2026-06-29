@@ -21,8 +21,11 @@ New-Item -ItemType Directory -Path $bundleRoot | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $bundleRoot "backend") | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $bundleRoot "deploy") | Out-Null
 
+npm run build
+
 Copy-Item -Recurse -Path (Join-Path $repoRoot "backend\app") -Destination (Join-Path $bundleRoot "backend\app")
 Copy-Item -Path (Join-Path $repoRoot "backend\requirements.txt") -Destination (Join-Path $bundleRoot "backend\requirements.txt")
+Copy-Item -Recurse -Path (Join-Path $repoRoot "dist") -Destination (Join-Path $bundleRoot "backend\app\web_static")
 if (-not $ApiBase) {
   $ApiBase = "http://$($SshTarget.Split('@')[-1]):8000"
 }

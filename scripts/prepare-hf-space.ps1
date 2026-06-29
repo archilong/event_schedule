@@ -12,11 +12,14 @@ if (Test-Path $target) {
   Remove-Item -LiteralPath $target -Recurse -Force
 }
 
+npm run build
+
 New-Item -ItemType Directory -Path $target | Out-Null
 Copy-Item -Path (Join-Path $template "*") -Destination $target -Recurse -Force
 Copy-Item -Path (Join-Path $template ".gitignore") -Destination (Join-Path $target ".gitignore") -Force
 Copy-Item -Path (Join-Path $repoRoot "backend\requirements.txt") -Destination (Join-Path $target "requirements.txt") -Force
 Copy-Item -Path (Join-Path $repoRoot "backend\app") -Destination (Join-Path $target "app") -Recurse -Force
+Copy-Item -Path (Join-Path $repoRoot "dist") -Destination (Join-Path $target "app\web_static") -Recurse -Force
 Get-ChildItem -Path $target -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force
 Get-ChildItem -Path $target -Recurse -File -Include "*.pyc", "*.pyo" | Remove-Item -Force
 
