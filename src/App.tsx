@@ -34,7 +34,6 @@ import {
 } from "lucide-react";
 import { App as CapacitorApp } from "@capacitor/app";
 import { Capacitor, registerPlugin } from "@capacitor/core";
-import { LocalNotifications } from "@capacitor/local-notifications";
 import type { ComponentType, PointerEvent as ReactPointerEvent } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -188,6 +187,7 @@ const EventScheduleNative = registerPlugin<EventScheduleNativePlugin>("EventSche
 const appBackEventName = "event-schedule-back";
 const appVersion = "1.2";
 const appVersionCode = 3;
+const isAndroidBuild = import.meta.env.MODE === "android";
 
 function App() {
   const [authUser, setAuthUser] = useState<AuthUser | null>(() => getStoredAuthUser());
@@ -298,6 +298,7 @@ function App() {
   }, [featureVisibility, view]);
 
   useEffect(() => {
+    if (!isAndroidBuild) return;
     window.localStorage.setItem("event_schedule_reminders", JSON.stringify(reminderSettings));
     void scheduleEventReminders(events, reminderSettings);
   }, [events, reminderSettings]);
@@ -372,7 +373,7 @@ function App() {
     return <LoginView onLoggedIn={(user) => setAuthUser(user)} />;
   }
 
-  const appShellClassName = import.meta.env.MODE === "android" ? "app-shell" : "app-shell web-app-shell";
+  const appShellClassName = isAndroidBuild ? "app-shell" : "app-shell web-app-shell";
 
   return (
     <div className={appShellClassName}>
@@ -654,6 +655,14 @@ function SettingsView({
   requestConfirm: (action: ConfirmAction) => void;
   logout: () => void;
 }) {
+  const showNativeSettings = isAndroidBuild;
+  useEffect(() => {
+    if (showNativeSettings) return;
+    if (activeSection === "reminders" || activeSection === "updates") {
+      onSectionChange(null);
+    }
+  }, [activeSection, onSectionChange, showNativeSettings]);
+
   const sectionTitle = activeSection === "tags"
     ? "标签管理"
     : activeSection === "models"
@@ -664,9 +673,11 @@ function SettingsView({
           ? "用户"
           : activeSection === "options"
             ? "选项"
-            : activeSection === "updates"
+            : activeSection === "reminders" && showNativeSettings
+              ? "事件提醒"
+              : activeSection === "updates" && showNativeSettings
               ? "App 更新"
-              : "事件提醒";
+              : "设置";
 
   return (
     <section className="settings-shell glass">
@@ -680,14 +691,18 @@ function SettingsView({
             <Settings size={19} />
             <span>选项</span>
           </button>
-          <button className="settings-menu-item" onClick={() => onSectionChange("reminders")}>
-            <Clock3 size={19} />
-            <span>事件提醒</span>
-          </button>
-          <button className="settings-menu-item" onClick={() => onSectionChange("updates")}>
-            <Download size={19} />
-            <span>App 更新</span>
-          </button>
+          {showNativeSettings && (
+            <button className="settings-menu-item" onClick={() => onSectionChange("reminders")}>
+              <Clock3 size={19} />
+              <span>事件提醒</span>
+            </button>
+          )}
+          {showNativeSettings && (
+            <button className="settings-menu-item" onClick={() => onSectionChange("updates")}>
+              <Download size={19} />
+              <span>App 更新</span>
+            </button>
+          )}
           <button className="settings-menu-item" onClick={() => onSectionChange("tags")}>
             <TagIcon size={19} />
             <span>标签管理</span>
@@ -726,13 +741,13 @@ function SettingsView({
                 onFeatureVisibilityChange={onFeatureVisibilityChange}
               />
             )}
-            {activeSection === "reminders" && (
+            {activeSection === "reminders" && showNativeSettings && (
               <ReminderSettingsView
                 settings={reminderSettings}
                 onSettingsChange={onReminderSettingsChange}
               />
             )}
-            {activeSection === "updates" && <AppUpdateSettingsView />}
+            {activeSection === "updates" && showNativeSettings && <AppUpdateSettingsView />}
             {activeSection === "tags" && <TagsView tags={tags} refresh={refresh} embedded />}
             {activeSection === "models" && <ModelsView models={models} refresh={refresh} embedded />}
             {activeSection === "archive" && (
@@ -1392,6 +1407,10 @@ function InboxView({
   const [message, setMessage] = useState<string | null>(null);
   const defaultModel = models.find((model) => model.is_default) ?? models[0];
   const activeWarnings = result?.warnings ?? [];
+  const uploadLabel = isAndroidBuild ? "多选上传文档 / 截图" : "上传文档 / 图片";
+  const inputPlaceholder = isAndroidBuild
+    ? "请输入事件文本、相关图片和文件。"
+    : "粘贴通知文本，也可以直接粘贴截图。";
 
   const openDraftEditor = (response: ExtractResponse) => {
     setResult(response);
@@ -1495,7 +1514,7 @@ function InboxView({
         </div>
         <textarea
           value={content}
-          placeholder="请输入事件文本、相关图片和文件。"
+          placeholder={inputPlaceholder}
           onPaste={handlePaste}
           onChange={(event) => setContent(event.target.value)}
           spellCheck={false}
@@ -1525,7 +1544,7 @@ function InboxView({
         <div className="input-actions">
           <label className="upload-zone">
             <Upload size={18} />
-            <span>多选上传文档 / 截图</span>
+            <span>{uploadLabel}</span>
             <input
               type="file"
               multiple
@@ -1537,20 +1556,22 @@ function InboxView({
               }}
             />
           </label>
-          <label className="upload-zone camera-capture-zone">
-            <Camera size={18} />
-            <span>拍照获取</span>
-            <input
-              type="file"
-              accept="image/*"
-              capture="environment"
-              onChange={(event) => {
-                const files = event.target.files;
-                if (files) void uploadFiles(files);
-                event.currentTarget.value = "";
-              }}
-            />
-          </label>
+          {isAndroidBuild && (
+            <label className="upload-zone camera-capture-zone">
+              <Camera size={18} />
+              <span>拍照获取</span>
+              <input
+                type="file"
+                accept="image/*"
+                capture="environment"
+                onChange={(event) => {
+                  const files = event.target.files;
+                  if (files) void uploadFiles(files);
+                  event.currentTarget.value = "";
+                }}
+              />
+            </label>
+          )}
           <button className="primary-button ai-parse-button" disabled={loading || !content.trim()} onClick={() => void runExtract()}>
             {loading ? <Loader2 className="spin" size={18} /> : <Sparkles size={18} />}
             AI 解析
@@ -3362,8 +3383,10 @@ function isOverviewEvent(event: EventItem) {
 }
 
 async function scheduleEventReminders(events: EventItem[], settings: ReminderSettings) {
+  if (!isAndroidBuild) return;
   if (!Capacitor.isNativePlatform()) return;
   try {
+    const { LocalNotifications } = await import("@capacitor/local-notifications");
     const permission = await LocalNotifications.checkPermissions();
     if (permission.display !== "granted") {
       const requested = await LocalNotifications.requestPermissions();
