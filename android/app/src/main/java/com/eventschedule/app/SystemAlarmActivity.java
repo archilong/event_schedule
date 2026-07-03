@@ -37,12 +37,7 @@ public class SystemAlarmActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         prepareWindow();
         alarmId = getIntent().getIntExtra(SystemAlarmReceiver.EXTRA_ID, 0);
-        if (getIntent().getBooleanExtra(SystemAlarmReceiver.EXTRA_SOUND, true)) {
-            startSound();
-        }
-        if (getIntent().getBooleanExtra(SystemAlarmReceiver.EXTRA_VIBRATION, true)) {
-            startVibration();
-        }
+        startAlarmEffects(getIntent());
         setContentView(buildContentView());
     }
 
@@ -51,6 +46,7 @@ public class SystemAlarmActivity extends AppCompatActivity {
         super.onNewIntent(intent);
         setIntent(intent);
         alarmId = intent.getIntExtra(SystemAlarmReceiver.EXTRA_ID, alarmId);
+        startAlarmEffects(intent);
         setContentView(buildContentView());
     }
 
@@ -167,6 +163,16 @@ public class SystemAlarmActivity extends AppCompatActivity {
         NotificationManager notificationManager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         notificationManager.cancel(alarmId);
         finishAndRemoveTask();
+    }
+
+    private void startAlarmEffects(Intent intent) {
+        stopAlarmEffects();
+        if (intent.getBooleanExtra(SystemAlarmReceiver.EXTRA_SOUND, true)) {
+            startSound();
+        }
+        if (intent.getBooleanExtra(SystemAlarmReceiver.EXTRA_VIBRATION, true)) {
+            startVibration();
+        }
     }
 
     private void startSound() {

@@ -1,6 +1,7 @@
 package com.eventschedule.app;
 
 import android.app.AlarmManager;
+import android.app.ActivityOptions;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
@@ -8,7 +9,10 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
+import android.media.AudioAttributes;
 import android.os.Build;
+import android.os.Bundle;
+import android.provider.Settings;
 
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
@@ -22,9 +26,13 @@ public class SystemAlarmReceiver extends BroadcastReceiver {
     public static final String EXTRA_SOUND = "sound";
     public static final String EXTRA_VIBRATION = "vibration";
     public static final String EXTRA_REPEATS_DAILY = "repeatsDaily";
-    public static final String CHANNEL_ID = "event_schedule_system_alarm";
+    public static final String CHANNEL_ID = "event_schedule_system_alarm_loud_v4";
+    private static final String SOUND_ONLY_CHANNEL_ID = "event_schedule_system_alarm_sound_v4";
+    private static final String VIBRATE_ONLY_CHANNEL_ID = "event_schedule_system_alarm_vibrate_v4";
+    private static final String SILENT_CHANNEL_ID = "event_schedule_system_alarm_silent_v3";
     static final String EXTRA_AT = "at";
     private static final long DAY_MS = 24L * 60L * 60L * 1000L;
+    private static final long[] VIBRATION_PATTERN = new long[] { 0, 700, 250, 700, 250, 1000 };
 
     @Override
     public void onReceive(Context context, Intent intent) {
@@ -36,6 +44,9 @@ public class SystemAlarmReceiver extends BroadcastReceiver {
         createChannel(context);
 
         int id = intent.getIntExtra(EXTRA_ID, 0);
+        boolean sound = intent.getBooleanExtra(EXTRA_SOUND, true);
+        boolean vibration = intent.getBooleanExtra(EXTRA_VIBRATION, true);
+        String channelId = channelIdFor(sound, vibration);
         Intent alarmActivityIntent = new Intent(context, SystemAlarmActivity.class)
             .setAction(ACTION_SYSTEM_ALARM)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -46,8 +57,9 @@ public class SystemAlarmReceiver extends BroadcastReceiver {
             alarmActivityIntent,
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
+        Bundle fullScreenOptions = buildBackgroundStartOptions();
 
-        NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_ID)
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(context, channelId)
             .setSmallIcon(context.getApplicationInfo().icon)
             .setContentTitle(intent.getStringExtra(EXTRA_TITLE))
             .setContentText(intent.getStringExtra(EXTRA_BODY))
@@ -60,16 +72,31 @@ public class SystemAlarmReceiver extends BroadcastReceiver {
             .setContentIntent(fullScreenIntent)
             .setFullScreenIntent(fullScreenIntent, true);
 
-        if (intent.getBooleanExtra(EXTRA_VIBRATION, true)) {
-            builder.setVibrate(new long[] { 0, 700, 250, 700, 250, 1000 });
+        if (vibration) {
+            builder.setVibrate(VIBRATION_PATTERN);
+        } else {
+            builder.setVibrate(new long[] { 0 });
+        }
+        if (sound) {
+            builder.setSound(Settings.System.DEFAULT_ALARM_ALERT_URI);
+        } else {
+            builder.setSilent(true);
         }
 
         try {
             NotificationManagerCompat.from(context).notify(id, builder.build());
         } catch (SecurityException ignored) {
-            // Android 13+ can deny notification permission; the full-screen Activity is still launched below.
+            // Android 13+ can deny notification permission; AlarmClock still wakes and keeps a status-bar alarm.
         }
-        context.startActivity(alarmActivityIntent);
+        try {
+            if (fullScreenOptions != null) {
+                fullScreenIntent.send(context, 0, null, null, null, null, fullScreenOptions);
+            } else {
+                fullScreenIntent.send();
+            }
+        } catch (PendingIntent.CanceledException ignored) {
+            // Tapping the visible alarm notification can still open the alarm screen.
+        }
 
         if (intent.getBooleanExtra(EXTRA_REPEATS_DAILY, false)) {
             Intent nextIntent = new Intent(intent);
@@ -122,16 +149,76 @@ public class SystemAlarmReceiver extends BroadcastReceiver {
 
     private static void createChannel(Context context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
-        NotificationChannel channel = new NotificationChannel(
+        NotificationChannel loudChannel = new NotificationChannel(
             CHANNEL_ID,
             "事件计划系统闹钟",
             NotificationManager.IMPORTANCE_HIGH
         );
-        channel.setDescription("用于事件计划的系统级闹钟提醒");
-        channel.setLockscreenVisibility(NotificationCompat.VISIBILITY_PUBLIC);
-        channel.enableVibration(true);
-        channel.setLightColor(Color.RED);
+        loudChannel.setDescription("用于事件计划的系统级闹钟提醒");
+        loudChannel.setLockscreenVisibility(NotificationCompat.VISIBILITY_PUBLIC);
+        loudChannel.enableVibration(true);
+        loudChannel.setVibrationPattern(VIBRATION_PATTERN);
+        loudChannel.setSound(Settings.System.DEFAULT_ALARM_ALERT_URI, new AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ALARM)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build());
+        loudChannel.setLightColor(Color.RED);
+
+        NotificationChannel soundOnlyChannel = new NotificationChannel(
+            SOUND_ONLY_CHANNEL_ID,
+            "事件计划系统闹钟（仅声音）",
+            NotificationManager.IMPORTANCE_HIGH
+        );
+        soundOnlyChannel.setDescription("用于只播放声音的事件计划强提醒");
+        soundOnlyChannel.setLockscreenVisibility(NotificationCompat.VISIBILITY_PUBLIC);
+        soundOnlyChannel.enableVibration(false);
+        soundOnlyChannel.setSound(Settings.System.DEFAULT_ALARM_ALERT_URI, new AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ALARM)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build());
+        soundOnlyChannel.setLightColor(Color.RED);
+
+        NotificationChannel vibrateOnlyChannel = new NotificationChannel(
+            VIBRATE_ONLY_CHANNEL_ID,
+            "事件计划系统闹钟（仅震动）",
+            NotificationManager.IMPORTANCE_HIGH
+        );
+        vibrateOnlyChannel.setDescription("用于只震动的事件计划强提醒");
+        vibrateOnlyChannel.setLockscreenVisibility(NotificationCompat.VISIBILITY_PUBLIC);
+        vibrateOnlyChannel.enableVibration(true);
+        vibrateOnlyChannel.setVibrationPattern(VIBRATION_PATTERN);
+        vibrateOnlyChannel.setSound(null, null);
+        vibrateOnlyChannel.setLightColor(Color.RED);
+
+        NotificationChannel silentChannel = new NotificationChannel(
+            SILENT_CHANNEL_ID,
+            "事件计划系统闹钟（静音）",
+            NotificationManager.IMPORTANCE_HIGH
+        );
+        silentChannel.setDescription("用于不播放声音和震动的事件计划强提醒");
+        silentChannel.setLockscreenVisibility(NotificationCompat.VISIBILITY_PUBLIC);
+        silentChannel.enableVibration(false);
+        silentChannel.setSound(null, null);
+        silentChannel.setLightColor(Color.RED);
+
         NotificationManager manager = context.getSystemService(NotificationManager.class);
-        manager.createNotificationChannel(channel);
+        manager.createNotificationChannel(loudChannel);
+        manager.createNotificationChannel(soundOnlyChannel);
+        manager.createNotificationChannel(vibrateOnlyChannel);
+        manager.createNotificationChannel(silentChannel);
+    }
+
+    private static String channelIdFor(boolean sound, boolean vibration) {
+        if (sound && vibration) return CHANNEL_ID;
+        if (sound) return SOUND_ONLY_CHANNEL_ID;
+        if (vibration) return VIBRATE_ONLY_CHANNEL_ID;
+        return SILENT_CHANNEL_ID;
+    }
+
+    private static Bundle buildBackgroundStartOptions() {
+        if (Build.VERSION.SDK_INT < 34) return null;
+        ActivityOptions options = ActivityOptions.makeBasic();
+        options.setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED);
+        return options.toBundle();
     }
 }
