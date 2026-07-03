@@ -48,8 +48,13 @@ type ThemeMode = "light" | "deep";
 type StatusFilter = "all" | "active" | "done" | "overdue";
 type EventQuickFilter = StatusFilter;
 type EventSortMode = "urgency" | "deadline" | "remaining" | "created";
-type ReminderRuleKey = "dueToday" | "beforeOneDay" | "beforeOneWeek" | "beforeCustom" | "overdueDaily";
-type ReminderSettings = Record<ReminderRuleKey, { enabled: boolean; days: number; time: string }>;
+type ReminderRuleKey = "dueToday" | "beforeOneDay" | "beforeOneWeek" | "beforeCustom" | "overdueDaily" | "todayAgendaDaily";
+type ReminderRule = { enabled: boolean; days: number; time: string };
+type AlarmSettings = { enabled: boolean; sound: boolean; vibration: boolean };
+type ReminderSettings = Record<ReminderRuleKey, ReminderRule> & { alarm: AlarmSettings };
+type BootstrapCache = { events: EventItem[]; tags: Tag[]; models: ModelProfile[]; stats: Stats | null; cachedAt: string };
+type EventNameModalState = { title: string; events: EventItem[] };
+type AlarmOverlayState = { title: string; body: string; eventTitles: string[] };
 
 type PrimaryView = Exclude<View, "settings">;
 type FeatureVisibility = Record<PrimaryView, boolean>;
@@ -77,6 +82,8 @@ const defaultReminderSettings: ReminderSettings = {
   beforeOneWeek: { enabled: false, days: 7, time: "09:00" },
   beforeCustom: { enabled: false, days: 3, time: "09:00" },
   overdueDaily: { enabled: true, days: 1, time: "09:00" },
+  todayAgendaDaily: { enabled: false, days: 0, time: "08:30" },
+  alarm: { enabled: false, sound: true, vibration: true },
 };
 
 function AppIcon() {
@@ -131,9 +138,36 @@ function readStoredReminderSettings(): ReminderSettings {
       beforeOneWeek: { ...defaultReminderSettings.beforeOneWeek, ...stored.beforeOneWeek },
       beforeCustom: { ...defaultReminderSettings.beforeCustom, ...stored.beforeCustom },
       overdueDaily: { ...defaultReminderSettings.overdueDaily, ...stored.overdueDaily },
+      todayAgendaDaily: { ...defaultReminderSettings.todayAgendaDaily, ...stored.todayAgendaDaily },
+      alarm: { ...defaultReminderSettings.alarm, ...stored.alarm },
     };
   } catch {
     return defaultReminderSettings;
+  }
+}
+
+function bootstrapCacheKey(userId: string) {
+  return `event_schedule_bootstrap_cache_${userId}`;
+}
+
+function readBootstrapCache(userId: string | undefined): BootstrapCache | null {
+  if (!userId) return null;
+  try {
+    const raw = window.localStorage.getItem(bootstrapCacheKey(userId));
+    if (!raw) return null;
+    const cache = JSON.parse(raw) as BootstrapCache;
+    if (!Array.isArray(cache.events) || !Array.isArray(cache.tags) || !Array.isArray(cache.models)) return null;
+    return cache;
+  } catch {
+    return null;
+  }
+}
+
+function writeBootstrapCache(userId: string, cache: Omit<BootstrapCache, "cachedAt">) {
+  try {
+    window.localStorage.setItem(bootstrapCacheKey(userId), JSON.stringify({ ...cache, cachedAt: new Date().toISOString() }));
+  } catch {
+    // A full localStorage cache should never block app startup or refresh.
   }
 }
 
@@ -192,14 +226,18 @@ const isAndroidBuild = import.meta.env.MODE === "android";
 function App() {
   const [authUser, setAuthUser] = useState<AuthUser | null>(() => getStoredAuthUser());
   const [authChecking, setAuthChecking] = useState(() => hasApiToken() && !getStoredAuthUser());
+  const [bootstrapCacheUserId, setBootstrapCacheUserId] = useState(() => getStoredAuthUser()?.id ?? "");
+  const initialBootstrapCache = useMemo(() => readBootstrapCache(bootstrapCacheUserId), [bootstrapCacheUserId]);
   const [view, setView] = useState<View>("inbox");
   const [settingsSection, setSettingsSection] = useState<SettingsSection>(null);
-  const [events, setEvents] = useState<EventItem[]>([]);
-  const [tags, setTags] = useState<Tag[]>([]);
-  const [models, setModels] = useState<ModelProfile[]>([]);
-  const [stats, setStats] = useState<Stats | null>(null);
+  const [events, setEvents] = useState<EventItem[]>(() => initialBootstrapCache?.events ?? []);
+  const [tags, setTags] = useState<Tag[]>(() => initialBootstrapCache?.tags ?? []);
+  const [models, setModels] = useState<ModelProfile[]>(() => initialBootstrapCache?.models ?? []);
+  const [stats, setStats] = useState<Stats | null>(() => initialBootstrapCache?.stats ?? null);
   const [selectedEvent, setSelectedEvent] = useState<EventItem | null>(null);
   const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null);
+  const [eventNameModal, setEventNameModal] = useState<EventNameModalState | null>(null);
+  const [alarmOverlay, setAlarmOverlay] = useState<AlarmOverlayState | null>(null);
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => readStoredTheme());
   const [featureVisibility, setFeatureVisibility] = useState<FeatureVisibility>(() => readStoredFeatureVisibility());
   const [reminderSettings, setReminderSettings] = useState<ReminderSettings>(() => readStoredReminderSettings());
@@ -208,6 +246,7 @@ function App() {
   const refreshRetryDelayRef = useRef(8_000);
   const refreshInFlightRef = useRef(false);
   const refreshQueuedRef = useRef(false);
+  const reminderSettingsRef = useRef(reminderSettings);
 
   const clearRefreshRetry = () => {
     if (refreshRetryTimerRef.current === null) return;
@@ -231,29 +270,79 @@ function App() {
       refreshQueuedRef.current = true;
       return;
     }
+    const clearAuthState = () => {
+      setApiToken("");
+      setAuthUser(null);
+      setEvents([]);
+      setTags([]);
+      setModels([]);
+      setStats(null);
+      setSelectedEvent(null);
+      setEventNameModal(null);
+      setAlarmOverlay(null);
+    };
     refreshInFlightRef.current = true;
     try {
-      const [eventData, tagData, modelData, statData] = await Promise.all([
+      try {
+        const bootstrap = await api.bootstrap();
+        setEvents(bootstrap.events);
+        setTags(bootstrap.tags);
+        setModels(bootstrap.models);
+        setStats(bootstrap.stats);
+        if (selectedEvent) {
+          setSelectedEvent(bootstrap.events.find((event) => event.id === selectedEvent.id) ?? null);
+        }
+        writeBootstrapCache(authUser.id, bootstrap);
+        clearRefreshRetry();
+        refreshRetryDelayRef.current = 4_000;
+        return;
+      } catch (err) {
+        if (isAuthError(err)) {
+          clearAuthState();
+          return;
+        }
+      }
+      const [eventResult, tagResult, statResult, modelResult] = await Promise.allSettled([
         api.events("?sort=urgency"),
         api.tags(),
-        api.models(),
         api.stats(),
+        api.models(),
       ]);
-      setEvents(eventData);
-      setTags(tagData);
-      setModels(modelData);
-      setStats(statData);
-      if (selectedEvent) {
-        setSelectedEvent(eventData.find((event) => event.id === selectedEvent.id) ?? null);
-      }
-      clearRefreshRetry();
-      refreshRetryDelayRef.current = 8_000;
-    } catch (err) {
-      if (isAuthError(err)) {
-        setApiToken("");
-        setAuthUser(null);
+      const authFailure = [eventResult, tagResult, statResult, modelResult]
+        .some((result) => result.status === "rejected" && isAuthError(result.reason));
+      if (authFailure) {
+        clearAuthState();
         return;
       }
+      if (eventResult.status === "fulfilled") {
+        const eventData = eventResult.value;
+        setEvents(eventData);
+        if (selectedEvent) {
+          setSelectedEvent(eventData.find((event) => event.id === selectedEvent.id) ?? null);
+        }
+      }
+      if (tagResult.status === "fulfilled") {
+        setTags(tagResult.value);
+      }
+      if (statResult.status === "fulfilled") {
+        setStats(statResult.value);
+      }
+      if (modelResult.status === "fulfilled") {
+        setModels(modelResult.value);
+      }
+      const hadCriticalSuccess = eventResult.status === "fulfilled" || tagResult.status === "fulfilled" || statResult.status === "fulfilled";
+      if (hadCriticalSuccess) {
+        const nextEvents = eventResult.status === "fulfilled" ? eventResult.value : events;
+        const nextTags = tagResult.status === "fulfilled" ? tagResult.value : tags;
+        const nextStats = statResult.status === "fulfilled" ? statResult.value : stats;
+        const nextModels = modelResult.status === "fulfilled" ? modelResult.value : models;
+        writeBootstrapCache(authUser.id, { events: nextEvents, tags: nextTags, models: nextModels, stats: nextStats });
+        clearRefreshRetry();
+        refreshRetryDelayRef.current = 4_000;
+      } else {
+        scheduleRefreshRetry();
+      }
+    } catch {
       scheduleRefreshRetry();
     } finally {
       refreshInFlightRef.current = false;
@@ -301,6 +390,20 @@ function App() {
   }, [authUser]);
 
   useEffect(() => {
+    if (!authUser) {
+      setBootstrapCacheUserId("");
+      return;
+    }
+    setBootstrapCacheUserId(authUser.id);
+    const cache = readBootstrapCache(authUser.id);
+    if (!cache) return;
+    setEvents((current) => current.length ? current : cache.events);
+    setTags((current) => current.length ? current : cache.tags);
+    setModels((current) => current.length ? current : cache.models);
+    setStats((current) => current ?? cache.stats);
+  }, [authUser?.id]);
+
+  useEffect(() => {
     document.documentElement.dataset.theme = themeMode;
     window.localStorage.setItem("event_schedule_theme", themeMode);
   }, [themeMode]);
@@ -315,8 +418,53 @@ function App() {
   useEffect(() => {
     if (!isAndroidBuild) return;
     window.localStorage.setItem("event_schedule_reminders", JSON.stringify(reminderSettings));
+    reminderSettingsRef.current = reminderSettings;
     void scheduleEventReminders(events, reminderSettings);
   }, [events, reminderSettings]);
+
+  useEffect(() => {
+    reminderSettingsRef.current = reminderSettings;
+  }, [reminderSettings]);
+
+  useEffect(() => {
+    if (!isAndroidBuild || !Capacitor.isNativePlatform()) return undefined;
+    let active = true;
+    let removeReceived: (() => void) | undefined;
+    let removeAction: (() => void) | undefined;
+    const showAlarmFromNotification = (notification: { title?: string; body?: string; extra?: Record<string, unknown> }) => {
+      const alarm = reminderSettingsRef.current.alarm;
+      if (!alarm.enabled) return;
+      setAlarmOverlay({
+        title: notification.title || "事件提醒",
+        body: notification.body || "",
+        eventTitles: notificationEventTitles(notification.extra),
+      });
+    };
+
+    void import("@capacitor/local-notifications").then(({ LocalNotifications }) => {
+      if (!active) return;
+      void LocalNotifications.addListener("localNotificationReceived", showAlarmFromNotification).then((handle) => {
+        if (!active) {
+          void handle.remove();
+          return;
+        }
+        removeReceived = () => void handle.remove();
+      });
+      void LocalNotifications.addListener("localNotificationActionPerformed", (action) => showAlarmFromNotification(action.notification)).then((handle) => {
+        if (!active) {
+          void handle.remove();
+          return;
+        }
+        removeAction = () => void handle.remove();
+      });
+    }).catch(() => undefined);
+
+    return () => {
+      active = false;
+      removeReceived?.();
+      removeAction?.();
+    };
+  }, []);
 
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return undefined;
@@ -363,6 +511,9 @@ function App() {
     () => navItems.filter((item) => item.id === "settings" || featureVisibility[item.id]),
     [featureVisibility],
   );
+  const openStatsEventList = (title: string, filteredEvents: EventItem[]) => {
+    setEventNameModal({ title, events: filteredEvents });
+  };
 
   const logout = async () => {
     try {
@@ -430,7 +581,14 @@ function App() {
       </aside>
 
       <main className={showStats ? "workspace" : "workspace workspace-no-stats"}>
-        {stats && showStats && <StatsStrip stats={stats} />}
+        {stats && showStats && (
+          <StatsStrip
+            stats={stats}
+            events={events}
+            onOpenEvents={() => setView("events")}
+            onOpenList={openStatsEventList}
+          />
+        )}
 
         {view === "inbox" && (
           <InboxView
@@ -497,26 +655,50 @@ function App() {
           onClose={() => setConfirmAction(null)}
         />
       )}
+      {eventNameModal && (
+        <EventNameModal
+          title={eventNameModal.title}
+          events={eventNameModal.events}
+          onClose={() => setEventNameModal(null)}
+        />
+      )}
+      {alarmOverlay && (
+        <AlarmOverlay
+          overlay={alarmOverlay}
+          settings={reminderSettings.alarm}
+          onClose={() => setAlarmOverlay(null)}
+        />
+      )}
     </div>
   );
 }
 
-function StatsStrip({ stats }: { stats: Stats }) {
+function StatsStrip({
+  stats,
+  events,
+  onOpenEvents,
+  onOpenList,
+}: {
+  stats: Stats;
+  events: EventItem[];
+  onOpenEvents: () => void;
+  onOpenList: (title: string, events: EventItem[]) => void;
+}) {
   const items = [
-    ["全部事件", stats.total, Database],
-    ["待处理", stats.pending, Clock3],
-    ["已逾期", stats.overdue, AlertCircle],
-    ["3 天内", stats.due_soon, Gauge],
-    ["低置信度", stats.low_confidence, BrainCircuit],
+    { label: "全部事件", value: stats.total, Icon: Database, onClick: onOpenEvents },
+    { label: "待处理", value: stats.pending, Icon: Clock3, onClick: () => onOpenList("待处理事件", getStatEvents(events, "pending")) },
+    { label: "已逾期", value: stats.overdue, Icon: AlertCircle, onClick: () => onOpenList("已逾期事件", getStatEvents(events, "overdue")) },
+    { label: "3 天内", value: stats.due_soon, Icon: Gauge, onClick: () => onOpenList("三天内到期事件", getStatEvents(events, "dueSoon")) },
+    { label: "低置信度", value: stats.low_confidence, Icon: BrainCircuit, onClick: () => onOpenList("低置信度事件", getStatEvents(events, "lowConfidence")) },
   ] as const;
   return (
     <section className="stats-grid">
-      {items.map(([label, value, Icon]) => (
-        <div className="stat glass" key={label}>
+      {items.map(({ label, value, Icon, onClick }) => (
+        <button className="stat glass" key={label} onClick={onClick}>
           <Icon size={18} />
           <span>{label}</span>
           <strong>{value}</strong>
-        </div>
+        </button>
       ))}
     </section>
   );
@@ -764,7 +946,7 @@ function SettingsView({
               />
             )}
             {activeSection === "updates" && showNativeSettings && <AppUpdateSettingsView />}
-            {activeSection === "tags" && <TagsView tags={tags} refresh={refresh} embedded />}
+            {activeSection === "tags" && <TagsView tags={tags} events={events} tagMap={tagMap} refresh={refresh} onSelect={onSelect} embedded />}
             {activeSection === "models" && <ModelsView models={models} refresh={refresh} embedded />}
             {activeSection === "archive" && (
               <CompletedRecycleView
@@ -1091,10 +1273,13 @@ function ReminderSettingsView({
   settings: ReminderSettings;
   onSettingsChange: (settings: ReminderSettings) => void;
 }) {
-  const [panel, setPanel] = useState<"menu" | "before" | "overdue">("menu");
+  const [panel, setPanel] = useState<"menu" | "before" | "overdue" | "daily" | "alarm">("menu");
 
   const updateRule = (key: ReminderRuleKey, patch: Partial<ReminderSettings[ReminderRuleKey]>) => {
     onSettingsChange({ ...settings, [key]: { ...settings[key], ...patch } });
+  };
+  const updateAlarm = (patch: Partial<AlarmSettings>) => {
+    onSettingsChange({ ...settings, alarm: { ...settings.alarm, ...patch } });
   };
 
   return (
@@ -1109,11 +1294,19 @@ function ReminderSettingsView({
             <AlertCircle size={19} />
             <span>逾期提醒</span>
           </button>
+          <button className="settings-menu-item" onClick={() => setPanel("daily")}>
+            <CalendarDays size={19} />
+            <span>每日任务提醒</span>
+          </button>
+          <button className="settings-menu-item" onClick={() => setPanel("alarm")}>
+            <Volume2 size={19} />
+            <span>闹钟提醒</span>
+          </button>
         </div>
       ) : (
         <div className="settings-subpage-head">
           <button className="secondary-button" onClick={() => setPanel("menu")}>返回事件提醒</button>
-          <h3>{panel === "before" ? "截止前提醒" : "逾期提醒"}</h3>
+          <h3>{panel === "before" ? "截止前提醒" : panel === "overdue" ? "逾期提醒" : panel === "daily" ? "每日任务提醒" : "闹钟提醒"}</h3>
         </div>
       )}
       {panel === "before" && (
@@ -1156,6 +1349,59 @@ function ReminderSettingsView({
             overdue
             onChange={(patch) => updateRule("overdueDaily", patch)}
           />
+        </div>
+      )}
+      {panel === "daily" && (
+        <div className="reminder-rule-list">
+          <ReminderRuleEditor
+            title="今日任务每日提醒"
+            description="每天在指定时间，把日历上今天需要执行的任务合并成一条 APP 提醒。"
+            rule={settings.todayAgendaDaily}
+            fixedDays={0}
+            timeLabel="每日时间"
+            hideDays
+            onChange={(patch) => updateRule("todayAgendaDaily", patch)}
+          />
+        </div>
+      )}
+      {panel === "alarm" && (
+        <div className="reminder-rule-list alarm-settings-list">
+          <article className="reminder-rule-card">
+            <div className="reminder-rule-head">
+              <div>
+                <strong>强提醒弹窗</strong>
+                <span>开启后，事件提醒触发时会在 APP 内弹出提醒，并可震动和播放提示音。</span>
+              </div>
+              <label className="switch-control">
+                <input type="checkbox" checked={settings.alarm.enabled} onChange={(event) => updateAlarm({ enabled: event.target.checked })} />
+                <span />
+              </label>
+            </div>
+          </article>
+          <article className="reminder-rule-card">
+            <div className="reminder-rule-head">
+              <div>
+                <strong>播放音乐</strong>
+                <span>强提醒弹窗出现时循环播放提示音，关闭弹窗后停止。</span>
+              </div>
+              <label className="switch-control">
+                <input type="checkbox" checked={settings.alarm.sound} onChange={(event) => updateAlarm({ sound: event.target.checked })} />
+                <span />
+              </label>
+            </div>
+          </article>
+          <article className="reminder-rule-card">
+            <div className="reminder-rule-head">
+              <div>
+                <strong>震动</strong>
+                <span>强提醒弹窗出现时触发手机震动，可单独关闭。</span>
+              </div>
+              <label className="switch-control">
+                <input type="checkbox" checked={settings.alarm.vibration} onChange={(event) => updateAlarm({ vibration: event.target.checked })} />
+                <span />
+              </label>
+            </div>
+          </article>
         </div>
       )}
     </section>
@@ -1233,14 +1479,18 @@ function ReminderRuleEditor({
   rule,
   fixedDays,
   overdue = false,
+  hideDays = false,
+  timeLabel = "提醒时间",
   onChange,
 }: {
   title: string;
   description: string;
-  rule: ReminderSettings[ReminderRuleKey];
+  rule: ReminderRule;
   fixedDays?: number;
   overdue?: boolean;
-  onChange: (patch: Partial<ReminderSettings[ReminderRuleKey]>) => void;
+  hideDays?: boolean;
+  timeLabel?: string;
+  onChange: (patch: Partial<ReminderRule>) => void;
 }) {
   return (
     <article className="reminder-rule-card">
@@ -1255,19 +1505,21 @@ function ReminderRuleEditor({
         </label>
       </div>
       <div className="reminder-rule-controls">
+        {!hideDays && (
+          <label>
+            {overdue ? "逾期后多少天开始" : "截止前多少天"}
+            <input
+              type="number"
+              min={0}
+              max={365}
+              value={fixedDays ?? rule.days}
+              disabled={fixedDays !== undefined}
+              onChange={(event) => onChange({ days: Math.max(0, Number(event.target.value) || 0) })}
+            />
+          </label>
+        )}
         <label>
-          {overdue ? "逾期后多少天开始" : "截止前多少天"}
-          <input
-            type="number"
-            min={0}
-            max={365}
-            value={fixedDays ?? rule.days}
-            disabled={fixedDays !== undefined}
-            onChange={(event) => onChange({ days: Math.max(0, Number(event.target.value) || 0) })}
-          />
-        </label>
-        <label>
-          提醒时间
+          {timeLabel}
           <input type="time" value={rule.time} onChange={(event) => onChange({ time: event.target.value })} />
         </label>
       </div>
@@ -1892,70 +2144,16 @@ function EventsView({
         ))}
       </div>
       <div className="event-card-grid">
-        {visibleEvents.map((event) => {
-          const tag = event.tag_id ? tagMap.get(event.tag_id) : null;
-          const overdue = remainingSeconds(event) < 0 && event.status !== "done";
-          return (
-            <article
-              className={[
-                "event-card",
-                event.status === "trashed" ? "trashed" : "",
-                overdue ? "overdue" : "",
-                event.status === "done" ? "done" : "",
-              ].filter(Boolean).join(" ")}
-              key={event.id}
-              onClick={() => onSelect(event)}
-            >
-              <div className="event-card-topline">
-                <span className={statusToneClass(event.status)}>{statusLabel[event.status]}</span>
-                <span className={priorityToneClass(event.priority)}>{priorityLabel[event.priority]}</span>
-              </div>
-              <div className="event-card-main">
-                <span className="tag-dot" style={{ background: tag?.color ?? "#8f98a8" }} />
-                <h3>
-                  <ImageSourceBadge event={event} />
-                  {event.title}
-                </h3>
-              </div>
-              <div className="event-card-meta">
-                <span className="tag-pill card-tag" style={{ borderColor: tag?.color ?? "#d8d6d1" }}>
-                  <span className="tag-dot" style={{ background: tag?.color ?? "#8f98a8" }} />
-                  {tag ? formatTagName(tag, tagMap) : "未分类"}
-                </span>
-                <span className="confidence-pill">置信度 {Math.round(event.confidence * 100)}%</span>
-              </div>
-              <div className="event-card-deadline">
-                <span>时间</span>
-                <strong>{formatDateRange(event)}</strong>
-              </div>
-              <div className="event-card-footer">
-                <div className={overdue ? "event-card-remaining danger-text" : "event-card-remaining"}>
-                  {formatRemaining(event)}
-                </div>
-              </div>
-              <div className="event-card-hover">
-                <span>状态：{statusLabel[event.status]}</span>
-                <span>标签：{tag ? formatTagName(tag, tagMap) : "未分类"}</span>
-                <span>下发：{formatDateTime(event.issued_at)}</span>
-                <span>开始：{formatDateTime(event.start_at ?? event.issued_at)}</span>
-                <span>截止：{formatDateTime(event.deadline_at)}</span>
-                <span>紧急：{event.urgency_level}</span>
-                <span>优先级：{priorityLabel[event.priority]}</span>
-                <span>置信度：{Math.round(event.confidence * 100)}%</span>
-                {event.location && <span>地点：{event.location}</span>}
-                {event.notes && <span>备注：{event.notes}</span>}
-              </div>
-              <div className="event-card-actions" onClick={(click) => click.stopPropagation()}>
-                <button className="mini-button" title="完成" onClick={() => void markDone(event)}>
-                  <Check size={15} />
-                </button>
-                <button className="mini-button danger" title="删除" onClick={() => moveToTrash(event)}>
-                  <Trash2 size={15} />
-                </button>
-              </div>
-            </article>
-          );
-        })}
+        {visibleEvents.map((event) => (
+          <EventOverviewCard
+            key={event.id}
+            event={event}
+            tagMap={tagMap}
+            onSelect={onSelect}
+            onMarkDone={markDone}
+            onTrash={moveToTrash}
+          />
+        ))}
         {!visibleEvents.length && (
           <div className="empty-state event-empty">
             <ListChecks size={36} />
@@ -1976,6 +2174,87 @@ function EventsView({
         />
       )}
     </section>
+  );
+}
+
+function EventOverviewCard({
+  event,
+  tagMap,
+  onSelect,
+  onMarkDone,
+  onTrash,
+  readOnly = false,
+}: {
+  event: EventItem;
+  tagMap: Map<string, Tag>;
+  onSelect: (event: EventItem) => void;
+  onMarkDone?: (event: EventItem) => Promise<void>;
+  onTrash?: (event: EventItem) => void;
+  readOnly?: boolean;
+}) {
+  const tag = event.tag_id ? tagMap.get(event.tag_id) : null;
+  const overdue = remainingSeconds(event) < 0 && event.status !== "done";
+  return (
+    <article
+      className={[
+        "event-card",
+        readOnly ? "read-only" : "",
+        event.status === "trashed" ? "trashed" : "",
+        overdue ? "overdue" : "",
+        event.status === "done" ? "done" : "",
+      ].filter(Boolean).join(" ")}
+      onClick={() => onSelect(event)}
+    >
+      <div className="event-card-topline">
+        <span className={statusToneClass(event.status)}>{statusLabel[event.status]}</span>
+        <span className={priorityToneClass(event.priority)}>{priorityLabel[event.priority]}</span>
+      </div>
+      <div className="event-card-main">
+        <span className="tag-dot" style={{ background: tag?.color ?? "#8f98a8" }} />
+        <h3>
+          <ImageSourceBadge event={event} />
+          {event.title}
+        </h3>
+      </div>
+      <div className="event-card-meta">
+        <span className="tag-pill card-tag" style={{ borderColor: tag?.color ?? "#d8d6d1" }}>
+          <span className="tag-dot" style={{ background: tag?.color ?? "#8f98a8" }} />
+          {tag ? formatTagName(tag, tagMap) : "未分类"}
+        </span>
+        <span className="confidence-pill">置信度 {Math.round(event.confidence * 100)}%</span>
+      </div>
+      <div className="event-card-deadline">
+        <span>时间</span>
+        <strong>{formatDateRange(event)}</strong>
+      </div>
+      <div className="event-card-footer">
+        <div className={overdue ? "event-card-remaining danger-text" : "event-card-remaining"}>
+          {formatRemaining(event)}
+        </div>
+      </div>
+      <div className="event-card-hover">
+        <span>状态：{statusLabel[event.status]}</span>
+        <span>标签：{tag ? formatTagName(tag, tagMap) : "未分类"}</span>
+        <span>下发：{formatDateTime(event.issued_at)}</span>
+        <span>开始：{formatDateTime(event.start_at ?? event.issued_at)}</span>
+        <span>截止：{formatDateTime(event.deadline_at)}</span>
+        <span>紧急：{event.urgency_level}</span>
+        <span>优先级：{priorityLabel[event.priority]}</span>
+        <span>置信度：{Math.round(event.confidence * 100)}%</span>
+        {event.location && <span>地点：{event.location}</span>}
+        {event.notes && <span>备注：{event.notes}</span>}
+      </div>
+      {!readOnly && onMarkDone && onTrash && (
+        <div className="event-card-actions" onClick={(click) => click.stopPropagation()}>
+          <button className="mini-button" title="完成" onClick={() => void onMarkDone(event)}>
+            <Check size={15} />
+          </button>
+          <button className="mini-button danger" title="删除" onClick={() => onTrash(event)}>
+            <Trash2 size={15} />
+          </button>
+        </div>
+      )}
+    </article>
   );
 }
 
@@ -2603,10 +2882,25 @@ function GanttView({
   );
 }
 
-function TagsView({ tags, refresh, embedded = false }: { tags: Tag[]; refresh: () => Promise<void>; embedded?: boolean }) {
+function TagsView({
+  tags,
+  events,
+  tagMap,
+  refresh,
+  onSelect,
+  embedded = false,
+}: {
+  tags: Tag[];
+  events: EventItem[];
+  tagMap: Map<string, Tag>;
+  refresh: () => Promise<void>;
+  onSelect: (event: EventItem) => void;
+  embedded?: boolean;
+}) {
   const [parentName, setParentName] = useState("");
   const [parentColor, setParentColor] = useState("#6E7BFF");
   const [activeParentId, setActiveParentId] = useState<string | null>(null);
+  const [selectedParentId, setSelectedParentId] = useState<string | null>(null);
   const [childName, setChildName] = useState("");
   const [childColor, setChildColor] = useState("#6E7BFF");
   const [message, setMessage] = useState<string | null>(null);
@@ -2615,6 +2909,24 @@ function TagsView({ tags, refresh, embedded = false }: { tags: Tag[]; refresh: (
   for (const tag of tags.filter((item) => item.parent_id)) {
     childrenByParent.set(tag.parent_id!, [...(childrenByParent.get(tag.parent_id!) ?? []), tag]);
   }
+  const visibleEvents = events.filter((event) => event.status !== "trashed");
+  const countByTag = new Map<string, number>();
+  for (const event of visibleEvents) {
+    if (!event.tag_id) continue;
+    countByTag.set(event.tag_id, (countByTag.get(event.tag_id) ?? 0) + 1);
+  }
+  const parentEventCount = (parent: Tag) => {
+    const childIds = new Set((childrenByParent.get(parent.id) ?? []).map((child) => child.id));
+    return visibleEvents.filter((event) => event.tag_id === parent.id || Boolean(event.tag_id && childIds.has(event.tag_id))).length;
+  };
+  const selectedParent = selectedParentId ? tags.find((tag) => tag.id === selectedParentId) ?? null : null;
+  const selectedParentChildren = selectedParent ? childrenByParent.get(selectedParent.id) ?? [] : [];
+  const selectedParentTagIds = selectedParent ? new Set([selectedParent.id, ...selectedParentChildren.map((child) => child.id)]) : new Set<string>();
+  const selectedParentEvents = selectedParent
+    ? visibleEvents
+      .filter((event) => Boolean(event.tag_id && selectedParentTagIds.has(event.tag_id)))
+      .sort((left, right) => compareEvents(left, right, "deadline"))
+    : [];
 
   const createParent = async () => {
     if (!parentName.trim()) {
@@ -2651,63 +2963,98 @@ function TagsView({ tags, refresh, embedded = false }: { tags: Tag[]; refresh: (
 
   return (
     <section className={embedded ? "tag-manager embedded-panel" : "tag-manager glass"}>
-      <div className="tag-create">
-        <input placeholder="新建父标签，例如：运动" value={parentName} onChange={(event) => setParentName(event.target.value)} />
-        <input type="color" value={parentColor} onChange={(event) => setParentColor(event.target.value)} title="父标签颜色" />
-        <button className="primary-button" onClick={() => void createParent()}>
-          <Plus size={18} />
-          创建父标签
-        </button>
-      </div>
-      {message && <p className="warning-line">{message}</p>}
-      <div className="tag-tree">
-        {parents.map((parent) => (
-          <div className="tag-family" key={parent.id}>
-            <div className="tag-family-head">
-              <button
-                className="tag-add-tile"
-                title={`在 ${parent.name} 下新建子标签`}
-                style={{ "--tag-color": parent.color } as React.CSSProperties}
-                onClick={() => {
-                  setActiveParentId(activeParentId === parent.id ? null : parent.id);
-                  setChildColor(parent.color);
-                }}
-              >
-                <Plus size={20} />
-              </button>
-              <div className="tag-family-title">
-                <strong>{parent.name}</strong>
-                <span>{childrenByParent.get(parent.id)?.length ?? 0} 个子标签</span>
-              </div>
-              <button className="mini-button danger tag-delete-button" title={`删除 ${parent.name}`} onClick={() => void deleteTag(parent)}>
-                <Trash2 size={15} />
-              </button>
-            </div>
-            {activeParentId === parent.id && (
-              <div className="child-create-row">
-                <input placeholder={`创建 ${parent.name} 的子标签`} value={childName} onChange={(event) => setChildName(event.target.value)} />
-                <input type="color" value={childColor} onChange={(event) => setChildColor(event.target.value)} />
-                <button className="secondary-button" onClick={() => void createChild(parent)}>
-                  <Plus size={16} />
-                  添加
-                </button>
-              </div>
-            )}
-            <div className="child-tags">
-              {(childrenByParent.get(parent.id) ?? []).map((child) => (
-                <span className="child-tag" key={child.id}>
-                  <span className="tag-dot" style={{ background: child.color || parent.color }} />
-                  <span>{parent.name}：{child.name}</span>
-                  <button className="child-tag-delete" title={`删除 ${parent.name}：${child.name}`} onClick={() => void deleteTag(child)}>
-                    <Trash2 size={12} />
-                  </button>
-                </span>
-              ))}
-              {!childrenByParent.get(parent.id)?.length && <span className="muted">暂无子标签</span>}
+      {selectedParent ? (
+        <div className="tag-events-page">
+          <div className="settings-subpage-head tag-events-head">
+            <button className="secondary-button" onClick={() => setSelectedParentId(null)}>返回标签</button>
+            <div>
+              <h3>{selectedParent.name}</h3>
+              <span>{selectedParentEvents.length} 个事件，包含子标签</span>
             </div>
           </div>
-        ))}
-      </div>
+          <div className="event-card-grid tag-event-card-grid">
+            {selectedParentEvents.map((event) => (
+              <EventOverviewCard
+                key={event.id}
+                event={event}
+                tagMap={tagMap}
+                onSelect={onSelect}
+                readOnly
+              />
+            ))}
+            {!selectedParentEvents.length && (
+              <div className="empty-state event-empty">
+                <ListChecks size={36} />
+                <strong>这个标签下暂无事件</strong>
+                <p>父标签及其子标签产生的事件会汇总在这里。</p>
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="tag-create">
+            <input placeholder="新建父标签，例如：运动" value={parentName} onChange={(event) => setParentName(event.target.value)} />
+            <input type="color" value={parentColor} onChange={(event) => setParentColor(event.target.value)} title="父标签颜色" />
+            <button className="primary-button" onClick={() => void createParent()}>
+              <Plus size={18} />
+              创建父标签
+            </button>
+          </div>
+          {message && <p className="warning-line">{message}</p>}
+          <div className="tag-tree">
+            {parents.map((parent) => {
+              const children = childrenByParent.get(parent.id) ?? [];
+              return (
+                <div className="tag-family" key={parent.id}>
+                  <div className="tag-family-head">
+                    <button
+                      className="tag-add-tile"
+                      title={`在 ${parent.name} 下新建子标签`}
+                      style={{ "--tag-color": parent.color } as React.CSSProperties}
+                      onClick={() => {
+                        setActiveParentId(activeParentId === parent.id ? null : parent.id);
+                        setChildColor(parent.color);
+                      }}
+                    >
+                      <Plus size={20} />
+                    </button>
+                    <button className="tag-family-title" onClick={() => setSelectedParentId(parent.id)}>
+                      <strong>{parent.name}</strong>
+                      <span>{children.length} 个子标签 · {parentEventCount(parent)} 个事件</span>
+                    </button>
+                    <button className="mini-button danger tag-delete-button" title={`删除 ${parent.name}`} onClick={() => void deleteTag(parent)}>
+                      <Trash2 size={15} />
+                    </button>
+                  </div>
+                  {activeParentId === parent.id && (
+                    <div className="child-create-row">
+                      <input placeholder={`创建 ${parent.name} 的子标签`} value={childName} onChange={(event) => setChildName(event.target.value)} />
+                      <input type="color" value={childColor} onChange={(event) => setChildColor(event.target.value)} />
+                      <button className="secondary-button" onClick={() => void createChild(parent)}>
+                        <Plus size={16} />
+                        添加
+                      </button>
+                    </div>
+                  )}
+                  <div className="child-tags">
+                    {children.map((child) => (
+                      <span className="child-tag" key={child.id}>
+                        <span className="tag-dot" style={{ background: child.color || parent.color }} />
+                        <span>{parent.name}：{child.name} · {countByTag.get(child.id) ?? 0}</span>
+                        <button className="child-tag-delete" title={`删除 ${parent.name}：${child.name}`} onClick={() => void deleteTag(child)}>
+                          <Trash2 size={12} />
+                        </button>
+                      </span>
+                    ))}
+                    {!children.length && <span className="muted">暂无子标签</span>}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </>
+      )}
     </section>
   );
 }
@@ -3384,6 +3731,136 @@ function ImagePreviewModal({ imageUrl, title, onClose }: { imageUrl: string; tit
   );
 }
 
+function EventNameModal({ title, events, onClose }: { title: string; events: EventItem[]; onClose: () => void }) {
+  useEffect(() => {
+    const onBack = (event: Event) => {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      onClose();
+    };
+    window.addEventListener(appBackEventName, onBack, true);
+    return () => window.removeEventListener(appBackEventName, onBack, true);
+  }, [onClose]);
+
+  return createPortal(
+    <div className="soft-modal-layer" role="dialog" aria-modal="true" onClick={onClose}>
+      <section className="event-name-modal" onClick={(event) => event.stopPropagation()}>
+        <div className="event-name-modal-head">
+          <div>
+            <span>{events.length} 个事件</span>
+            <strong>{title}</strong>
+          </div>
+          <button className="drawer-close" onClick={onClose}>×</button>
+        </div>
+        <div className="event-name-list">
+          {events.map((event) => (
+            <div className="event-name-row" key={event.id}>
+              <span>{event.title}</span>
+            </div>
+          ))}
+          {!events.length && (
+            <div className="empty-state compact-empty">
+              <ListChecks size={28} />
+              <p>暂无对应事件。</p>
+            </div>
+          )}
+        </div>
+      </section>
+    </div>,
+    document.body,
+  );
+}
+
+function AlarmOverlay({
+  overlay,
+  settings,
+  onClose,
+}: {
+  overlay: AlarmOverlayState;
+  settings: AlarmSettings;
+  onClose: () => void;
+}) {
+  useEffect(() => {
+    const onBack = (event: Event) => {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      onClose();
+    };
+    window.addEventListener(appBackEventName, onBack, true);
+    return () => window.removeEventListener(appBackEventName, onBack, true);
+  }, [onClose]);
+
+  useEffect(() => {
+    if (settings.vibration && "vibrate" in navigator) {
+      const vibrate = navigator.vibrate as (pattern: number | number[]) => boolean;
+      vibrate([420, 180, 420, 180, 720]);
+      return () => {
+        vibrate(0);
+      };
+    }
+    return undefined;
+  }, [settings.vibration]);
+
+  useEffect(() => {
+    if (!settings.sound) return undefined;
+    let cancelled = false;
+    let audioContext: AudioContext | null = null;
+    let timer: number | null = null;
+    const playTone = () => {
+      if (cancelled) return;
+      try {
+        audioContext ??= new AudioContext();
+        const oscillator = audioContext.createOscillator();
+        const gain = audioContext.createGain();
+        oscillator.type = "sine";
+        oscillator.frequency.value = 880;
+        gain.gain.setValueAtTime(0.0001, audioContext.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.22, audioContext.currentTime + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, audioContext.currentTime + 0.8);
+        oscillator.connect(gain);
+        gain.connect(audioContext.destination);
+        oscillator.start();
+        oscillator.stop(audioContext.currentTime + 0.85);
+      } catch {
+        // Some Android WebViews require user interaction before Web Audio can start.
+      }
+    };
+    playTone();
+    timer = window.setInterval(playTone, 1800);
+    return () => {
+      cancelled = true;
+      if (timer !== null) window.clearInterval(timer);
+      void audioContext?.close();
+    };
+  }, [settings.sound]);
+
+  return createPortal(
+    <div className="alarm-layer" role="alertdialog" aria-modal="true" onClick={onClose}>
+      <section className="alarm-modal" onClick={(event) => event.stopPropagation()}>
+        <div className="alarm-badge">
+          <Volume2 size={24} />
+        </div>
+        <div className="alarm-heading">
+          <span>强提醒</span>
+          <strong>{overlay.title}</strong>
+          {overlay.body && <p>{overlay.body}</p>}
+        </div>
+        <div className="alarm-event-list">
+          {overlay.eventTitles.map((title, index) => (
+            <div className="alarm-event-row" key={`${title}-${index}`}>
+              <Clock3 size={16} />
+              <span>{title}</span>
+            </div>
+          ))}
+          {!overlay.eventTitles.length && <div className="alarm-event-row"><Clock3 size={16} /><span>查看系统通知中的事件详情</span></div>}
+        </div>
+        <button className="primary-button alarm-close" onClick={onClose}>知道了</button>
+      </section>
+    </div>,
+    document.body,
+  );
+}
+
 function ImageSourceBadge({ event }: { event: EventItem }) {
   if (event.source_type !== "image") return null;
   return <span className="image-source-badge" title="图片来源事件">图</span>;
@@ -3418,7 +3895,7 @@ async function scheduleEventReminders(events: EventItem[], settings: ReminderSet
     const pending = await LocalNotifications.getPending();
     const eventReminderIds = pending.notifications
       .map((notification) => notification.id)
-      .filter((id) => id >= 100000 && id < 900000);
+      .filter((id) => (id >= 100000 && id < 900000) || (id >= 900000 && id < 910000));
     if (eventReminderIds.length) {
       await LocalNotifications.cancel({ notifications: eventReminderIds.map((id) => ({ id })) });
     }
@@ -3438,14 +3915,41 @@ function buildReminderNotifications(events: EventItem[], settings: ReminderSetti
     title: string;
     body: string;
     schedule: { at: Date; repeats?: boolean; every?: "day" };
-    extra?: Record<string, string>;
+    extra?: Record<string, string | boolean>;
+    sound?: string;
   }> = [];
-  const rules: Array<{ key: Exclude<ReminderRuleKey, "overdueDaily">; label: string }> = [
+  const sound = settings.alarm.enabled && settings.alarm.sound ? "default" : undefined;
+  const rules: Array<{ key: Exclude<ReminderRuleKey, "overdueDaily" | "todayAgendaDaily">; label: string }> = [
     { key: "dueToday", label: "今天截止" },
     { key: "beforeOneDay", label: "明天截止" },
     { key: "beforeOneWeek", label: "一周后截止" },
     { key: "beforeCustom", label: "即将截止" },
   ];
+  const agendaRule = settings.todayAgendaDaily;
+  if (agendaRule.enabled) {
+    for (let offset = 0; offset < 14; offset += 1) {
+      const day = new Date(now);
+      day.setHours(0, 0, 0, 0);
+      day.setDate(day.getDate() + offset);
+      const at = reminderDateOnDay(day, agendaRule.time);
+      if (at.getTime() <= now) continue;
+      const agendaEvents = events
+        .filter((event) => eventNeedsAction(event) && eventOccursOnDay(event, day))
+        .sort((left, right) => eventTime(left.start_at ?? left.issued_at) - eventTime(right.start_at ?? right.issued_at));
+      if (!agendaEvents.length) continue;
+      const titles = agendaEvents.map((event) => event.title);
+      const preview = titles.slice(0, 4).join("、");
+      const more = titles.length > 4 ? ` 等 ${titles.length} 个` : "";
+      notifications.push({
+        id: 900001 + offset,
+        title: `${offset === 0 ? "今日" : `${day.getMonth() + 1}/${day.getDate()}`}任务提醒：${agendaEvents.length} 个事件`,
+        body: `${preview}${more}`,
+        schedule: { at },
+        extra: buildReminderExtra(titles, { rule: "todayAgendaDaily", alarm: settings.alarm.enabled }),
+        sound,
+      });
+    }
+  }
 
   for (const event of events) {
     if (event.status === "done" || event.status === "trashed" || event.status === "archived") continue;
@@ -3462,7 +3966,8 @@ function buildReminderNotifications(events: EventItem[], settings: ReminderSetti
         title: `事件提醒：${event.title}`,
         body: `${ruleInfo.label}，截止时间 ${formatDateTime(event.deadline_at)}`,
         schedule: { at },
-        extra: { eventId: event.id, rule: ruleInfo.key },
+        extra: buildReminderExtra([event.title], { eventId: event.id, rule: ruleInfo.key, alarm: settings.alarm.enabled }),
+        sound,
       });
     }
 
@@ -3475,12 +3980,20 @@ function buildReminderNotifications(events: EventItem[], settings: ReminderSetti
         title: `逾期提醒：${event.title}`,
         body: `事件已逾期，请完成或删除。截止时间 ${formatDateTime(event.deadline_at)}`,
         schedule: { at: nextOverdueAt, repeats: true, every: "day" },
-        extra: { eventId: event.id, rule: "overdueDaily" },
+        extra: buildReminderExtra([event.title], { eventId: event.id, rule: "overdueDaily", alarm: settings.alarm.enabled }),
+        sound,
       });
     }
   }
 
   return notifications.slice(0, 64);
+}
+
+function buildReminderExtra(titles: string[], extra: Record<string, string | boolean>) {
+  return {
+    ...extra,
+    eventTitles: JSON.stringify(titles),
+  };
 }
 
 function reminderDateBeforeDeadline(deadline: Date, daysBefore: number, time: string) {
@@ -3506,6 +4019,12 @@ function nextDailyReminderDate(firstAt: Date, time: string, now: number) {
   return next;
 }
 
+function reminderDateOnDay(day: Date, time: string) {
+  const date = new Date(day);
+  applyReminderTime(date, time);
+  return date;
+}
+
 function applyReminderTime(date: Date, time: string) {
   const [hour, minute] = time.split(":").map((value) => Number(value));
   date.setHours(Number.isFinite(hour) ? hour : 9, Number.isFinite(minute) ? minute : 0, 0, 0);
@@ -3518,12 +4037,62 @@ function reminderNotificationId(eventId: string, rule: ReminderRuleKey) {
     beforeOneWeek: 3,
     beforeCustom: 4,
     overdueDaily: 5,
+    todayAgendaDaily: 6,
   };
   let hash = 0;
   for (let index = 0; index < eventId.length; index += 1) {
     hash = (hash * 31 + eventId.charCodeAt(index)) % 80000;
   }
   return 100000 + hash * 10 + ruleOffsets[rule];
+}
+
+function notificationEventTitles(extra: Record<string, unknown> | undefined) {
+  const raw = extra?.eventTitles;
+  if (typeof raw === "string") {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed.filter((item): item is string => typeof item === "string");
+    } catch {
+      return raw ? [raw] : [];
+    }
+  }
+  if (Array.isArray(raw)) {
+    return raw.filter((item): item is string => typeof item === "string");
+  }
+  return [];
+}
+
+function eventNeedsAction(event: EventItem) {
+  return event.status !== "done" && event.status !== "archived" && event.status !== "trashed";
+}
+
+function eventOccursOnDay(event: EventItem, day: Date) {
+  const start = new Date(event.start_at ?? event.issued_at);
+  const deadline = new Date(event.deadline_at);
+  if (!isValidDate(start) || !isValidDate(deadline)) return false;
+  const dayStart = new Date(day);
+  dayStart.setHours(0, 0, 0, 0);
+  const dayEnd = new Date(dayStart);
+  dayEnd.setDate(dayEnd.getDate() + 1);
+  const eventStart = new Date(Math.min(start.getTime(), deadline.getTime()));
+  const eventEnd = new Date(Math.max(start.getTime(), deadline.getTime()));
+  return eventStart < dayEnd && eventEnd >= dayStart;
+}
+
+function getStatEvents(events: EventItem[], kind: "pending" | "overdue" | "dueSoon" | "lowConfidence") {
+  const now = Date.now();
+  const threeDays = now + 3 * 24 * 3600 * 1000;
+  return events
+    .filter((event) => {
+      if (kind === "pending") return event.status === "pending" || event.status === "in_progress";
+      if (kind === "overdue") return eventNeedsAction(event) && eventTime(event.deadline_at) < now;
+      if (kind === "dueSoon") {
+        const deadline = eventTime(event.deadline_at);
+        return eventNeedsAction(event) && deadline >= now && deadline <= threeDays;
+      }
+      return event.confidence < 0.7;
+    })
+    .sort((left, right) => compareEvents(left, right, "deadline"));
 }
 
 function matchesStatusFilter(event: EventItem, statusFilter: StatusFilter) {

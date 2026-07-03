@@ -24,6 +24,7 @@ from app.schemas import (
     AppUpdateRead,
     AuthResponse,
     AuthUserRead,
+    BootstrapRead,
     ChangePasswordRequest,
     DraftCreateRequest,
     EventCreate,
@@ -730,6 +731,25 @@ def permanently_delete_event(event_id: str, session: SessionDep, user: CurrentUs
 @app.get("/stats", response_model=StatsRead)
 def stats(session: SessionDep, user: CurrentUser) -> StatsRead:
     events = list(session.exec(select(Event).where(Event.user_id == user.id)).all())
+    return _build_stats(events)
+
+
+@app.get("/bootstrap", response_model=BootstrapRead)
+def bootstrap(session: SessionDep, user: CurrentUser) -> BootstrapRead:
+    seed_user_workspace(session, user)
+    events = list(session.exec(select(Event).where(Event.user_id == user.id)).all())
+    events.sort(key=lambda event: (-urgency_for(event)[1], ensure_aware(event.deadline_at)))
+    tags = session.exec(select(Tag).where(Tag.user_id == user.id).order_by(Tag.created_at)).all()
+    profiles = session.exec(select(ModelProfile).where(ModelProfile.user_id == user.id).order_by(ModelProfile.created_at)).all()
+    return BootstrapRead(
+        events=_read_events_with_sources(events, session),
+        tags=[read_tag(tag) for tag in tags],
+        models=[read_profile(profile) for profile in profiles],
+        stats=_build_stats(events),
+    )
+
+
+def _build_stats(events: list[Event]) -> StatsRead:
     now = datetime.now(timezone.utc)
     overdue = 0
     due_today = 0
@@ -737,18 +757,18 @@ def stats(session: SessionDep, user: CurrentUser) -> StatsRead:
     low_confidence = 0
     for event in events:
         deadline = ensure_aware(event.deadline_at)
-        if event.status not in {"done", "trashed"} and deadline < now:
+        if event.status not in {"done", "archived", "trashed"} and deadline < now:
             overdue += 1
-        if deadline.date() == now.date() and event.status not in {"done", "trashed"}:
+        if deadline.date() == now.date() and event.status not in {"done", "archived", "trashed"}:
             due_today += 1
-        if 0 <= (deadline - now).total_seconds() <= 3 * 24 * 3600 and event.status not in {"done", "trashed"}:
+        if 0 <= (deadline - now).total_seconds() <= 3 * 24 * 3600 and event.status not in {"done", "archived", "trashed"}:
             due_soon += 1
         if event.confidence < 0.7:
             low_confidence += 1
     return StatsRead(
         total=len(events),
         pending=sum(1 for event in events if event.status in {"pending", "in_progress"}),
-        done=sum(1 for event in events if event.status == "done"),
+        done=sum(1 for event in events if event.status in {"done", "archived"}),
         overdue=overdue,
         due_today=due_today,
         due_soon=due_soon,

@@ -285,3 +285,10 @@ class StatsRead(BaseModel):
     due_today: int
     due_soon: int
     low_confidence: int
+
+
+class BootstrapRead(BaseModel):
+    events: list[EventRead] = Field(default_factory=list)
+    tags: list[TagRead] = Field(default_factory=list)
+    models: list[ModelProfileRead] = Field(default_factory=list)
+    stats: StatsRead

@@ -74,6 +74,7 @@ export const api = {
   register: (payload: { username: string; password: string }) =>
     request<AuthResponse>("/auth/register", { method: "POST", body: JSON.stringify(payload) }),
   me: () => request<AuthUser>("/auth/me"),
+  bootstrap: () => request<{ events: EventItem[]; tags: Tag[]; models: ModelProfile[]; stats: Stats }>("/bootstrap"),
   logout: () => request<{ status: string }>("/auth/logout", { method: "POST" }),
   changePassword: (payload: { current_password: string; new_password: string }) =>
     request<{ status: string }>("/auth/password", { method: "POST", body: JSON.stringify(payload) }),
