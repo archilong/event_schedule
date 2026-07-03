@@ -424,8 +424,17 @@ function App() {
     if (!authUser) return undefined;
     void refresh();
     const timer = window.setInterval(() => void refresh(), 60_000);
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === "visible") {
+        void refresh();
+      }
+    };
+    window.addEventListener("focus", refreshWhenVisible);
+    document.addEventListener("visibilitychange", refreshWhenVisible);
     return () => {
       window.clearInterval(timer);
+      window.removeEventListener("focus", refreshWhenVisible);
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
       clearRefreshRetry();
     };
   }, [authUser]);

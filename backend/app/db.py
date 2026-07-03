@@ -31,17 +31,27 @@ if is_sqlite:
         cursor = dbapi_connection.cursor()
         try:
             cursor.execute(f"PRAGMA busy_timeout={timeout_ms}")
-            cursor.execute("PRAGMA journal_mode=WAL")
             cursor.execute("PRAGMA synchronous=NORMAL")
             cursor.execute("PRAGMA foreign_keys=ON")
         finally:
             cursor.close()
 
 
+def configure_sqlite_database() -> None:
+    if not is_sqlite:
+        return
+    timeout_ms = max(1, settings.sqlite_busy_timeout_seconds) * 1000
+    with engine.begin() as connection:
+        connection.execute(text(f"PRAGMA busy_timeout={timeout_ms}"))
+        connection.execute(text("PRAGMA journal_mode=WAL"))
+        connection.execute(text("PRAGMA synchronous=NORMAL"))
+
+
 def init_db() -> None:
     from app import models  # noqa: F401
 
     with startup_lock():
+        configure_sqlite_database()
         SQLModel.metadata.create_all(engine)
         migrate_sqlite()
 

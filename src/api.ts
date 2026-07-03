@@ -2,6 +2,8 @@ import type { AppUpdateInfo, AuthResponse, AuthUser, Draft, EventItem, ExtractRe
 
 const rawApiBase = import.meta.env.VITE_API_BASE || (import.meta.env.DEV ? "http://127.0.0.1:8000" : window.location.origin);
 export const API_BASE = rawApiBase.replace(/\/+$/, "");
+const DEFAULT_TIMEOUT_MS = 12_000;
+const UPLOAD_TIMEOUT_MS = 120_000;
 
 let authToken = window.localStorage.getItem("event_schedule_token") ?? "";
 const authUserKey = "event_schedule_auth_user";
@@ -52,20 +54,76 @@ export function setApiToken(token: string, user?: AuthUser | null) {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${API_BASE}${path}`, {
-    headers: {
-      "Content-Type": "application/json",
-      ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-      ...(init?.headers ?? {}),
-    },
-    ...init,
-  });
+type RequestOptions = RequestInit & {
+  timeoutMs?: number;
+  retries?: number;
+};
+
+async function request<T>(path: string, init?: RequestOptions): Promise<T> {
+  const { timeoutMs = DEFAULT_TIMEOUT_MS, retries = 1, ...requestInit } = init ?? {};
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    try {
+      return await requestOnce<T>(path, requestInit, timeoutMs);
+    } catch (error) {
+      lastError = error;
+      if (error instanceof ApiError && error.status > 0) throw error;
+      if (attempt >= retries) break;
+      await wait(350 * (attempt + 1));
+    }
+  }
+  throw lastError instanceof Error ? lastError : new ApiError(0, "网络请求失败");
+}
+
+async function requestOnce<T>(path: string, init: RequestInit, timeoutMs: number): Promise<T> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE}${path}`, {
+      ...init,
+      signal: controller.signal,
+      headers: {
+        "Content-Type": "application/json",
+        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        ...(init.headers ?? {}),
+      },
+    });
+  } catch (error) {
+    throw new ApiError(0, error instanceof DOMException && error.name === "AbortError" ? "请求超时，请稍后重试" : "无法连接服务器，请检查网络");
+  } finally {
+    window.clearTimeout(timer);
+  }
   if (!response.ok) {
     const body = await response.text();
     throw new ApiError(response.status, body || response.statusText);
   }
   return response.json() as Promise<T>;
+}
+
+async function fetchWithTimeout(path: string, init: RequestInit, timeoutMs = DEFAULT_TIMEOUT_MS, retries = 1): Promise<Response> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetch(`${API_BASE}${path}`, {
+        ...init,
+        signal: controller.signal,
+      });
+    } catch (error) {
+      lastError = error;
+      if (attempt >= retries) break;
+      await wait(350 * (attempt + 1));
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+  throw new ApiError(0, lastError instanceof DOMException && lastError.name === "AbortError" ? "请求超时，请稍后重试" : "无法连接服务器，请检查网络");
+}
+
+function wait(ms: number) {
+  return new Promise<void>((resolve) => window.setTimeout(resolve, ms));
 }
 
 export const api = {
@@ -100,9 +158,9 @@ export const api = {
   stats: () => request<Stats>("/stats"),
   source: (id: string) => request<Source>(`/sources/${id}`),
   sourceFile: async (id: string) => {
-    const response = await fetch(`${API_BASE}/sources/${id}/file`, {
+    const response = await fetchWithTimeout(`/sources/${id}/file`, {
       headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
-    });
+    }, DEFAULT_TIMEOUT_MS, 1);
     if (!response.ok) {
       throw new ApiError(response.status, await response.text() || response.statusText);
     }
@@ -124,13 +182,13 @@ export const api = {
     const params = new URLSearchParams();
     params.set("create_events", String(createEvents));
     if (modelProfileId) params.set("model_profile_id", modelProfileId);
-    const response = await fetch(`${API_BASE}/extract/document?${params.toString()}`, {
+    const response = await fetchWithTimeout(`/extract/document?${params.toString()}`, {
       method: "POST",
       headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
       body: form,
-    });
+    }, UPLOAD_TIMEOUT_MS, 0);
     if (!response.ok) {
-      throw new Error(await response.text());
+      throw new ApiError(response.status, await response.text() || response.statusText);
     }
     return response.json() as Promise<ExtractResponse>;
   },
@@ -140,13 +198,13 @@ export const api = {
     const params = new URLSearchParams();
     params.set("create_events", String(createEvents));
     if (modelProfileId) params.set("model_profile_id", modelProfileId);
-    const response = await fetch(`${API_BASE}/extract/image?${params.toString()}`, {
+    const response = await fetchWithTimeout(`/extract/image?${params.toString()}`, {
       method: "POST",
       headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
       body: form,
-    });
+    }, UPLOAD_TIMEOUT_MS, 0);
     if (!response.ok) {
-      throw new Error(await response.text());
+      throw new ApiError(response.status, await response.text() || response.statusText);
     }
     return response.json() as Promise<ExtractResponse>;
   },
@@ -155,13 +213,13 @@ export const api = {
     form.append("file", file);
     const params = new URLSearchParams();
     if (modelProfileId) params.set("model_profile_id", modelProfileId);
-    const response = await fetch(`${API_BASE}/extract/audio/transcribe?${params.toString()}`, {
+    const response = await fetchWithTimeout(`/extract/audio/transcribe?${params.toString()}`, {
       method: "POST",
       headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
       body: form,
-    });
+    }, UPLOAD_TIMEOUT_MS, 0);
     if (!response.ok) {
-      throw new Error(await response.text());
+      throw new ApiError(response.status, await response.text() || response.statusText);
     }
     return response.json() as Promise<{ transcript: string; warnings: string[] }>;
   },
