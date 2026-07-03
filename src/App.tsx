@@ -2504,6 +2504,7 @@ function CalendarView({
   const calendarSwipeRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
   const calendarSwipeClickRef = useRef(false);
   const isWebCalendar = import.meta.env.MODE !== "android";
+  const calendarTagOptions = useMemo(() => buildTagOptions(tags, tagMap), [tags, tagMap]);
   const filtered = events.filter((event) => {
     const normalizedQuery = query.trim().toLowerCase();
     const matchesQuery = !normalizedQuery || event.title.toLowerCase().includes(normalizedQuery) || event.notes?.toLowerCase().includes(normalizedQuery);
@@ -2575,6 +2576,27 @@ function CalendarView({
               <button className="icon-button calendar-arrow" title="下月" onClick={() => moveMonth(1)}>›</button>
             </div>
             <h2>{monthTitle}</h2>
+            <div className="calendar-tag-strip" aria-label="按标签筛选事件">
+              <button
+                className={!tagFilter ? "calendar-tag-button active" : "calendar-tag-button"}
+                onClick={() => setTagFilter("")}
+                title="全部标签"
+              >
+                <span className="calendar-tag-color all" />
+                <span>全部</span>
+              </button>
+              {calendarTagOptions.map((tag) => (
+                <button
+                  className={tagFilter === tag.id ? "calendar-tag-button active" : "calendar-tag-button"}
+                  key={tag.id}
+                  onClick={() => setTagFilter(tag.id)}
+                  title={formatTagName(tag, tagMap)}
+                >
+                  <span className="calendar-tag-color" style={{ background: tag.color || "#8f98a8" }} />
+                  <span>{tag.parent_id ? formatTagName(tag, tagMap) : tag.name}</span>
+                </button>
+              ))}
+            </div>
             <div className="calendar-app-actions">
               <button className="icon-button" title="今天" onClick={goToday}><CalendarDays size={20} /></button>
             </div>
@@ -2597,7 +2619,7 @@ function CalendarView({
         </div>
         <select value={tagFilter} onChange={(event) => setTagFilter(event.target.value)}>
           <option value="">全部标签</option>
-          {buildTagOptions(tags, tagMap).map((tag) => <option key={tag.id} value={tag.id}>{formatTagName(tag, tagMap)}</option>)}
+          {calendarTagOptions.map((tag) => <option key={tag.id} value={tag.id}>{formatTagName(tag, tagMap)}</option>)}
         </select>
         <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as StatusFilter)}>
           <option value="all">全部</option>

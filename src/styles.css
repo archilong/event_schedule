@@ -1974,7 +1974,7 @@ select {
 
 .calendar-appbar {
   display: grid;
-  grid-template-columns: auto auto minmax(0, 1fr);
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
   gap: 10px;
   align-items: center;
   padding-bottom: 7px;
@@ -1996,6 +1996,65 @@ select {
 
 .calendar-app-actions {
   justify-self: end;
+}
+
+.calendar-tag-strip {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 2px 2px 4px;
+  scrollbar-width: thin;
+}
+
+.calendar-tag-button {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 6px;
+  align-items: center;
+  max-width: 168px;
+  min-height: 26px;
+  padding: 3px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--muted);
+  background: #fff;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.calendar-tag-button:hover {
+  border-color: var(--line-strong);
+  color: var(--ink);
+  background: var(--hover);
+}
+
+.calendar-tag-button.active {
+  border-color: var(--ink);
+  color: var(--ink);
+  background: var(--sidebar);
+}
+
+.calendar-tag-button span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.calendar-tag-color {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  flex: 0 0 auto;
+  border-radius: 3px;
+}
+
+.calendar-tag-color.all {
+  border: 1px solid var(--line-strong);
+  background: linear-gradient(135deg, var(--blue) 0 50%, var(--danger) 50% 100%);
 }
 
 .calendar-arrow {
@@ -4227,6 +4286,23 @@ select {
     padding: 9px 10px;
   }
 
+  .calendar-appbar {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  .calendar-tag-strip {
+    grid-column: 1 / -1;
+    order: 4;
+    gap: 7px;
+    padding-bottom: 2px;
+  }
+
+  .calendar-tag-button {
+    max-width: 136px;
+    min-height: 24px;
+    padding: 2px 8px;
+  }
+
   .calendar-search-row {
     display: grid;
     grid-template-columns: minmax(0, 1fr) 78px 78px;
@@ -4665,6 +4741,15 @@ select {
     grid-template-columns: 32px minmax(0, 1fr) auto;
     gap: 6px;
     padding-bottom: 5px;
+  }
+
+  .calendar-tag-strip {
+    gap: 6px;
+  }
+
+  .calendar-tag-button {
+    max-width: 120px;
+    font-size: 11px;
   }
 
   .calendar-app-actions {
