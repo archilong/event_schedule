@@ -1766,6 +1766,160 @@ select {
   font-weight: 700;
 }
 
+.native-permission-card {
+  display: grid;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+.native-permission-card.compact {
+  padding: 0;
+  border: 0;
+}
+
+.native-permission-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+}
+
+.native-permission-head div {
+  display: grid;
+  gap: 4px;
+}
+
+.native-permission-head span,
+.native-permission-row span {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.native-permission-list {
+  display: grid;
+  gap: 8px;
+}
+
+.native-permission-row {
+  display: grid;
+  grid-template-columns: 10px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  min-height: 52px;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+}
+
+.native-permission-row div {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.permission-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+}
+
+.permission-dot.ok {
+  background: var(--green);
+}
+
+.permission-dot.warn {
+  background: var(--danger);
+}
+
+.permission-dot.manual {
+  background: #f59e0b;
+}
+
+.permission-state {
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.permission-state.ok {
+  color: var(--green);
+}
+
+.permission-state.warn {
+  color: var(--danger);
+}
+
+.permission-action-button {
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 900;
+  white-space: nowrap;
+}
+
+.permission-action-button:active {
+  transform: translateY(1px);
+}
+
+.native-permission-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.native-permission-actions button {
+  min-height: 34px;
+}
+
+.permission-modal {
+  display: grid;
+  gap: 14px;
+  width: min(560px, calc(100vw - 28px));
+  max-height: min(720px, calc(100vh - 42px));
+  overflow: auto;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+
+.permission-modal-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: start;
+}
+
+.permission-modal-head div {
+  display: grid;
+  gap: 5px;
+}
+
+.permission-modal-head span {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.permission-modal-head strong {
+  font-size: 19px;
+}
+
+.permission-modal-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+}
+
 .switch-control {
   position: relative;
   display: inline-flex;

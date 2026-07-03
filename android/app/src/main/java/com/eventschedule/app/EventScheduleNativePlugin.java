@@ -7,6 +7,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
 import android.media.MediaRecorder;
 import android.net.Uri;
 import android.os.Build;
@@ -35,7 +36,9 @@ import org.json.JSONObject;
 @CapacitorPlugin(
     name = "EventScheduleNative",
     permissions = {
-        @Permission(strings = { Manifest.permission.RECORD_AUDIO }, alias = "microphone")
+        @Permission(strings = { Manifest.permission.RECORD_AUDIO }, alias = "microphone"),
+        @Permission(strings = { Manifest.permission.CAMERA }, alias = "camera"),
+        @Permission(strings = { Manifest.permission.POST_NOTIFICATIONS }, alias = "notifications")
     }
 )
 public class EventScheduleNativePlugin extends Plugin {
@@ -129,6 +132,25 @@ public class EventScheduleNativePlugin extends Plugin {
     public void lockPortrait(PluginCall call) {
         getActivity().setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
         call.resolve();
+    }
+
+    @PluginMethod
+    public void getPermissionStatus(PluginCall call) {
+        call.resolve(buildPermissionStatus());
+    }
+
+    @PluginMethod
+    public void requestStartupPermissions(PluginCall call) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            requestPermissionForAliases(new String[] { "microphone", "camera", "notifications" }, call, "startupPermissionCallback");
+        } else {
+            requestPermissionForAliases(new String[] { "microphone", "camera" }, call, "startupPermissionCallback");
+        }
+    }
+
+    @PermissionCallback
+    private void startupPermissionCallback(PluginCall call) {
+        call.resolve(buildPermissionStatus());
     }
 
     @PluginMethod
@@ -229,6 +251,53 @@ public class EventScheduleNativePlugin extends Plugin {
     }
 
     @PluginMethod
+    public void openMiuiPermissionEditor(PluginCall call) {
+        try {
+            Intent intent = new Intent("miui.intent.action.APP_PERM_EDITOR")
+                .putExtra("extra_pkgname", getContext().getPackageName())
+                .putExtra("extra_package_uid", getContext().getApplicationInfo().uid);
+            intent.setClassName("com.miui.securitycenter", "com.miui.permcenter.permissions.PermissionsEditorActivity");
+            startSettingsActivity(intent);
+            call.resolve();
+        } catch (Exception firstError) {
+            try {
+                Intent intent = new Intent("miui.intent.action.APP_PERM_EDITOR")
+                    .putExtra("extra_pkgname", getContext().getPackageName());
+                intent.setClassName("com.miui.securitycenter", "com.miui.permcenter.permissions.AppPermissionsEditorActivity");
+                startSettingsActivity(intent);
+                call.resolve();
+            } catch (Exception secondError) {
+                openAppDetailsFallback(call, firstError, "Failed to open MIUI permission editor");
+            }
+        }
+    }
+
+    @PluginMethod
+    public void openMiuiAutoStartSettings(PluginCall call) {
+        tryStartFirstAvailable(call, "Failed to open MIUI autostart settings", new Intent[] {
+            new Intent()
+                .setClassName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"),
+            new Intent("miui.intent.action.OP_AUTO_START")
+                .addCategory(Intent.CATEGORY_DEFAULT),
+            appDetailsIntent()
+        });
+    }
+
+    @PluginMethod
+    public void openMiuiPowerSettings(PluginCall call) {
+        String packageName = getContext().getPackageName();
+        tryStartFirstAvailable(call, "Failed to open MIUI battery settings", new Intent[] {
+            new Intent()
+                .setClassName("com.miui.powerkeeper", "com.miui.powerkeeper.ui.HiddenAppsConfigActivity")
+                .putExtra("package_name", packageName)
+                .putExtra("package_label", getAppLabel()),
+            new Intent()
+                .setClassName("com.miui.securitycenter", "com.miui.powercenter.PowerSettings"),
+            appDetailsIntent()
+        });
+    }
+
+    @PluginMethod
     public void openBatteryOptimizationSettings(PluginCall call) {
         try {
             PowerManager powerManager = (PowerManager) getContext().getSystemService(Context.POWER_SERVICE);
@@ -269,6 +338,48 @@ public class EventScheduleNativePlugin extends Plugin {
         return notificationManager.canUseFullScreenIntent();
     }
 
+    private JSObject buildPermissionStatus() {
+        JSObject status = new JSObject();
+        status.put("microphone", permissionGranted(Manifest.permission.RECORD_AUDIO));
+        status.put("camera", permissionGranted(Manifest.permission.CAMERA));
+        status.put("notifications", notificationsAllowed());
+        status.put("exactAlarm", canScheduleExactAlarms());
+        status.put("fullScreenIntent", canUseFullScreenIntent());
+        status.put("overlay", canDrawOverlays());
+        status.put("batteryUnrestricted", isIgnoringBatteryOptimizations());
+        status.put("miui", isMiuiDevice());
+        status.put("miuiManualPermissions", !isMiuiDevice());
+        status.put("manufacturer", Build.MANUFACTURER == null ? "" : Build.MANUFACTURER);
+        status.put("sdk", Build.VERSION.SDK_INT);
+        return status;
+    }
+
+    private boolean permissionGranted(String permission) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
+        return getContext().checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean notificationsAllowed() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true;
+        return permissionGranted(Manifest.permission.POST_NOTIFICATIONS);
+    }
+
+    private boolean canDrawOverlays() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
+        return Settings.canDrawOverlays(getContext());
+    }
+
+    private boolean isIgnoringBatteryOptimizations() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
+        PowerManager powerManager = (PowerManager) getContext().getSystemService(Context.POWER_SERVICE);
+        return powerManager.isIgnoringBatteryOptimizations(getContext().getPackageName());
+    }
+
+    private boolean isMiuiDevice() {
+        String manufacturer = Build.MANUFACTURER == null ? "" : Build.MANUFACTURER.toLowerCase();
+        return manufacturer.contains("xiaomi") || manufacturer.contains("redmi") || manufacturer.contains("poco");
+    }
+
     private void startSettingsActivity(Intent intent) {
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         getActivity().startActivity(intent);
@@ -277,6 +388,25 @@ public class EventScheduleNativePlugin extends Plugin {
     private Intent appDetailsIntent() {
         return new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
             .setData(Uri.parse("package:" + getContext().getPackageName()));
+    }
+
+    private void tryStartFirstAvailable(PluginCall call, String message, Intent[] intents) {
+        Exception lastError = null;
+        for (Intent intent : intents) {
+            try {
+                startSettingsActivity(intent);
+                call.resolve();
+                return;
+            } catch (Exception error) {
+                lastError = error;
+            }
+        }
+        call.reject(message, lastError);
+    }
+
+    private String getAppLabel() {
+        PackageManager packageManager = getContext().getPackageManager();
+        return getContext().getApplicationInfo().loadLabel(packageManager).toString();
     }
 
     private void openAppDetailsFallback(PluginCall call, Exception originalError, String message) {

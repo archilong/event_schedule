@@ -36,10 +36,6 @@ public class SystemAlarmReceiver extends BroadcastReceiver {
 
     @Override
     public void onReceive(Context context, Intent intent) {
-        if (Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) {
-            EventScheduleNativePlugin.restoreSavedSystemAlarms(context);
-            return;
-        }
         if (!ACTION_SYSTEM_ALARM.equals(intent.getAction())) return;
         createChannel(context);
 

@@ -55,6 +55,19 @@ type ReminderSettings = Record<ReminderRuleKey, ReminderRule> & { alarm: AlarmSe
 type BootstrapCache = { events: EventItem[]; tags: Tag[]; models: ModelProfile[]; stats: Stats | null; cachedAt: string };
 type EventNameModalState = { title: string; events: EventItem[] };
 type AlarmOverlayState = { title: string; body: string; eventTitles: string[] };
+type NativePermissionStatus = {
+  microphone: boolean;
+  camera: boolean;
+  notifications: boolean;
+  exactAlarm: boolean;
+  fullScreenIntent: boolean;
+  overlay: boolean;
+  batteryUnrestricted: boolean;
+  miui: boolean;
+  miuiManualPermissions: boolean;
+  manufacturer: string;
+  sdk: number;
+};
 
 type PrimaryView = Exclude<View, "settings">;
 type FeatureVisibility = Record<PrimaryView, boolean>;
@@ -171,6 +184,16 @@ function writeBootstrapCache(userId: string, cache: Omit<BootstrapCache, "cached
   }
 }
 
+function requiredNativePermissionsReady(status: NativePermissionStatus) {
+  return status.notifications
+    && status.exactAlarm
+    && status.fullScreenIntent
+    && status.overlay
+    && status.batteryUnrestricted
+    && status.camera
+    && status.microphone;
+}
+
 type ConfirmAction = {
   title: string;
   body: string;
@@ -217,10 +240,15 @@ type EventScheduleNativePlugin = {
   lockPortrait: () => Promise<void>;
   scheduleSystemAlarms: (payload: { alarms: SystemAlarmPayload[] }) => Promise<{ scheduled: number; exactAllowed: boolean; fullScreenAllowed: boolean }>;
   cancelSystemAlarms: () => Promise<void>;
+  getPermissionStatus: () => Promise<NativePermissionStatus>;
+  requestStartupPermissions: () => Promise<NativePermissionStatus>;
   openSystemAlarmSettings: () => Promise<void>;
   openAppNotificationSettings: () => Promise<void>;
   openOverlayPermissionSettings: () => Promise<void>;
   openBatteryOptimizationSettings: () => Promise<void>;
+  openMiuiPermissionEditor: () => Promise<void>;
+  openMiuiAutoStartSettings: () => Promise<void>;
+  openMiuiPowerSettings: () => Promise<void>;
 };
 
 type SystemAlarmPayload = {
@@ -236,8 +264,8 @@ type SystemAlarmPayload = {
 
 const EventScheduleNative = registerPlugin<EventScheduleNativePlugin>("EventScheduleNative");
 const appBackEventName = "event-schedule-back";
-const appVersion = "1.2";
-const appVersionCode = 3;
+const appVersion = "1.3";
+const appVersionCode = 4;
 const isAndroidBuild = import.meta.env.MODE === "android";
 
 function CloudRefreshButton({ refresh, className = "" }: { refresh: () => Promise<void>; className?: string }) {
@@ -279,6 +307,8 @@ function App() {
   const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null);
   const [eventNameModal, setEventNameModal] = useState<EventNameModalState | null>(null);
   const [alarmOverlay, setAlarmOverlay] = useState<AlarmOverlayState | null>(null);
+  const [permissionStatus, setPermissionStatus] = useState<NativePermissionStatus | null>(null);
+  const [showPermissionPrompt, setShowPermissionPrompt] = useState(false);
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => readStoredTheme());
   const [featureVisibility, setFeatureVisibility] = useState<FeatureVisibility>(() => readStoredFeatureVisibility());
   const [reminderSettings, setReminderSettings] = useState<ReminderSettings>(() => readStoredReminderSettings());
@@ -288,6 +318,17 @@ function App() {
   const refreshInFlightRef = useRef(false);
   const refreshQueuedRef = useRef(false);
   const reminderSettingsRef = useRef(reminderSettings);
+
+  const refreshNativePermissions = async () => {
+    if (!isAndroidBuild || !Capacitor.isNativePlatform()) return null;
+    try {
+      const status = await EventScheduleNative.getPermissionStatus();
+      setPermissionStatus(status);
+      return status;
+    } catch {
+      return null;
+    }
+  };
 
   const clearRefreshRetry = () => {
     if (refreshRetryTimerRef.current === null) return;
@@ -471,6 +512,32 @@ function App() {
     reminderSettingsRef.current = reminderSettings;
     void scheduleEventReminders(events, reminderSettings);
   }, [events, reminderSettings]);
+
+  useEffect(() => {
+    if (!isAndroidBuild || !Capacitor.isNativePlatform()) return undefined;
+    let active = true;
+    const updateStatus = (status: NativePermissionStatus | null) => {
+      if (!active || !status) return;
+      setPermissionStatus(status);
+      setShowPermissionPrompt(!requiredNativePermissionsReady(status));
+    };
+    void refreshNativePermissions().then(updateStatus);
+    void EventScheduleNative.requestStartupPermissions()
+      .then(updateStatus)
+      .catch(() => undefined);
+    const refreshOnResume = () => {
+      if (document.visibilityState === "visible") {
+        void refreshNativePermissions().then(updateStatus);
+      }
+    };
+    window.addEventListener("focus", refreshOnResume);
+    document.addEventListener("visibilitychange", refreshOnResume);
+    return () => {
+      active = false;
+      window.removeEventListener("focus", refreshOnResume);
+      document.removeEventListener("visibilitychange", refreshOnResume);
+    };
+  }, []);
 
   useEffect(() => {
     reminderSettingsRef.current = reminderSettings;
@@ -676,6 +743,8 @@ function App() {
             onFeatureVisibilityChange={setFeatureVisibility}
             reminderSettings={reminderSettings}
             onReminderSettingsChange={setReminderSettings}
+            permissionStatus={permissionStatus}
+            refreshNativePermissions={refreshNativePermissions}
             events={events}
             tags={activeTags}
             tagMap={tagMap}
@@ -717,6 +786,18 @@ function App() {
           overlay={alarmOverlay}
           settings={reminderSettings.alarm}
           onClose={() => setAlarmOverlay(null)}
+        />
+      )}
+      {showPermissionPrompt && permissionStatus && (
+        <NativePermissionPrompt
+          status={permissionStatus}
+          onRefresh={refreshNativePermissions}
+          onClose={() => setShowPermissionPrompt(false)}
+          onOpenReminders={() => {
+            setView("settings");
+            setSettingsSection("reminders");
+            setShowPermissionPrompt(false);
+          }}
         />
       )}
     </div>
@@ -875,6 +956,8 @@ function SettingsView({
   onFeatureVisibilityChange,
   reminderSettings,
   onReminderSettingsChange,
+  permissionStatus,
+  refreshNativePermissions,
   events,
   tags,
   tagMap,
@@ -894,6 +977,8 @@ function SettingsView({
   onFeatureVisibilityChange: (visibility: FeatureVisibility) => void;
   reminderSettings: ReminderSettings;
   onReminderSettingsChange: (settings: ReminderSettings) => void;
+  permissionStatus: NativePermissionStatus | null;
+  refreshNativePermissions: () => Promise<NativePermissionStatus | null>;
   events: EventItem[];
   tags: Tag[];
   tagMap: Map<string, Tag>;
@@ -993,6 +1078,8 @@ function SettingsView({
               <ReminderSettingsView
                 settings={reminderSettings}
                 onSettingsChange={onReminderSettingsChange}
+                permissionStatus={permissionStatus}
+                refreshNativePermissions={refreshNativePermissions}
               />
             )}
             {activeSection === "updates" && showNativeSettings && <AppUpdateSettingsView />}
@@ -1319,9 +1406,13 @@ function OptionsSettingsView({
 function ReminderSettingsView({
   settings,
   onSettingsChange,
+  permissionStatus,
+  refreshNativePermissions,
 }: {
   settings: ReminderSettings;
   onSettingsChange: (settings: ReminderSettings) => void;
+  permissionStatus: NativePermissionStatus | null;
+  refreshNativePermissions: () => Promise<NativePermissionStatus | null>;
 }) {
   const [panel, setPanel] = useState<"menu" | "before" | "overdue" | "daily" | "alarm">("menu");
 
@@ -1330,14 +1421,6 @@ function ReminderSettingsView({
   };
   const updateAlarm = (patch: Partial<AlarmSettings>) => {
     onSettingsChange({ ...settings, alarm: { ...settings.alarm, ...patch } });
-  };
-  const openSystemAlarmSettings = () => {
-    if (!isAndroidBuild || !Capacitor.isNativePlatform()) return;
-    void EventScheduleNative.openSystemAlarmSettings().catch(() => undefined);
-  };
-  const openNativeSettings = (method: "openAppNotificationSettings" | "openOverlayPermissionSettings" | "openBatteryOptimizationSettings") => {
-    if (!isAndroidBuild || !Capacitor.isNativePlatform()) return;
-    void EventScheduleNative[method]().catch(() => undefined);
   };
 
   return (
@@ -1358,7 +1441,7 @@ function ReminderSettingsView({
           </button>
           <button className="settings-menu-item" onClick={() => setPanel("alarm")}>
             <Volume2 size={19} />
-            <span>闹钟提醒</span>
+            <span>闹钟提醒与权限</span>
           </button>
         </div>
       ) : (
@@ -1424,6 +1507,10 @@ function ReminderSettingsView({
       )}
       {panel === "alarm" && (
         <div className="reminder-rule-list alarm-settings-list">
+          <NativePermissionChecklist
+            status={permissionStatus}
+            onRefresh={refreshNativePermissions}
+          />
           <article className="reminder-rule-card">
             <div className="reminder-rule-head">
               <div>
@@ -1460,22 +1547,6 @@ function ReminderSettingsView({
               </label>
             </div>
           </article>
-          <button className="settings-menu-item" onClick={openSystemAlarmSettings}>
-            <Settings size={19} />
-            <span>系统闹钟 / 全屏通知权限</span>
-          </button>
-          <button className="settings-menu-item" onClick={() => openNativeSettings("openAppNotificationSettings")}>
-            <Settings size={19} />
-            <span>通知和锁屏显示权限</span>
-          </button>
-          <button className="settings-menu-item" onClick={() => openNativeSettings("openOverlayPermissionSettings")}>
-            <Settings size={19} />
-            <span>后台弹出界面权限</span>
-          </button>
-          <button className="settings-menu-item" onClick={() => openNativeSettings("openBatteryOptimizationSettings")}>
-            <Settings size={19} />
-            <span>后台运行 / 电池限制</span>
-          </button>
         </div>
       )}
     </section>
@@ -1545,6 +1616,180 @@ function AppUpdateSettingsView() {
       </div>
     </section>
   );
+}
+
+function NativePermissionChecklist({
+  status,
+  onRefresh,
+  compact = false,
+}: {
+  status: NativePermissionStatus | null;
+  onRefresh: () => Promise<NativePermissionStatus | null>;
+  compact?: boolean;
+}) {
+  type PermissionSettingsMethod = keyof Pick<
+    EventScheduleNativePlugin,
+    | "openSystemAlarmSettings"
+    | "openAppNotificationSettings"
+    | "openOverlayPermissionSettings"
+    | "openBatteryOptimizationSettings"
+    | "openMiuiPermissionEditor"
+    | "openMiuiAutoStartSettings"
+    | "openMiuiPowerSettings"
+  >;
+  const openNativeSettings = async (method: PermissionSettingsMethod) => {
+    if (!isAndroidBuild || !Capacitor.isNativePlatform()) return;
+    await EventScheduleNative[method]().catch(() => undefined);
+    window.setTimeout(() => void onRefresh(), 900);
+  };
+  const requestRuntimePermissions = async () => {
+    if (!isAndroidBuild || !Capacitor.isNativePlatform()) return;
+    await EventScheduleNative.requestStartupPermissions().catch(() => undefined);
+    await onRefresh();
+  };
+  const rows = buildNativePermissionRows(status);
+
+  return (
+    <article className={compact ? "native-permission-card compact" : "native-permission-card"}>
+      <div className="native-permission-head">
+        <div>
+          <strong>权限状态</strong>
+          <span>{status ? `${status.manufacturer || "Android"} · Android ${status.sdk}` : "正在读取系统权限"}</span>
+        </div>
+        <button className="secondary-button" onClick={() => void onRefresh()}>刷新</button>
+      </div>
+      <div className="native-permission-list">
+        {rows.map((row) => {
+          const method = row.method;
+          return (
+            <div className="native-permission-row" key={row.key}>
+              <span className={row.ok ? "permission-dot ok" : row.manual ? "permission-dot manual" : "permission-dot warn"} />
+              <div>
+                <strong>{row.title}</strong>
+                <span>{row.description}</span>
+              </div>
+              {method ? (
+                <button className="permission-action-button" onClick={() => void openNativeSettings(method)}>
+                  {row.ok ? "查看" : row.manual ? "去确认" : "去开启"}
+                </button>
+              ) : (
+                <strong className={row.ok ? "permission-state ok" : "permission-state warn"}>{row.ok ? "已开启" : "需开启"}</strong>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      <div className="native-permission-actions">
+        <button className="secondary-button" onClick={() => void requestRuntimePermissions()}>请求基础权限</button>
+        {status?.miui && <button className="secondary-button" onClick={() => void openNativeSettings("openMiuiPermissionEditor")}>小米权限页</button>}
+        {status?.miui && <button className="secondary-button" onClick={() => void openNativeSettings("openMiuiAutoStartSettings")}>小米自启动</button>}
+        {status?.miui && <button className="secondary-button" onClick={() => void openNativeSettings("openMiuiPowerSettings")}>小米省电策略</button>}
+      </div>
+    </article>
+  );
+}
+
+function NativePermissionPrompt({
+  status,
+  onRefresh,
+  onClose,
+  onOpenReminders,
+}: {
+  status: NativePermissionStatus;
+  onRefresh: () => Promise<NativePermissionStatus | null>;
+  onClose: () => void;
+  onOpenReminders: () => void;
+}) {
+  return createPortal(
+    <div className="soft-modal-layer" role="dialog" aria-modal="true" onClick={onClose}>
+      <section className="permission-modal" onClick={(event) => event.stopPropagation()}>
+        <div className="permission-modal-head">
+          <div>
+            <span>系统提醒权限</span>
+            <strong>开启后闹钟才能在后台和锁屏生效</strong>
+          </div>
+          <button className="drawer-close" onClick={onClose}>×</button>
+        </div>
+        <NativePermissionChecklist status={status} onRefresh={onRefresh} compact />
+        <div className="permission-modal-actions">
+          <button className="secondary-button" onClick={onClose}>稍后</button>
+          <button className="primary-button" onClick={onOpenReminders}>去开启</button>
+        </div>
+      </section>
+    </div>,
+    document.body,
+  );
+}
+
+function buildNativePermissionRows(status: NativePermissionStatus | null) {
+  type PermissionRow = {
+    key: string;
+    title: string;
+    description: string;
+    ok: boolean;
+    method?: keyof Pick<
+      EventScheduleNativePlugin,
+      | "openSystemAlarmSettings"
+      | "openAppNotificationSettings"
+      | "openOverlayPermissionSettings"
+      | "openBatteryOptimizationSettings"
+      | "openMiuiPermissionEditor"
+      | "openMiuiAutoStartSettings"
+      | "openMiuiPowerSettings"
+    >;
+    manual?: boolean;
+  };
+  const value = status ?? {
+    microphone: false,
+    camera: false,
+    notifications: false,
+    exactAlarm: false,
+    fullScreenIntent: false,
+    overlay: false,
+    batteryUnrestricted: false,
+    miui: false,
+    miuiManualPermissions: false,
+    manufacturer: "",
+    sdk: 0,
+  };
+  const rows: PermissionRow[] = [
+    { key: "notifications", title: "通知权限", description: "用于普通提醒和系统闹钟通知。", ok: value.notifications, method: "openAppNotificationSettings" },
+    { key: "exactAlarm", title: "系统闹钟权限", description: "用于准时触发后台闹钟。", ok: value.exactAlarm, method: "openSystemAlarmSettings" },
+    { key: "fullScreenIntent", title: "全屏通知权限", description: "用于锁屏时弹出闹钟界面。", ok: value.fullScreenIntent, method: "openSystemAlarmSettings" },
+    { key: "overlay", title: "显示在其他应用上层", description: "用于小米等系统允许后台弹出界面。", ok: value.overlay, method: "openOverlayPermissionSettings" },
+    { key: "battery", title: "忽略电池优化", description: "避免省电策略拦截闹钟恢复。", ok: value.batteryUnrestricted, method: "openBatteryOptimizationSettings" },
+    { key: "camera", title: "相机权限", description: "用于拍照获取。", ok: value.camera },
+    { key: "microphone", title: "麦克风权限", description: "保留语音能力。", ok: value.microphone },
+  ];
+  if (value.miui) {
+    rows.splice(5, 0,
+      {
+        key: "miui-popup",
+        title: "小米后台弹出界面",
+        description: "在 MIUI 权限页中允许后台弹出和锁屏显示。",
+        ok: value.miuiManualPermissions,
+        method: "openMiuiPermissionEditor",
+        manual: true,
+      },
+      {
+        key: "miui-autostart",
+        title: "小米自启动",
+        description: "允许开机和后台恢复闹钟任务。",
+        ok: value.miuiManualPermissions,
+        method: "openMiuiAutoStartSettings",
+        manual: true,
+      },
+      {
+        key: "miui-power",
+        title: "小米无限制省电",
+        description: "在省电策略里选择无限制或不限制后台运行。",
+        ok: value.miuiManualPermissions,
+        method: "openMiuiPowerSettings",
+        manual: true,
+      },
+    );
+  }
+  return rows;
 }
 
 function ReminderRuleEditor({
