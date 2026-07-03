@@ -10,6 +10,7 @@ import android.content.pm.ActivityInfo;
 import android.media.MediaRecorder;
 import android.net.Uri;
 import android.os.Build;
+import android.os.PowerManager;
 import android.provider.Settings;
 import android.util.Base64;
 
@@ -198,6 +199,53 @@ public class EventScheduleNativePlugin extends Plugin {
         }
     }
 
+    @PluginMethod
+    public void openAppNotificationSettings(PluginCall call) {
+        try {
+            Intent intent;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                intent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, getContext().getPackageName());
+            } else {
+                intent = appDetailsIntent();
+            }
+            startSettingsActivity(intent);
+            call.resolve();
+        } catch (Exception error) {
+            openAppDetailsFallback(call, error, "Failed to open notification settings");
+        }
+    }
+
+    @PluginMethod
+    public void openOverlayPermissionSettings(PluginCall call) {
+        try {
+            Intent intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
+                .setData(Uri.parse("package:" + getContext().getPackageName()));
+            startSettingsActivity(intent);
+            call.resolve();
+        } catch (Exception error) {
+            openAppDetailsFallback(call, error, "Failed to open overlay settings");
+        }
+    }
+
+    @PluginMethod
+    public void openBatteryOptimizationSettings(PluginCall call) {
+        try {
+            PowerManager powerManager = (PowerManager) getContext().getSystemService(Context.POWER_SERVICE);
+            Intent intent;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !powerManager.isIgnoringBatteryOptimizations(getContext().getPackageName())) {
+                intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                    .setData(Uri.parse("package:" + getContext().getPackageName()));
+            } else {
+                intent = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+            }
+            startSettingsActivity(intent);
+            call.resolve();
+        } catch (Exception error) {
+            openAppDetailsFallback(call, error, "Failed to open battery settings");
+        }
+    }
+
     private void cancelKnownSystemAlarms() {
         scheduledAlarmIds.clear();
         scheduledAlarmIds.addAll(loadScheduledAlarmIds());
@@ -219,6 +267,25 @@ public class EventScheduleNativePlugin extends Plugin {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return true;
         NotificationManager notificationManager = (NotificationManager) getContext().getSystemService(Context.NOTIFICATION_SERVICE);
         return notificationManager.canUseFullScreenIntent();
+    }
+
+    private void startSettingsActivity(Intent intent) {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        getActivity().startActivity(intent);
+    }
+
+    private Intent appDetailsIntent() {
+        return new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+            .setData(Uri.parse("package:" + getContext().getPackageName()));
+    }
+
+    private void openAppDetailsFallback(PluginCall call, Exception originalError, String message) {
+        try {
+            startSettingsActivity(appDetailsIntent());
+            call.resolve();
+        } catch (Exception fallbackError) {
+            call.reject(message, originalError);
+        }
     }
 
     private String stringifyEventTitles(JSONArray array) {

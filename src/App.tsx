@@ -218,6 +218,9 @@ type EventScheduleNativePlugin = {
   scheduleSystemAlarms: (payload: { alarms: SystemAlarmPayload[] }) => Promise<{ scheduled: number; exactAllowed: boolean; fullScreenAllowed: boolean }>;
   cancelSystemAlarms: () => Promise<void>;
   openSystemAlarmSettings: () => Promise<void>;
+  openAppNotificationSettings: () => Promise<void>;
+  openOverlayPermissionSettings: () => Promise<void>;
+  openBatteryOptimizationSettings: () => Promise<void>;
 };
 
 type SystemAlarmPayload = {
@@ -1299,6 +1302,10 @@ function ReminderSettingsView({
     if (!isAndroidBuild || !Capacitor.isNativePlatform()) return;
     void EventScheduleNative.openSystemAlarmSettings().catch(() => undefined);
   };
+  const openNativeSettings = (method: "openAppNotificationSettings" | "openOverlayPermissionSettings" | "openBatteryOptimizationSettings") => {
+    if (!isAndroidBuild || !Capacitor.isNativePlatform()) return;
+    void EventScheduleNative[method]().catch(() => undefined);
+  };
 
   return (
     <section className="reminder-settings embedded-panel">
@@ -1422,7 +1429,19 @@ function ReminderSettingsView({
           </article>
           <button className="settings-menu-item" onClick={openSystemAlarmSettings}>
             <Settings size={19} />
-            <span>系统闹钟权限</span>
+            <span>系统闹钟 / 全屏通知权限</span>
+          </button>
+          <button className="settings-menu-item" onClick={() => openNativeSettings("openAppNotificationSettings")}>
+            <Settings size={19} />
+            <span>通知和锁屏显示权限</span>
+          </button>
+          <button className="settings-menu-item" onClick={() => openNativeSettings("openOverlayPermissionSettings")}>
+            <Settings size={19} />
+            <span>后台弹出界面权限</span>
+          </button>
+          <button className="settings-menu-item" onClick={() => openNativeSettings("openBatteryOptimizationSettings")}>
+            <Settings size={19} />
+            <span>后台运行 / 电池限制</span>
           </button>
         </div>
       )}
