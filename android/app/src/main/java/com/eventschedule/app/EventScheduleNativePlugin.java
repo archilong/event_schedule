@@ -1,11 +1,19 @@
 package com.eventschedule.app;
 
 import android.Manifest;
+import android.app.AlarmManager;
+import android.app.NotificationManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.media.MediaRecorder;
+import android.net.Uri;
 import android.os.Build;
+import android.provider.Settings;
 import android.util.Base64;
 
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
@@ -18,6 +26,10 @@ import com.getcapacitor.annotation.PermissionCallback;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 @CapacitorPlugin(
     name = "EventScheduleNative",
@@ -26,8 +38,12 @@ import java.io.IOException;
     }
 )
 public class EventScheduleNativePlugin extends Plugin {
+    private static final String ALARM_PREFS = "event_schedule_system_alarms";
+    private static final String ALARM_IDS = "alarm_ids";
+    private static final String ALARM_PAYLOADS = "alarm_payloads";
     private MediaRecorder recorder;
     private File outputFile;
+    private final List<Integer> scheduledAlarmIds = new ArrayList<>();
 
     @PluginMethod
     public void startRecording(PluginCall call) {
@@ -112,6 +128,198 @@ public class EventScheduleNativePlugin extends Plugin {
     public void lockPortrait(PluginCall call) {
         getActivity().setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
         call.resolve();
+    }
+
+    @PluginMethod
+    public void scheduleSystemAlarms(PluginCall call) {
+        JSArray alarms = call.getArray("alarms");
+        if (alarms == null) {
+            call.reject("alarms is required");
+            return;
+        }
+        cancelKnownSystemAlarms();
+        int scheduled = 0;
+        for (int index = 0; index < alarms.length(); index += 1) {
+            try {
+                JSObject alarm = JSObject.fromJSONObject(alarms.getJSONObject(index));
+                long at = alarm.getLong("at");
+                if (at <= System.currentTimeMillis()) continue;
+                int id = alarm.getInt("id");
+                Intent intent = new Intent(getContext(), SystemAlarmReceiver.class)
+                    .setAction(SystemAlarmReceiver.ACTION_SYSTEM_ALARM)
+                    .putExtra(SystemAlarmReceiver.EXTRA_ID, id)
+                    .putExtra(SystemAlarmReceiver.EXTRA_TITLE, alarm.getString("title"))
+                    .putExtra(SystemAlarmReceiver.EXTRA_BODY, alarm.getString("body"))
+                    .putExtra(SystemAlarmReceiver.EXTRA_EVENT_TITLES, stringifyEventTitles(alarm.optJSONArray("eventTitles")))
+                    .putExtra(SystemAlarmReceiver.EXTRA_SOUND, alarm.optBoolean("sound", true))
+                    .putExtra(SystemAlarmReceiver.EXTRA_VIBRATION, alarm.optBoolean("vibration", true))
+                    .putExtra(SystemAlarmReceiver.EXTRA_REPEATS_DAILY, alarm.optBoolean("repeatsDaily", false))
+                    .putExtra(SystemAlarmReceiver.EXTRA_AT, at);
+                SystemAlarmReceiver.schedule(getContext(), intent, at);
+                scheduledAlarmIds.add(id);
+                scheduled += 1;
+            } catch (Exception ignored) {
+                // Skip malformed alarm entries so one bad reminder does not cancel all reminders.
+            }
+        }
+        saveScheduledAlarmIds();
+        saveSystemAlarmPayloads(alarms);
+        JSObject result = new JSObject();
+        result.put("scheduled", scheduled);
+        result.put("exactAllowed", canScheduleExactAlarms());
+        result.put("fullScreenAllowed", canUseFullScreenIntent());
+        call.resolve(result);
+    }
+
+    @PluginMethod
+    public void cancelSystemAlarms(PluginCall call) {
+        cancelKnownSystemAlarms();
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void openSystemAlarmSettings(PluginCall call) {
+        try {
+            Intent intent;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !canScheduleExactAlarms()) {
+                intent = new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM)
+                    .setData(Uri.parse("package:" + getContext().getPackageName()));
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && !canUseFullScreenIntent()) {
+                intent = new Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT)
+                    .setData(Uri.parse("package:" + getContext().getPackageName()));
+            } else {
+                intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                    .setData(Uri.parse("package:" + getContext().getPackageName()));
+            }
+            getActivity().startActivity(intent);
+            call.resolve();
+        } catch (Exception error) {
+            call.reject("Failed to open alarm settings", error);
+        }
+    }
+
+    private void cancelKnownSystemAlarms() {
+        scheduledAlarmIds.clear();
+        scheduledAlarmIds.addAll(loadScheduledAlarmIds());
+        for (int id : scheduledAlarmIds) {
+            SystemAlarmReceiver.cancel(getContext(), id);
+        }
+        scheduledAlarmIds.clear();
+        saveScheduledAlarmIds();
+        clearSystemAlarmPayloads();
+    }
+
+    private boolean canScheduleExactAlarms() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true;
+        AlarmManager alarmManager = (AlarmManager) getContext().getSystemService(Context.ALARM_SERVICE);
+        return alarmManager.canScheduleExactAlarms();
+    }
+
+    private boolean canUseFullScreenIntent() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return true;
+        NotificationManager notificationManager = (NotificationManager) getContext().getSystemService(Context.NOTIFICATION_SERVICE);
+        return notificationManager.canUseFullScreenIntent();
+    }
+
+    private String stringifyEventTitles(JSONArray array) {
+        return array == null ? "[]" : array.toString();
+    }
+
+    private List<Integer> loadScheduledAlarmIds() {
+        List<Integer> ids = new ArrayList<>();
+        SharedPreferences preferences = getContext().getSharedPreferences(ALARM_PREFS, Context.MODE_PRIVATE);
+        String raw = preferences.getString(ALARM_IDS, "");
+        if (raw == null || raw.isEmpty()) return ids;
+        for (String part : raw.split(",")) {
+            try {
+                ids.add(Integer.parseInt(part));
+            } catch (NumberFormatException ignored) {
+                // Ignore corrupt entries.
+            }
+        }
+        return ids;
+    }
+
+    private void saveScheduledAlarmIds() {
+        StringBuilder builder = new StringBuilder();
+        for (int index = 0; index < scheduledAlarmIds.size(); index += 1) {
+            if (index > 0) builder.append(",");
+            builder.append(scheduledAlarmIds.get(index));
+        }
+        getContext().getSharedPreferences(ALARM_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(ALARM_IDS, builder.toString())
+            .apply();
+    }
+
+    private void saveSystemAlarmPayloads(JSArray alarms) {
+        getContext().getSharedPreferences(ALARM_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(ALARM_PAYLOADS, alarms.toString())
+            .apply();
+    }
+
+    private void clearSystemAlarmPayloads() {
+        getContext().getSharedPreferences(ALARM_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .remove(ALARM_PAYLOADS)
+            .apply();
+    }
+
+    public static void restoreSavedSystemAlarms(Context context) {
+        SharedPreferences preferences = context.getSharedPreferences(ALARM_PREFS, Context.MODE_PRIVATE);
+        String raw = preferences.getString(ALARM_PAYLOADS, "[]");
+        long now = System.currentTimeMillis();
+        try {
+            JSONArray alarms = new JSONArray(raw);
+            for (int index = 0; index < alarms.length(); index += 1) {
+                JSONObject alarm = alarms.getJSONObject(index);
+                long at = alarm.optLong("at", 0L);
+                boolean repeatsDaily = alarm.optBoolean("repeatsDaily", false);
+                while (repeatsDaily && at <= now) {
+                    at += 24L * 60L * 60L * 1000L;
+                    alarm.put("at", at);
+                }
+                if (at <= now) continue;
+                Intent intent = intentFromAlarmPayload(context, alarm, at);
+                SystemAlarmReceiver.schedule(context, intent, at);
+            }
+            preferences.edit().putString(ALARM_PAYLOADS, alarms.toString()).apply();
+        } catch (Exception ignored) {
+            preferences.edit().remove(ALARM_PAYLOADS).remove(ALARM_IDS).apply();
+        }
+    }
+
+    public static void updateSavedSystemAlarm(Context context, Intent nextIntent, long at) {
+        SharedPreferences preferences = context.getSharedPreferences(ALARM_PREFS, Context.MODE_PRIVATE);
+        String raw = preferences.getString(ALARM_PAYLOADS, "[]");
+        int id = nextIntent.getIntExtra(SystemAlarmReceiver.EXTRA_ID, 0);
+        try {
+            JSONArray alarms = new JSONArray(raw);
+            for (int index = 0; index < alarms.length(); index += 1) {
+                JSONObject alarm = alarms.getJSONObject(index);
+                if (alarm.optInt("id") == id) {
+                    alarm.put("at", at);
+                    preferences.edit().putString(ALARM_PAYLOADS, alarms.toString()).apply();
+                    return;
+                }
+            }
+        } catch (Exception ignored) {
+            // The next full scheduling pass will rebuild persisted alarms.
+        }
+    }
+
+    private static Intent intentFromAlarmPayload(Context context, JSONObject alarm, long at) {
+        return new Intent(context, SystemAlarmReceiver.class)
+            .setAction(SystemAlarmReceiver.ACTION_SYSTEM_ALARM)
+            .putExtra(SystemAlarmReceiver.EXTRA_ID, alarm.optInt("id"))
+            .putExtra(SystemAlarmReceiver.EXTRA_TITLE, alarm.optString("title"))
+            .putExtra(SystemAlarmReceiver.EXTRA_BODY, alarm.optString("body"))
+            .putExtra(SystemAlarmReceiver.EXTRA_EVENT_TITLES, alarm.optJSONArray("eventTitles") == null ? "[]" : alarm.optJSONArray("eventTitles").toString())
+            .putExtra(SystemAlarmReceiver.EXTRA_SOUND, alarm.optBoolean("sound", true))
+            .putExtra(SystemAlarmReceiver.EXTRA_VIBRATION, alarm.optBoolean("vibration", true))
+            .putExtra(SystemAlarmReceiver.EXTRA_REPEATS_DAILY, alarm.optBoolean("repeatsDaily", false))
+            .putExtra(SystemAlarmReceiver.EXTRA_AT, at);
     }
 
     private void beginRecording(PluginCall call) {

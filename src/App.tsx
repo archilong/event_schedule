@@ -215,6 +215,20 @@ type EventScheduleNativePlugin = {
   cancelRecording: () => Promise<void>;
   lockLandscape: () => Promise<void>;
   lockPortrait: () => Promise<void>;
+  scheduleSystemAlarms: (payload: { alarms: SystemAlarmPayload[] }) => Promise<{ scheduled: number; exactAllowed: boolean; fullScreenAllowed: boolean }>;
+  cancelSystemAlarms: () => Promise<void>;
+  openSystemAlarmSettings: () => Promise<void>;
+};
+
+type SystemAlarmPayload = {
+  id: number;
+  title: string;
+  body: string;
+  at: number;
+  eventTitles: string[];
+  sound: boolean;
+  vibration: boolean;
+  repeatsDaily?: boolean;
 };
 
 const EventScheduleNative = registerPlugin<EventScheduleNativePlugin>("EventScheduleNative");
@@ -1281,6 +1295,10 @@ function ReminderSettingsView({
   const updateAlarm = (patch: Partial<AlarmSettings>) => {
     onSettingsChange({ ...settings, alarm: { ...settings.alarm, ...patch } });
   };
+  const openSystemAlarmSettings = () => {
+    if (!isAndroidBuild || !Capacitor.isNativePlatform()) return;
+    void EventScheduleNative.openSystemAlarmSettings().catch(() => undefined);
+  };
 
   return (
     <section className="reminder-settings embedded-panel">
@@ -1402,6 +1420,10 @@ function ReminderSettingsView({
               </label>
             </div>
           </article>
+          <button className="settings-menu-item" onClick={openSystemAlarmSettings}>
+            <Settings size={19} />
+            <span>系统闹钟权限</span>
+          </button>
         </div>
       )}
     </section>
@@ -3887,9 +3909,10 @@ async function scheduleEventReminders(events: EventItem[], settings: ReminderSet
   try {
     const { LocalNotifications } = await import("@capacitor/local-notifications");
     const permission = await LocalNotifications.checkPermissions();
+    let notificationsAllowed = permission.display === "granted";
     if (permission.display !== "granted") {
       const requested = await LocalNotifications.requestPermissions();
-      if (requested.display !== "granted") return;
+      notificationsAllowed = requested.display === "granted";
     }
 
     const pending = await LocalNotifications.getPending();
@@ -3900,25 +3923,69 @@ async function scheduleEventReminders(events: EventItem[], settings: ReminderSet
       await LocalNotifications.cancel({ notifications: eventReminderIds.map((id) => ({ id })) });
     }
 
+    if (settings.alarm.enabled) {
+      await EventScheduleNative.cancelSystemAlarms().catch(() => undefined);
+      const alarms = buildSystemAlarmPayloads(events, settings);
+      if (alarms.length) {
+        await EventScheduleNative.scheduleSystemAlarms({ alarms }).catch(() => undefined);
+      }
+      return;
+    }
+
+    await EventScheduleNative.cancelSystemAlarms().catch(() => undefined);
+    if (!notificationsAllowed) return;
     const notifications = buildReminderNotifications(events, settings);
-    if (!notifications.length) return;
-    await LocalNotifications.schedule({ notifications });
+    if (notifications.length) {
+      await LocalNotifications.schedule({ notifications });
+    }
   } catch {
     // Notification permission or scheduling can fail on web previews and restricted Android builds.
   }
 }
 
+type ReminderPlan = {
+  id: number;
+  title: string;
+  body: string;
+  at: Date;
+  repeatsDaily?: boolean;
+  rule: ReminderRuleKey;
+  eventId?: string;
+  eventTitles: string[];
+};
+
 function buildReminderNotifications(events: EventItem[], settings: ReminderSettings) {
+  return buildReminderPlans(events, settings).map((plan) => ({
+    id: plan.id,
+    title: plan.title,
+    body: plan.body,
+    schedule: { at: plan.at, repeats: plan.repeatsDaily, every: plan.repeatsDaily ? "day" as const : undefined },
+    extra: buildReminderExtra(plan.eventTitles, {
+      ...(plan.eventId ? { eventId: plan.eventId } : {}),
+      rule: plan.rule,
+      alarm: false,
+    }),
+  })).slice(0, 64);
+}
+
+function buildSystemAlarmPayloads(events: EventItem[], settings: ReminderSettings): SystemAlarmPayload[] {
+  const alarm = settings.alarm;
+  if (!alarm.enabled) return [];
+  return buildReminderPlans(events, settings).map((plan) => ({
+    id: plan.id,
+    title: plan.title,
+    body: plan.body,
+    at: plan.at.getTime(),
+    eventTitles: plan.eventTitles,
+    sound: alarm.sound,
+    vibration: alarm.vibration,
+    repeatsDaily: plan.repeatsDaily,
+  })).slice(0, 64);
+}
+
+function buildReminderPlans(events: EventItem[], settings: ReminderSettings) {
   const now = Date.now();
-  const notifications: Array<{
-    id: number;
-    title: string;
-    body: string;
-    schedule: { at: Date; repeats?: boolean; every?: "day" };
-    extra?: Record<string, string | boolean>;
-    sound?: string;
-  }> = [];
-  const sound = settings.alarm.enabled && settings.alarm.sound ? "default" : undefined;
+  const plans: ReminderPlan[] = [];
   const rules: Array<{ key: Exclude<ReminderRuleKey, "overdueDaily" | "todayAgendaDaily">; label: string }> = [
     { key: "dueToday", label: "今天截止" },
     { key: "beforeOneDay", label: "明天截止" },
@@ -3940,13 +4007,13 @@ function buildReminderNotifications(events: EventItem[], settings: ReminderSetti
       const titles = agendaEvents.map((event) => event.title);
       const preview = titles.slice(0, 4).join("、");
       const more = titles.length > 4 ? ` 等 ${titles.length} 个` : "";
-      notifications.push({
+      plans.push({
         id: 900001 + offset,
         title: `${offset === 0 ? "今日" : `${day.getMonth() + 1}/${day.getDate()}`}任务提醒：${agendaEvents.length} 个事件`,
         body: `${preview}${more}`,
-        schedule: { at },
-        extra: buildReminderExtra(titles, { rule: "todayAgendaDaily", alarm: settings.alarm.enabled }),
-        sound,
+        at,
+        rule: "todayAgendaDaily",
+        eventTitles: titles,
       });
     }
   }
@@ -3961,13 +4028,14 @@ function buildReminderNotifications(events: EventItem[], settings: ReminderSetti
       if (!rule.enabled) continue;
       const at = reminderDateBeforeDeadline(deadline, rule.days, rule.time);
       if (at.getTime() <= now) continue;
-      notifications.push({
+      plans.push({
         id: reminderNotificationId(event.id, ruleInfo.key),
         title: `事件提醒：${event.title}`,
         body: `${ruleInfo.label}，截止时间 ${formatDateTime(event.deadline_at)}`,
-        schedule: { at },
-        extra: buildReminderExtra([event.title], { eventId: event.id, rule: ruleInfo.key, alarm: settings.alarm.enabled }),
-        sound,
+        at,
+        rule: ruleInfo.key,
+        eventId: event.id,
+        eventTitles: [event.title],
       });
     }
 
@@ -3975,18 +4043,20 @@ function buildReminderNotifications(events: EventItem[], settings: ReminderSetti
     if (overdueRule.enabled) {
       const firstOverdueAt = reminderDateAfterDeadline(deadline, overdueRule.days, overdueRule.time);
       const nextOverdueAt = nextDailyReminderDate(firstOverdueAt, overdueRule.time, now);
-      notifications.push({
+      plans.push({
         id: reminderNotificationId(event.id, "overdueDaily"),
         title: `逾期提醒：${event.title}`,
         body: `事件已逾期，请完成或删除。截止时间 ${formatDateTime(event.deadline_at)}`,
-        schedule: { at: nextOverdueAt, repeats: true, every: "day" },
-        extra: buildReminderExtra([event.title], { eventId: event.id, rule: "overdueDaily", alarm: settings.alarm.enabled }),
-        sound,
+        at: nextOverdueAt,
+        repeatsDaily: true,
+        rule: "overdueDaily",
+        eventId: event.id,
+        eventTitles: [event.title],
       });
     }
   }
 
-  return notifications.slice(0, 64);
+  return plans.slice(0, 64);
 }
 
 function buildReminderExtra(titles: string[], extra: Record<string, string | boolean>) {
