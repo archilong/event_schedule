@@ -2127,6 +2127,7 @@ function EventsView({
   const [quickFilter, setQuickFilter] = useState<EventQuickFilter>("active");
   const [sortMode, setSortMode] = useState<EventSortMode>("deadline");
   const [showCreate, setShowCreate] = useState(false);
+  const eventTagOptions = useMemo(() => buildTagOptions(tags, tagMap), [tags, tagMap]);
   const searchableEvents = events.filter((event) => {
     const matchesQuery = !query || event.title.toLowerCase().includes(query.toLowerCase()) || event.notes?.toLowerCase().includes(query.toLowerCase());
     const matchesTag = !tagFilter || event.tag_id === tagFilter;
@@ -2177,7 +2178,7 @@ function EventsView({
           </div>
           <select value={tagFilter} onChange={(event) => setTagFilter(event.target.value)}>
             <option value="">类型</option>
-            {buildTagOptions(tags, tagMap).map((tag) => <option key={tag.id} value={tag.id}>{formatTagName(tag, tagMap)}</option>)}
+            {eventTagOptions.map((tag) => <option key={tag.id} value={tag.id}>{formatTagName(tag, tagMap)}</option>)}
           </select>
           <select value={sortMode} onChange={(event) => setSortMode(event.target.value as EventSortMode)}>
             <option value="deadline">时间</option>
@@ -2198,16 +2199,39 @@ function EventsView({
         </div>
       </div>
       <div className="quick-filter-row" aria-label="事件快速筛选">
-        {quickFilters.map((filter) => (
+        <div className="event-status-chip-group">
+          {quickFilters.map((filter) => (
+            <button
+              key={filter.id}
+              className={quickFilter === filter.id ? "quick-filter-chip active" : "quick-filter-chip"}
+              onClick={() => setQuickFilter(filter.id)}
+            >
+              <span>{filter.label}</span>
+              <strong>{quickCounts[filter.id]}</strong>
+            </button>
+          ))}
+        </div>
+        <div className="event-tag-strip" aria-label="按标签筛选事件">
           <button
-            key={filter.id}
-            className={quickFilter === filter.id ? "quick-filter-chip active" : "quick-filter-chip"}
-            onClick={() => setQuickFilter(filter.id)}
+            className={!tagFilter ? "event-tag-button active" : "event-tag-button"}
+            onClick={() => setTagFilter("")}
+            title="全部标签"
           >
-            <span>{filter.label}</span>
-            <strong>{quickCounts[filter.id]}</strong>
+            <span className="event-tag-color all" />
+            <span>全部</span>
           </button>
-        ))}
+          {eventTagOptions.map((tag) => (
+            <button
+              className={tagFilter === tag.id ? "event-tag-button active" : "event-tag-button"}
+              key={tag.id}
+              onClick={() => setTagFilter(tag.id)}
+              title={formatTagName(tag, tagMap)}
+            >
+              <span className="event-tag-color" style={{ background: tag.color || "#8f98a8" }} />
+              <span>{tag.parent_id ? formatTagName(tag, tagMap) : tag.name}</span>
+            </button>
+          ))}
+        </div>
       </div>
       <div className="event-card-grid">
         {visibleEvents.map((event) => (
