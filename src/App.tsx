@@ -240,6 +240,30 @@ const appVersion = "1.2";
 const appVersionCode = 3;
 const isAndroidBuild = import.meta.env.MODE === "android";
 
+function CloudRefreshButton({ refresh, className = "" }: { refresh: () => Promise<void>; className?: string }) {
+  const [refreshing, setRefreshing] = useState(false);
+  const runRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await refresh();
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  return (
+    <button
+      className={`icon-button cloud-refresh-button ${className}`.trim()}
+      title="从云端同步事件"
+      aria-label="从云端同步事件"
+      onClick={() => void runRefresh()}
+      disabled={refreshing}
+    >
+      {refreshing ? <Loader2 className="spin" size={18} /> : <RotateCcw size={18} />}
+    </button>
+  );
+}
+
 function App() {
   const [authUser, setAuthUser] = useState<AuthUser | null>(() => getStoredAuthUser());
   const [authChecking, setAuthChecking] = useState(() => hasApiToken() && !getStoredAuthUser());
@@ -2162,6 +2186,7 @@ function EventsView({
           </select>
         </div>
         <div className="toolbar-actions events-toolbar-actions">
+          <CloudRefreshButton refresh={refresh} />
           <button className="secondary-button" onClick={onAiCreate}>
             <Sparkles size={18} />
             AI 创建
@@ -2676,10 +2701,13 @@ function CalendarView({
       <div className="calendar-day-agenda">
         <div className="calendar-agenda-head">
           <h3>{formatAgendaDate(selectedDate)}</h3>
-          <button className="secondary-button" onClick={() => setCreateDate(new Date(selectedDate))}>
-            <Plus size={16} />
-            创建
-          </button>
+          <div className="calendar-agenda-actions">
+            <CloudRefreshButton refresh={refresh} />
+            <button className="secondary-button" onClick={() => setCreateDate(new Date(selectedDate))}>
+              <Plus size={16} />
+              创建
+            </button>
+          </div>
         </div>
         <div className="calendar-agenda-list">
           {selectedEvents.map((event) => {
@@ -2844,6 +2872,7 @@ function GanttView({
             <option value="overdue">已逾期</option>
           </select>
         </div>
+        <CloudRefreshButton refresh={refresh} />
         <button className="secondary-button gantt-fullscreen-button" onClick={() => void toggleFullscreen()}>
           <Expand size={18} />
           {fullscreen ? "退出全屏" : "全屏横屏"}

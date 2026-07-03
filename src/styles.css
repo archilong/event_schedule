@@ -359,6 +359,22 @@ button {
   background: var(--hover);
 }
 
+.icon-button:disabled,
+.mini-button:disabled {
+  cursor: wait;
+  opacity: 0.68;
+}
+
+.cloud-refresh-button {
+  flex: 0 0 auto;
+  border-color: var(--line);
+  background: #fff;
+}
+
+.cloud-refresh-button:hover {
+  border-color: var(--line-strong);
+}
+
 .mini-button {
   width: 28px;
   height: 28px;
@@ -2175,6 +2191,13 @@ select {
   gap: 12px;
   align-items: center;
   padding-bottom: 8px;
+}
+
+.calendar-agenda-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex: 0 0 auto;
 }
 
 .calendar-agenda-head h3 {
