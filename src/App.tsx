@@ -2937,18 +2937,15 @@ function TagsView({
     if (!event.tag_id) continue;
     countByTag.set(event.tag_id, (countByTag.get(event.tag_id) ?? 0) + 1);
   }
-  const parentEventCount = (parent: Tag) => {
+  const eventsForParentTag = (parent: Tag) => {
     const childIds = new Set((childrenByParent.get(parent.id) ?? []).map((child) => child.id));
-    return visibleEvents.filter((event) => event.tag_id === parent.id || Boolean(event.tag_id && childIds.has(event.tag_id))).length;
+    return visibleEvents
+      .filter((event) => event.tag_id === parent.id || Boolean(event.tag_id && childIds.has(event.tag_id)))
+      .sort((left, right) => compareEvents(left, right, "deadline"));
   };
   const selectedParent = selectedParentId ? tags.find((tag) => tag.id === selectedParentId) ?? null : null;
   const selectedParentChildren = selectedParent ? childrenByParent.get(selectedParent.id) ?? [] : [];
-  const selectedParentTagIds = selectedParent ? new Set([selectedParent.id, ...selectedParentChildren.map((child) => child.id)]) : new Set<string>();
-  const selectedParentEvents = selectedParent
-    ? visibleEvents
-      .filter((event) => Boolean(event.tag_id && selectedParentTagIds.has(event.tag_id)))
-      .sort((left, right) => compareEvents(left, right, "deadline"))
-    : [];
+  const selectedParentEvents = selectedParent ? eventsForParentTag(selectedParent) : [];
 
   const createParent = async () => {
     if (!parentName.trim()) {
@@ -2983,16 +2980,39 @@ function TagsView({
     }
   };
 
+  const renderChildTagStrip = (parent: Tag, children: Tag[], className = "") => (
+    <div className={`tag-child-strip ${className}`.trim()} aria-label={`${parent.name} 的子标签`}>
+      {children.map((child) => (
+        <span className="tag-child-chip" key={child.id} title={`${parent.name}：${child.name}`}>
+          <span className="tag-dot" style={{ background: child.color || parent.color }} />
+          <span>{child.name} · {countByTag.get(child.id) ?? 0}</span>
+          <button
+            className="child-tag-delete"
+            title={`删除 ${parent.name}：${child.name}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              void deleteTag(child);
+            }}
+          >
+            <Trash2 size={12} />
+          </button>
+        </span>
+      ))}
+      {!children.length && <span className="tag-child-empty">暂无子标签</span>}
+    </div>
+  );
+
   return (
     <section className={embedded ? "tag-manager embedded-panel" : "tag-manager glass"}>
       {selectedParent ? (
         <div className="tag-events-page">
           <div className="settings-subpage-head tag-events-head">
             <button className="secondary-button" onClick={() => setSelectedParentId(null)}>返回标签</button>
-            <div>
+            <div className="tag-events-title">
               <h3>{selectedParent.name}</h3>
               <span>{selectedParentEvents.length} 个事件，包含子标签</span>
             </div>
+            {renderChildTagStrip(selectedParent, selectedParentChildren, "tag-events-child-strip")}
           </div>
           <div className="event-card-grid tag-event-card-grid">
             {selectedParentEvents.map((event) => (
@@ -3027,8 +3047,9 @@ function TagsView({
           <div className="tag-tree">
             {parents.map((parent) => {
               const children = childrenByParent.get(parent.id) ?? [];
+              const parentEvents = eventsForParentTag(parent);
               return (
-                <div className="tag-family" key={parent.id}>
+                <div className={`tag-family${activeParentId === parent.id ? " is-adding" : ""}`} key={parent.id}>
                   <div className="tag-family-head">
                     <button
                       className="tag-add-tile"
@@ -3043,8 +3064,9 @@ function TagsView({
                     </button>
                     <button className="tag-family-title" onClick={() => setSelectedParentId(parent.id)}>
                       <strong>{parent.name}</strong>
-                      <span>{children.length} 个子标签 · {parentEventCount(parent)} 个事件</span>
+                      <span>{children.length} 个子标签 · {parentEvents.length} 个事件</span>
                     </button>
+                    {renderChildTagStrip(parent, children, "tag-family-child-strip")}
                     <button className="mini-button danger tag-delete-button" title={`删除 ${parent.name}`} onClick={() => void deleteTag(parent)}>
                       <Trash2 size={15} />
                     </button>
@@ -3059,17 +3081,23 @@ function TagsView({
                       </button>
                     </div>
                   )}
-                  <div className="child-tags">
-                    {children.map((child) => (
-                      <span className="child-tag" key={child.id}>
-                        <span className="tag-dot" style={{ background: child.color || parent.color }} />
-                        <span>{parent.name}：{child.name} · {countByTag.get(child.id) ?? 0}</span>
-                        <button className="child-tag-delete" title={`删除 ${parent.name}：${child.name}`} onClick={() => void deleteTag(child)}>
-                          <Trash2 size={12} />
-                        </button>
-                      </span>
+                  <div
+                    className="tag-event-preview"
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`查看 ${parent.name} 下的全部事件`}
+                    onClick={() => setSelectedParentId(parent.id)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        setSelectedParentId(parent.id);
+                      }
+                    }}
+                  >
+                    {parentEvents.map((event) => (
+                      <span className="tag-event-preview-row" key={event.id}>{event.title}</span>
                     ))}
-                    {!children.length && <span className="muted">暂无子标签</span>}
+                    {!parentEvents.length && <span className="tag-event-preview-empty">暂无事件</span>}
                   </div>
                 </div>
               );
