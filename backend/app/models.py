@@ -64,6 +64,13 @@ class AuthSession(SQLModel, table=True):
     revoked_at: Optional[datetime] = Field(default=None, index=True)
 
 
+class AdminSession(SQLModel, table=True):
+    token: str = Field(primary_key=True)
+    username: str = Field(index=True)
+    created_at: datetime = Field(default_factory=utc_now)
+    revoked_at: Optional[datetime] = Field(default=None, index=True)
+
+
 class Tag(SQLModel, table=True):
     id: str = Field(default_factory=new_id, primary_key=True)
     user_id: str = Field(default="", foreign_key="user.id", index=True)

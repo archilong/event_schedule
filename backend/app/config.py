@@ -33,6 +33,7 @@ class Settings(BaseSettings):
     backup_git_repo: str = "https://github.com/archilong/event_schedule_basement.git"
     backup_git_branch: str = "data-backup"
     backup_git_token: str = ""
+    sqlite_busy_timeout_seconds: int = 30
     asr_model_path: str = "models/vosk-model-small-cn-0.22"
     admin_username: str = "admin"
     admin_password: str = ""

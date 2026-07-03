@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import re
 import secrets
+import asyncio
 from typing import Annotated, Optional
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile
@@ -11,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlmodel import Session, col, select
 
 from app.db import get_session, init_db
-from app.models import AuthSession, Event, EventStatus, ExtractionJob, ExtractionMethod, ModelProfile, Source, SourceType, Tag, User, utc_now
+from app.models import AdminSession, AuthSession, Event, EventStatus, ExtractionJob, ExtractionMethod, ModelProfile, Source, SourceType, Tag, User, utc_now
 from app.schemas import (
     AdminLoginResponse,
     AdminOverviewRead,
@@ -55,7 +56,6 @@ from app.config import get_settings
 
 SessionDep = Annotated[Session, Depends(get_session)]
 AUTH_TOKENS: dict[str, str] = {}
-ADMIN_TOKENS: set[str] = set()
 settings = get_settings()
 DEFAULT_ADMIN_PASSWORD = secrets.token_urlsafe(24)
 
@@ -154,14 +154,12 @@ def get_current_user(session: SessionDep, authorization: str | None = Header(def
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="请先登录")
     token = authorization.removeprefix("Bearer ").strip()
-    user_id = AUTH_TOKENS.get(token)
-    if not user_id:
-        auth_session = session.get(AuthSession, token)
-        if auth_session and auth_session.revoked_at is None:
-            user_id = auth_session.user_id
-            AUTH_TOKENS[token] = user_id
-    if not user_id:
+    auth_session = session.get(AuthSession, token)
+    if not auth_session or auth_session.revoked_at is not None:
+        AUTH_TOKENS.pop(token, None)
         raise HTTPException(status_code=401, detail="登录已失效")
+    user_id = auth_session.user_id
+    AUTH_TOKENS[token] = user_id
     user = session.get(User, user_id)
     if not user:
         raise HTTPException(status_code=401, detail="用户不存在")
@@ -171,13 +169,14 @@ def get_current_user(session: SessionDep, authorization: str | None = Header(def
 CurrentUser = Annotated[User, Depends(get_current_user)]
 
 
-def get_current_admin(authorization: str | None = Header(default=None)) -> str:
+def get_current_admin(session: SessionDep, authorization: str | None = Header(default=None)) -> str:
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="请先登录管理后台")
     token = authorization.removeprefix("Bearer ").strip()
-    if token not in ADMIN_TOKENS:
+    auth_session = session.get(AdminSession, token)
+    if not auth_session or auth_session.revoked_at is not None:
         raise HTTPException(status_code=401, detail="管理登录已失效")
-    return settings.admin_username
+    return auth_session.username
 
 
 CurrentAdmin = Annotated[str, Depends(get_current_admin)]
@@ -254,13 +253,14 @@ def change_password(payload: ChangePasswordRequest, session: SessionDep, user: C
 
 
 @app.post("/admin/api/login", response_model=AdminLoginResponse)
-def admin_login(payload: LoginRequest) -> AdminLoginResponse:
+def admin_login(payload: LoginRequest, session: SessionDep) -> AdminLoginResponse:
     username_ok = secrets.compare_digest(payload.username.strip(), settings.admin_username)
     password_ok = secrets.compare_digest(payload.password, _admin_password())
     if not username_ok or not password_ok:
         raise HTTPException(status_code=401, detail="管理员账号或密码错误")
     token = secrets.token_urlsafe(32)
-    ADMIN_TOKENS.add(token)
+    session.add(AdminSession(token=token, username=settings.admin_username))
+    session.commit()
     return AdminLoginResponse(token=token, username=settings.admin_username)
 
 
@@ -270,9 +270,14 @@ def admin_me(admin: CurrentAdmin) -> dict[str, str]:
 
 
 @app.post("/admin/api/logout")
-def admin_logout(authorization: str | None = Header(default=None)) -> dict[str, str]:
+def admin_logout(session: SessionDep, authorization: str | None = Header(default=None)) -> dict[str, str]:
     if authorization and authorization.startswith("Bearer "):
-        ADMIN_TOKENS.discard(authorization.removeprefix("Bearer ").strip())
+        token = authorization.removeprefix("Bearer ").strip()
+        auth_session = session.get(AdminSession, token)
+        if auth_session and auth_session.revoked_at is None:
+            auth_session.revoked_at = utc_now()
+            session.add(auth_session)
+            session.commit()
     return {"status": "ok"}
 
 
@@ -917,7 +922,7 @@ async def extract_document(
     content = await file.read()
     destination.write_bytes(content)
     try:
-        text = extract_text_from_file(destination)
+        text = await asyncio.to_thread(extract_text_from_file, destination)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

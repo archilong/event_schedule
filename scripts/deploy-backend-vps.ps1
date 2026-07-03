@@ -62,7 +62,8 @@ After=network.target
 Type=simple
 WorkingDirectory=$AppDir/backend
 EnvironmentFile=$AppDir/backend.env
-ExecStart=$AppDir/backend/.venv/bin/python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+Environment=WEB_CONCURRENCY=4
+ExecStart=$AppDir/backend/.venv/bin/python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers `${WEB_CONCURRENCY}
 Restart=always
 RestartSec=5
 

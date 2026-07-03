@@ -25,6 +25,7 @@ ENV APP_UPDATE_VERSION_CODE=3
 ENV APP_UPDATE_APK_URL=
 ENV APP_UPDATE_NOTES=Version_1.2_available
 ENV APP_UPDATE_REQUIRED=false
+ENV WEB_CONCURRENCY=4
 
 WORKDIR /app
 
@@ -44,4 +45,4 @@ RUN mkdir -p /data/uploads /app/models \
 
 EXPOSE 7860
 
-CMD ["sh", "-c", "python -m uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-7860}"]
+CMD ["sh", "-c", "python -m uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-7860} --workers ${WEB_CONCURRENCY:-4}"]

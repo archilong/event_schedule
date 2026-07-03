@@ -6,7 +6,8 @@ After=network.target
 Type=simple
 WorkingDirectory=/opt/event-schedule/backend
 EnvironmentFile=/opt/event-schedule/backend.env
-ExecStart=/opt/event-schedule/backend/.venv/bin/python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+Environment=WEB_CONCURRENCY=4
+ExecStart=/opt/event-schedule/backend/.venv/bin/python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers ${WEB_CONCURRENCY}
 Restart=always
 RestartSec=5
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shutil
 import subprocess
 import threading
@@ -21,6 +22,7 @@ from app.models import Event, ExtractionJob, ModelProfile, Source, SourceType, T
 
 logger = logging.getLogger(__name__)
 _backup_thread_started = False
+_backup_lock_handle = None
 
 
 @dataclass(frozen=True)
@@ -63,9 +65,42 @@ def start_backup_scheduler() -> None:
     settings = get_settings()
     if _backup_thread_started or not settings.backup_enabled:
         return
+    if not _acquire_backup_scheduler_lock(settings.backup_dir):
+        logger.info("Another worker already owns the scheduled backup loop")
+        return
     _backup_thread_started = True
     thread = threading.Thread(target=_backup_loop, name="event-schedule-backup", daemon=True)
     thread.start()
+
+
+def _acquire_backup_scheduler_lock(backup_dir: str) -> bool:
+    global _backup_lock_handle
+    lock_dir = Path(backup_dir)
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = lock_dir / ".scheduler.lock"
+    if os.name == "nt":
+        try:
+            _backup_lock_handle = lock_path.open("x")
+            _backup_lock_handle.write(str(os.getpid()))
+            _backup_lock_handle.flush()
+            return True
+        except FileExistsError:
+            return False
+
+    import fcntl
+
+    handle = lock_path.open("a+")
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        handle.close()
+        return False
+    handle.seek(0)
+    handle.truncate()
+    handle.write(str(os.getpid()))
+    handle.flush()
+    _backup_lock_handle = handle
+    return True
 
 
 def run_backup_once() -> BackupResult:

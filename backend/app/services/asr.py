@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import tempfile
 import wave
+import asyncio
 from functools import lru_cache
 from pathlib import Path
 
@@ -13,7 +14,7 @@ from app.config import get_settings
 
 async def transcribe_audio(path: Path, language: str = "zh") -> tuple[str, list[str]]:
     """Transcribe uploaded audio with the bundled offline Vosk model."""
-    return transcribe_audio_with_vosk(path, language)
+    return await asyncio.to_thread(transcribe_audio_with_vosk, path, language)
 
 
 def transcribe_audio_with_vosk(path: Path, language: str = "zh") -> tuple[str, list[str]]:

@@ -33,7 +33,8 @@ def seed_defaults(session: Session) -> None:
     users = session.exec(select(User)).all()
     for user in users:
         seed_user_workspace(session, user)
-    session.commit()
+    if session.new or session.dirty or session.deleted:
+        session.commit()
 
 
 def seed_user_workspace(session: Session, user: User) -> None:
