@@ -295,6 +295,43 @@ class ModelProfileRead(BaseModel):
     updated_at: datetime
 
 
+class ButlerConversationCreate(BaseModel):
+    title: str = Field(default="新对话", max_length=80)
+
+
+class ButlerConversationRead(BaseModel):
+    id: str
+    title: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class ButlerMessageCreate(BaseModel):
+    content: str = Field(min_length=1, max_length=4000)
+    model_profile_id: Optional[str] = None
+
+
+class ButlerMessageRead(BaseModel):
+    id: str
+    conversation_id: str
+    role: str
+    content: str
+    model_profile_id: Optional[str]
+    created_at: datetime
+
+
+class ButlerChatResponse(BaseModel):
+    conversation: ButlerConversationRead
+    user_message: ButlerMessageRead
+    assistant_message: ButlerMessageRead
+    warnings: list[str] = Field(default_factory=list)
+    referenced_event_count: int = 0
+
+
+class ButlerSuggestionsRead(BaseModel):
+    questions: list[str] = Field(default_factory=list)
+
+
 class AdminUserDetailRead(AdminUserSummaryRead):
     recent_events: list[EventRead] = Field(default_factory=list)
     tags: list[TagRead] = Field(default_factory=list)

@@ -161,6 +161,25 @@ class ModelProfile(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=utc_now)
 
 
+class ButlerConversation(SQLModel, table=True):
+    id: str = Field(default_factory=new_id, primary_key=True)
+    user_id: str = Field(foreign_key="user.id", index=True)
+    title: str = Field(default="新对话", index=True)
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now, index=True)
+
+
+class ButlerMessage(SQLModel, table=True):
+    id: str = Field(default_factory=new_id, primary_key=True)
+    conversation_id: str = Field(foreign_key="butlerconversation.id", index=True)
+    user_id: str = Field(foreign_key="user.id", index=True)
+    role: str = Field(index=True)
+    content: str = Field(sa_column=Column(Text))
+    model_profile_id: Optional[str] = Field(default=None, index=True)
+    metadata_json: str = Field(default="{}", sa_column=Column(Text))
+    created_at: datetime = Field(default_factory=utc_now, index=True)
+
+
 class ExtractionJob(SQLModel, table=True):
     id: str = Field(default_factory=new_id, primary_key=True)
     source_id: str = Field(foreign_key="source.id", index=True)

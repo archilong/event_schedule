@@ -52,6 +52,9 @@ public class EventScheduleNativePlugin extends Plugin {
     private static final String ALARM_PREFS = "event_schedule_system_alarms";
     private static final String ALARM_IDS = "alarm_ids";
     private static final String ALARM_PAYLOADS = "alarm_payloads";
+    private static final String APK_DOWNLOAD_PROGRESS_EVENT = "apkDownloadProgress";
+    private static final long APK_DOWNLOAD_PROGRESS_INTERVAL_MS = 250L;
+    private static final long MAX_APK_SIZE_BYTES = 250L * 1024L * 1024L;
     private MediaRecorder recorder;
     private File outputFile;
     private final List<Integer> scheduledAlarmIds = new ArrayList<>();
@@ -354,7 +357,7 @@ public class EventScheduleNativePlugin extends Plugin {
         new Thread(() -> {
             File apkFile = null;
             try {
-                apkFile = downloadApk(sourceUrl);
+                apkFile = downloadApk(sourceUrl, this::emitApkDownloadProgress);
                 File finalApkFile = apkFile;
                 getActivity().runOnUiThread(() -> {
                     try {
@@ -439,7 +442,7 @@ public class EventScheduleNativePlugin extends Plugin {
         return getContext().getPackageManager().canRequestPackageInstalls();
     }
 
-    private File downloadApk(String sourceUrl) throws IOException {
+    private File downloadApk(String sourceUrl, ApkDownloadProgressListener progressListener) throws IOException {
         File directory = new File(getContext().getCacheDir(), "app-updates");
         if (!directory.exists() && !directory.mkdirs()) {
             throw new IOException("Failed to create update directory");
@@ -459,20 +462,36 @@ public class EventScheduleNativePlugin extends Plugin {
             if (responseCode < 200 || responseCode >= 300) {
                 throw new IOException("APK server returned HTTP " + responseCode);
             }
+            long totalBytes = connection.getContentLengthLong();
+            if (totalBytes > MAX_APK_SIZE_BYTES) {
+                throw new IOException("APK is too large");
+            }
+            progressListener.onProgress(0L, totalBytes, totalBytes > 0L ? 0 : -1);
             try (
                 BufferedInputStream input = new BufferedInputStream(connection.getInputStream());
                 BufferedOutputStream output = new BufferedOutputStream(new FileOutputStream(apkFile))
             ) {
                 byte[] buffer = new byte[32 * 1024];
-                long total = 0;
+                long downloadedBytes = 0L;
+                long lastProgressAt = System.currentTimeMillis();
+                int lastPercent = totalBytes > 0L ? 0 : -1;
                 int read;
                 while ((read = input.read(buffer)) >= 0) {
-                    total += read;
-                    if (total > 250L * 1024L * 1024L) {
+                    downloadedBytes += read;
+                    if (downloadedBytes > MAX_APK_SIZE_BYTES) {
                         throw new IOException("APK is too large");
                     }
                     output.write(buffer, 0, read);
+
+                    int percent = calculateDownloadPercent(downloadedBytes, totalBytes);
+                    long now = System.currentTimeMillis();
+                    if (percent != lastPercent || now - lastProgressAt >= APK_DOWNLOAD_PROGRESS_INTERVAL_MS) {
+                        progressListener.onProgress(downloadedBytes, totalBytes, percent);
+                        lastPercent = percent;
+                        lastProgressAt = now;
+                    }
                 }
+                progressListener.onProgress(downloadedBytes, totalBytes > 0L ? totalBytes : downloadedBytes, 100);
             }
         } catch (IOException error) {
             apkFile.delete();
@@ -485,6 +504,23 @@ public class EventScheduleNativePlugin extends Plugin {
             throw new IOException("Downloaded APK is empty");
         }
         return apkFile;
+    }
+
+    private int calculateDownloadPercent(long downloadedBytes, long totalBytes) {
+        if (totalBytes <= 0L) return -1;
+        return (int) Math.min(100L, downloadedBytes * 100L / totalBytes);
+    }
+
+    private void emitApkDownloadProgress(long downloadedBytes, long totalBytes, int percent) {
+        JSObject progress = new JSObject();
+        progress.put("downloadedBytes", downloadedBytes);
+        progress.put("totalBytes", totalBytes);
+        progress.put("percent", percent);
+        getActivity().runOnUiThread(() -> notifyListeners(APK_DOWNLOAD_PROGRESS_EVENT, progress));
+    }
+
+    private interface ApkDownloadProgressListener {
+        void onProgress(long downloadedBytes, long totalBytes, int percent);
     }
 
     private void launchApkInstaller(File apkFile) {

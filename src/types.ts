@@ -71,6 +71,30 @@ export interface ModelProfile {
   updated_at: string;
 }
 
+export interface ButlerConversation {
+  id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ButlerMessage {
+  id: string;
+  conversation_id: string;
+  role: "user" | "assistant";
+  content: string;
+  model_profile_id: string | null;
+  created_at: string;
+}
+
+export interface ButlerChatResponse {
+  conversation: ButlerConversation;
+  user_message: ButlerMessage;
+  assistant_message: ButlerMessage;
+  warnings: string[];
+  referenced_event_count: number;
+}
+
 export interface Draft {
   title: string;
   issued_at: string | null;

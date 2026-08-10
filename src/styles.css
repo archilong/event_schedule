@@ -436,6 +436,308 @@ button {
   overflow: hidden;
 }
 
+.butler-panel {
+  display: grid;
+  grid-template-columns: 230px minmax(0, 1fr);
+  height: var(--module-height);
+  min-height: 0;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.butler-history {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-right: 1px solid var(--line);
+  background: var(--sidebar);
+}
+
+.butler-history-head,
+.butler-chat-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 58px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.butler-history-head > div,
+.butler-chat-head > div {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.butler-chat-head > div > div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.butler-chat-head span {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.butler-conversation-list {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 0;
+  padding: 8px;
+  overflow: auto;
+}
+
+.butler-conversation-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 30px;
+  align-items: center;
+  gap: 3px;
+}
+
+.butler-conversation {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  padding: 9px;
+  border: 0;
+  border-radius: 6px;
+  color: var(--ink);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.butler-conversation:hover,
+.butler-conversation.active {
+  background: var(--hover);
+}
+
+.butler-conversation span,
+.butler-conversation small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.butler-conversation small,
+.butler-history-empty {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.butler-conversation-delete {
+  opacity: 0;
+}
+
+.butler-conversation-row:hover .butler-conversation-delete,
+.butler-conversation-row:focus-within .butler-conversation-delete {
+  opacity: 1;
+}
+
+.butler-history-empty {
+  padding: 12px 9px;
+}
+
+.butler-chat {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  min-width: 0;
+  min-height: 0;
+  background: var(--panel);
+}
+
+.butler-messages {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+  padding: 20px clamp(16px, 4vw, 54px);
+  overflow: auto;
+}
+
+.butler-welcome {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 13px;
+  min-height: 300px;
+  text-align: center;
+}
+
+.butler-welcome h2 {
+  margin: 0;
+  font-size: 22px;
+  letter-spacing: 0;
+}
+
+.butler-suggestions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  width: min(620px, 100%);
+}
+
+.butler-suggestions button {
+  min-height: 46px;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: var(--ink);
+  background: var(--panel);
+  text-align: left;
+  cursor: pointer;
+}
+
+.butler-suggestions button:hover {
+  border-color: var(--line-strong);
+  background: var(--hover);
+}
+
+.butler-message {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr);
+  align-items: start;
+  gap: 9px;
+  width: min(760px, 92%);
+}
+
+.butler-message.user {
+  align-self: flex-end;
+  grid-template-columns: minmax(0, 1fr) 30px;
+}
+
+.butler-message.user > span {
+  grid-column: 2;
+  grid-row: 1;
+  background: var(--blue);
+  color: #fff;
+}
+
+.butler-message > span {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  color: var(--ink);
+  background: var(--sidebar);
+  font-size: 11px;
+}
+
+.butler-message p {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.butler-message.user p {
+  grid-column: 1;
+  grid-row: 1;
+  border-color: rgba(47, 128, 237, 0.22);
+  background: rgba(47, 128, 237, 0.08);
+}
+
+.butler-message.pending p {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--muted);
+}
+
+.butler-inline-message {
+  margin: 0 16px 6px;
+}
+
+.butler-composer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 42px;
+  align-items: end;
+  gap: 8px;
+  padding: 11px 14px 14px;
+  border-top: 1px solid var(--line);
+}
+
+.butler-composer textarea {
+  width: 100%;
+  min-height: 46px;
+  max-height: 120px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  color: var(--ink);
+  background: var(--panel);
+  outline: 0;
+}
+
+.butler-composer textarea:focus {
+  border-color: var(--blue);
+}
+
+.butler-composer .primary-button {
+  width: 42px;
+  min-width: 42px;
+  height: 42px;
+  padding: 0;
+}
+
+@media (max-width: 760px) {
+  .butler-panel {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .butler-history {
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .butler-history-head {
+    min-height: 48px;
+  }
+
+  .butler-conversation-list {
+    flex-direction: row;
+    flex: 0 0 auto;
+    padding: 6px 8px;
+    overflow-x: auto;
+  }
+
+  .butler-conversation-row {
+    flex: 0 0 150px;
+    grid-template-columns: minmax(0, 1fr) 28px;
+  }
+
+  .butler-conversation-delete {
+    opacity: 1;
+  }
+
+  .butler-messages {
+    padding: 14px 10px;
+  }
+
+  .butler-suggestions {
+    grid-template-columns: 1fr;
+  }
+}
+
 .ai-panel,
 .draft-panel,
 .timeline-panel,
@@ -1716,6 +2018,37 @@ select {
   line-height: 1.6;
 }
 
+.app-update-progress {
+  display: grid;
+  gap: 7px;
+  width: 100%;
+  padding: 11px 0 2px;
+}
+
+.app-update-progress > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.app-update-progress progress {
+  width: 100%;
+  height: 9px;
+  accent-color: var(--blue);
+}
+
+.app-update-progress small {
+  color: var(--muted);
+}
+
+.event-cancel-button {
+  width: auto;
+  min-width: 58px;
+  padding: 0 9px;
+  gap: 5px;
+}
+
 .reminder-rule-list {
   display: grid;
   gap: 10px;
@@ -2225,6 +2558,13 @@ select {
 .calendar-appbar h2 {
   margin: 0;
   font-size: 22px;
+}
+
+.calendar-gantt-entry {
+  flex: 0 0 auto;
+  min-height: 36px;
+  padding: 0 10px;
+  gap: 6px;
 }
 
 .calendar-app-actions,

@@ -19,11 +19,13 @@ import {
   ListChecks,
   Loader2,
   Download,
+  MessageCircle,
   Mic,
   Pencil,
   Plus,
   RotateCcw,
   Search,
+  Send,
   Settings,
   LogOut,
   Sparkles,
@@ -39,9 +41,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { API_REQUEST_ACTIVITY_EVENT, api, getStoredAuthUser, hasApiToken, isAuthError, setApiToken } from "./api";
 import { cacheSourceImageFile, loadSourceImageBlob } from "./sourceImageCache";
-import type { AppUpdateInfo, AuthUser, Draft, EventItem, ExtractResponse, ModelProfile, Priority, Source, Stats, Tag } from "./types";
+import type { AppUpdateInfo, AuthUser, ButlerConversation, ButlerMessage, Draft, EventItem, ExtractResponse, ModelProfile, Priority, Source, Stats, Tag } from "./types";
 
-type View = "inbox" | "events" | "calendar" | "gantt" | "settings";
+type View = "inbox" | "events" | "calendar" | "gantt" | "butler" | "settings";
 type SettingsTab = "tags" | "archive" | "user" | "options" | "reminders";
 type SettingsSection = SettingsTab | null;
 type ThemeMode = "light" | "deep";
@@ -70,7 +72,7 @@ type NativePermissionStatus = {
   sdk: number;
 };
 
-type PrimaryView = Exclude<View, "settings">;
+type PrimaryView = Exclude<View, "settings" | "gantt">;
 type FeatureVisibility = Record<PrimaryView, boolean>;
 type NavItem = { id: View; label: string; icon: ComponentType<{ size?: number }> };
 
@@ -78,16 +80,23 @@ const navItems: NavItem[] = [
   { id: "inbox", label: "AI 收集箱", icon: Sparkles },
   { id: "events", label: "事件总览", icon: ListChecks },
   { id: "calendar", label: "事件日历", icon: CalendarDays },
-  { id: "gantt", label: "甘特图", icon: ChartNoAxesGantt },
+  { id: "butler", label: "事件管家", icon: MessageCircle },
   { id: "settings", label: "设置", icon: Settings },
 ];
 
-const primaryViews: PrimaryView[] = ["inbox", "events", "calendar", "gantt"];
+const featureItems: Array<NavItem & { id: PrimaryView }> = [
+  { id: "inbox", label: "AI 收集箱", icon: Sparkles },
+  { id: "events", label: "事件总览", icon: ListChecks },
+  { id: "calendar", label: "事件日历", icon: CalendarDays },
+  { id: "butler", label: "事件管家", icon: MessageCircle },
+];
+
+const primaryViews: PrimaryView[] = ["inbox", "events", "calendar", "butler"];
 const defaultFeatureVisibility: FeatureVisibility = {
   inbox: true,
   events: true,
   calendar: true,
-  gantt: true,
+  butler: true,
 };
 
 const defaultReminderSettings: ReminderSettings = {
@@ -242,6 +251,16 @@ type EventScheduleNativePlugin = {
   openMiuiPowerSettings: () => Promise<void>;
   openInstallPermissionSettings: () => Promise<void>;
   downloadAndInstallApk: (payload: { url: string }) => Promise<{ installerOpened: boolean }>;
+  addListener: (
+    eventName: "apkDownloadProgress",
+    listener: (progress: ApkDownloadProgress) => void,
+  ) => Promise<{ remove: () => Promise<void> }>;
+};
+
+type ApkDownloadProgress = {
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
 };
 
 type SystemAlarmPayload = {
@@ -583,7 +602,10 @@ function App() {
 
   useEffect(() => {
     window.localStorage.setItem("event_schedule_features", JSON.stringify(featureVisibility));
-    if (view !== "settings" && !featureVisibility[view]) {
+    if (view !== "settings" && view !== "gantt" && !featureVisibility[view]) {
+      setView(primaryViews.find((id) => featureVisibility[id]) ?? "settings");
+    }
+    if (view === "gantt" && !featureVisibility.calendar) {
       setView(primaryViews.find((id) => featureVisibility[id]) ?? "settings");
     }
   }, [featureVisibility, view]);
@@ -710,10 +732,13 @@ function App() {
 
   const tagMap = useMemo(() => new Map(tags.map((tag) => [tag.id, tag])), [tags]);
   const activeTags = useMemo(() => tags.filter((tag) => !tag.deleted_at), [tags]);
-  const defaultModel = models.find((model) => model.is_default) ?? models[0];
-  const showStats = view !== "calendar" && view !== "settings";
+  const defaultModel = models.find((model) => model.is_default && model.api_key_configured)
+    ?? models.find((model) => model.api_key_configured)
+    ?? models.find((model) => model.is_default)
+    ?? models[0];
+  const showStats = view !== "calendar" && view !== "gantt" && view !== "butler" && view !== "settings";
   const visibleNavItems = useMemo(
-    () => navItems.filter((item) => item.id === "settings" || featureVisibility[item.id]),
+    () => navItems.filter((item) => item.id === "settings" || (item.id !== "gantt" && featureVisibility[item.id])),
     [featureVisibility],
   );
   const openStatsEventList = (title: string, filteredEvents: EventItem[]) => {
@@ -818,8 +843,9 @@ function App() {
             requestConfirm={setConfirmAction}
           />
         )}
-        {view === "calendar" && <CalendarView events={events} tags={activeTags} tagMap={tagMap} onSelect={setSelectedEvent} refresh={refresh} onEventCreated={upsertEvent} />}
-        {view === "gantt" && <GanttView events={events} tags={activeTags} tagMap={tagMap} onSelect={setSelectedEvent} refresh={refresh} onEventChanged={upsertEvent} />}
+        {view === "calendar" && <CalendarView events={events} tags={activeTags} tagMap={tagMap} onSelect={setSelectedEvent} refresh={refresh} onEventCreated={upsertEvent} onOpenGantt={() => setView("gantt")} />}
+        {view === "gantt" && <GanttView events={events} tags={activeTags} tagMap={tagMap} onSelect={setSelectedEvent} refresh={refresh} onEventChanged={upsertEvent} onBackToCalendar={() => setView("calendar")} />}
+        {view === "butler" && <EventButlerView models={models} />}
         {view === "settings" && (
           <SettingsView
             activeSection={settingsSection}
@@ -1433,7 +1459,7 @@ function OptionsSettingsView({
     { id: "light", label: "浅色" },
     { id: "deep", label: "深色" },
   ];
-  const primaryItems = navItems.filter((item): item is NavItem & { id: PrimaryView } => item.id !== "settings");
+  const primaryItems = featureItems;
 
   const toggleFeature = (id: PrimaryView) => {
     const enabledCount = primaryViews.filter((viewId) => featureVisibility[viewId]).length;
@@ -1660,6 +1686,7 @@ function AppUpdateSettingsView() {
   const [update, setUpdate] = useState<AppUpdateInfo | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [pendingInstallUrl, setPendingInstallUrl] = useState<string | null>(null);
+  const [downloadProgress, setDownloadProgress] = useState<ApkDownloadProgress | null>(null);
   const installAttemptRef = useRef(false);
 
   const checkUpdate = async () => {
@@ -1684,13 +1711,17 @@ function AppUpdateSettingsView() {
     if (installAttemptRef.current) return;
     installAttemptRef.current = true;
     setInstalling(true);
+    setDownloadProgress({ downloadedBytes: 0, totalBytes: -1, percent: -1 });
     setMessage("正在下载安装包…");
+    let progressHandle: { remove: () => Promise<void> } | null = null;
     try {
+      progressHandle = await EventScheduleNative.addListener("apkDownloadProgress", setDownloadProgress);
       const result = await EventScheduleNative.downloadAndInstallApk({ url });
       setMessage(result.installerOpened ? "安装界面已打开，请确认安装" : "安装包已下载");
     } catch (err) {
       setMessage(err instanceof Error ? err.message : "下载安装失败");
     } finally {
+      await progressHandle?.remove().catch(() => undefined);
       installAttemptRef.current = false;
       setInstalling(false);
     }
@@ -1752,6 +1783,23 @@ function AppUpdateSettingsView() {
           </div>
           {update.notes && <p>{update.notes}</p>}
           {update.required && <p className="warning-line">此版本为必要更新，请尽快安装。</p>}
+          {installing && downloadProgress && (
+            <div className="app-update-progress" aria-live="polite">
+              <div>
+                <span>正在下载</span>
+                <strong>{downloadProgress.percent >= 0 ? `${downloadProgress.percent}%` : formatDownloadBytes(downloadProgress.downloadedBytes)}</strong>
+              </div>
+              <progress
+                max={100}
+                value={downloadProgress.percent >= 0 ? downloadProgress.percent : undefined}
+                aria-label="安装包下载进度"
+              />
+              <small>
+                {formatDownloadBytes(downloadProgress.downloadedBytes)}
+                {downloadProgress.totalBytes > 0 ? ` / ${formatDownloadBytes(downloadProgress.totalBytes)}` : ""}
+              </small>
+            </div>
+          )}
           {update.has_update && (
             <button className="primary-button" onClick={() => void installUpdate()} disabled={!update.apk_url || installing}>
               {installing ? <Loader2 className="spin" size={18} /> : <Download size={18} />}
@@ -1763,6 +1811,277 @@ function AppUpdateSettingsView() {
       {message && <p className="inline-message">{message}</p>}
     </section>
   );
+}
+
+function formatDownloadBytes(bytes: number) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 MB";
+  return `${(bytes / (1024 * 1024)).toFixed(bytes >= 10 * 1024 * 1024 ? 1 : 2)} MB`;
+}
+
+const butlerSuggestionFallback = [
+  "给我事件安排的建议",
+  "我的学习计划需要如何进行？",
+  "帮我找出最近最紧急的事件",
+  "我今天应该先做什么？",
+  "帮我制定本周的执行顺序",
+  "哪些事件可能会逾期？",
+  "帮我平衡工作、学习和生活安排",
+  "把大任务拆成今天可以开始的小步骤",
+  "分析我最近的任务负担是否合理",
+  "根据截止时间给我一份复习计划",
+  "我有哪些已经完成的阶段性成果？",
+  "如何减少拖延并按时完成这些事件？",
+];
+
+function EventButlerView({ models }: { models: ModelProfile[] }) {
+  const [conversations, setConversations] = useState<ButlerConversation[]>([]);
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<ButlerMessage[]>([]);
+  const [suggestions, setSuggestions] = useState<string[]>(butlerSuggestionFallback);
+  const [input, setInput] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [sending, setSending] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const defaultModel = models.find((model) => model.is_default && model.api_key_configured)
+    ?? models.find((model) => model.api_key_configured)
+    ?? models.find((model) => model.is_default)
+    ?? models[0];
+  const canChat = Boolean(defaultModel?.api_key_configured);
+  const visibleSuggestions = useMemo(() => pickDailyButlerSuggestions(suggestions), [suggestions]);
+
+  useEffect(() => {
+    let active = true;
+    const load = async () => {
+      setLoading(true);
+      try {
+        const [items, suggestionResult] = await Promise.all([
+          api.butlerConversations(),
+          api.butlerSuggestions().catch(() => ({ questions: butlerSuggestionFallback })),
+        ]);
+        if (!active) return;
+        setConversations(items);
+        setSuggestions(suggestionResult.questions.length >= 4 ? suggestionResult.questions : butlerSuggestionFallback);
+        setActiveConversationId((current) => current && items.some((item) => item.id === current) ? current : items[0]?.id ?? null);
+      } catch (error) {
+        if (active) setMessage(error instanceof Error ? error.message : "事件管家加载失败");
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+    void load();
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    if (!activeConversationId) {
+      setMessages([]);
+      return () => { active = false; };
+    }
+    setLoading(true);
+    void api.butlerMessages(activeConversationId)
+      .then((items) => { if (active) setMessages(items); })
+      .catch((error) => { if (active) setMessage(error instanceof Error ? error.message : "对话记录加载失败"); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [activeConversationId]);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [messages, sending]);
+
+  const startConversation = async () => {
+    if (creating) return null;
+    setCreating(true);
+    setMessage(null);
+    try {
+      const created = await api.createButlerConversation();
+      setConversations((current) => [created, ...current]);
+      setActiveConversationId(created.id);
+      setMessages([]);
+      return created;
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "新建对话失败");
+      return null;
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const sendQuestion = async (preset?: string) => {
+    const content = (preset ?? input).trim();
+    if (!content || sending) return;
+    setSending(true);
+    setMessage(null);
+    if (!preset) setInput("");
+    let conversationId = activeConversationId;
+    if (!conversationId) {
+      const created = await startConversation();
+      conversationId = created?.id ?? null;
+    }
+    if (!conversationId) {
+      setSending(false);
+      return;
+    }
+    const temporaryId = `pending-${Date.now()}`;
+    const temporaryMessage: ButlerMessage = {
+      id: temporaryId,
+      conversation_id: conversationId,
+      role: "user",
+      content,
+      model_profile_id: defaultModel?.id ?? null,
+      created_at: new Date().toISOString(),
+    };
+    setMessages((current) => [...current, temporaryMessage]);
+    try {
+      const result = await api.sendButlerMessage(conversationId, content, defaultModel?.id);
+      setMessages((current) => [
+        ...current.filter((item) => item.id !== temporaryId),
+        result.user_message,
+        result.assistant_message,
+      ]);
+      setConversations((current) => [
+        result.conversation,
+        ...current.filter((item) => item.id !== result.conversation.id),
+      ]);
+      if (result.warnings.length) setMessage(result.warnings.join("；"));
+    } catch (error) {
+      setMessages((current) => current.filter((item) => item.id !== temporaryId));
+      setMessage(error instanceof Error ? error.message : "事件管家暂时无法回答");
+      if (!preset) setInput(content);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const deleteConversation = async (conversation: ButlerConversation) => {
+    if (deletingId || !window.confirm(`确认删除对话「${conversation.title}」？`)) return;
+    setDeletingId(conversation.id);
+    setMessage(null);
+    try {
+      await api.deleteButlerConversation(conversation.id);
+      const remaining = conversations.filter((item) => item.id !== conversation.id);
+      setConversations(remaining);
+      if (activeConversationId === conversation.id) {
+        setActiveConversationId(remaining[0]?.id ?? null);
+        setMessages([]);
+      }
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "删除对话失败");
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  return (
+    <section className="butler-panel glass">
+      <aside className="butler-history">
+        <div className="butler-history-head">
+          <div>
+            <MessageCircle size={19} />
+            <strong>事件管家</strong>
+          </div>
+          <button className="icon-button" title="新建对话" onClick={() => void startConversation()} disabled={creating}>
+            {creating ? <Loader2 className="spin" size={18} /> : <Plus size={18} />}
+          </button>
+        </div>
+        <div className="butler-conversation-list">
+          {conversations.map((conversation) => (
+            <div className="butler-conversation-row" key={conversation.id}>
+              <button
+                className={activeConversationId === conversation.id ? "butler-conversation active" : "butler-conversation"}
+                onClick={() => setActiveConversationId(conversation.id)}
+              >
+                <span>{conversation.title}</span>
+                <small>{new Date(conversation.updated_at).toLocaleDateString("zh-CN")}</small>
+              </button>
+              <button
+                className="icon-button butler-conversation-delete"
+                title="删除对话"
+                onClick={() => void deleteConversation(conversation)}
+              >
+                {deletingId === conversation.id ? <Loader2 className="spin" size={14} /> : <Trash2 size={14} />}
+              </button>
+            </div>
+          ))}
+          {!conversations.length && !loading && <span className="butler-history-empty">还没有历史对话</span>}
+        </div>
+      </aside>
+
+      <div className="butler-chat">
+        <header className="butler-chat-head">
+          <div>
+            <BrainCircuit size={20} />
+            <div>
+              <strong>{conversations.find((item) => item.id === activeConversationId)?.title ?? "新对话"}</strong>
+              <span>{canChat && defaultModel ? `${defaultModel.name} · 可读取你的事件记录` : "需要先配置可用的对话模型"}</span>
+            </div>
+          </div>
+        </header>
+
+        <div className="butler-messages">
+          {!messages.length && !loading && (
+            <div className="butler-welcome">
+              <BrainCircuit size={34} />
+              <h2>今天想先处理什么？</h2>
+              <div className="butler-suggestions">
+                {visibleSuggestions.map((suggestion) => (
+                  <button key={suggestion} onClick={() => void sendQuestion(suggestion)} disabled={sending || !canChat}>
+                    {suggestion}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          {messages.map((item) => (
+            <article className={`butler-message ${item.role}`} key={item.id}>
+              <span>{item.role === "assistant" ? <BrainCircuit size={17} /> : "我"}</span>
+              <p>{item.content}</p>
+            </article>
+          ))}
+          {(loading || sending) && (
+            <article className="butler-message assistant pending">
+              <span><BrainCircuit size={17} /></span>
+              <p><Loader2 className="spin" size={17} /> 正在分析事件和问题…</p>
+            </article>
+          )}
+          <div ref={messagesEndRef} />
+        </div>
+
+        {message && <p className="inline-message butler-inline-message">{message}</p>}
+        <form className="butler-composer" onSubmit={(event) => { event.preventDefault(); void sendQuestion(); }}>
+          <textarea
+            value={input}
+            onChange={(event) => setInput(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.shiftKey) {
+                event.preventDefault();
+                void sendQuestion();
+              }
+            }}
+            placeholder="询问你的事件安排或任何通用问题"
+            rows={2}
+            maxLength={4000}
+          />
+          <button className="primary-button" type="submit" title="发送" disabled={sending || !input.trim() || !canChat}>
+            {sending ? <Loader2 className="spin" size={19} /> : <Send size={19} />}
+          </button>
+        </form>
+      </div>
+    </section>
+  );
+}
+
+function pickDailyButlerSuggestions(questions: string[]) {
+  const source = questions.length >= 4 ? questions : butlerSuggestionFallback;
+  const fixed = source.slice(0, 2);
+  const backup = source.slice(2);
+  if (backup.length <= 2) return source.slice(0, 4);
+  const dayIndex = Math.floor(Date.now() / 86_400_000);
+  return [...fixed, backup[dayIndex % backup.length], backup[(dayIndex + 3) % backup.length]].slice(0, 4);
 }
 
 function NativePermissionChecklist({
@@ -2090,8 +2409,9 @@ function CompletedRecycleView({
               <div className="archive-event-actions" onClick={(click) => click.stopPropagation()}>
                 {status === "done" && (
                   <>
-                    <button className="mini-button" title="转回待处理" onClick={() => void setEventStatus(event, "pending")}>
+                    <button className="mini-button event-cancel-button" title="取消完成" onClick={() => void setEventStatus(event, "in_progress")}>
                       <RotateCcw size={15} />
+                      <span>取消</span>
                     </button>
                     <button className="mini-button danger" title="删除" onClick={() => moveToTrash(event)}>
                       <Trash2 size={15} />
@@ -2560,7 +2880,8 @@ function EventsView({
   const hasFilters = Boolean(query || tagFilter || quickFilter !== "all");
 
   const markDone = async (event: EventItem) => {
-    const updatedEvent = await api.updateEvent(event.id, { status: event.status === "done" ? "pending" : "done" });
+    const completed = event.status === "done" || event.status === "archived";
+    const updatedEvent = await api.updateEvent(event.id, { status: completed ? "in_progress" : "done" });
     onEventChanged(updatedEvent);
   };
 
@@ -2744,8 +3065,12 @@ function EventOverviewCard({
       </div>
       {!readOnly && onMarkDone && onTrash && (
         <div className="event-card-actions" onClick={(click) => click.stopPropagation()}>
-          <button className="mini-button" title="完成" onClick={() => void onMarkDone(event)}>
-            <Check size={15} />
+          <button
+            className={event.status === "done" || event.status === "archived" ? "mini-button event-cancel-button" : "mini-button"}
+            title={event.status === "done" || event.status === "archived" ? "取消完成" : "完成"}
+            onClick={() => void onMarkDone(event)}
+          >
+            {event.status === "done" || event.status === "archived" ? <><RotateCcw size={15} /><span>取消</span></> : <Check size={15} />}
           </button>
           <button className="mini-button danger" title="删除" onClick={() => onTrash(event)}>
             <Trash2 size={15} />
@@ -2935,6 +3260,7 @@ function CalendarView({
   onSelect,
   refresh,
   onEventCreated,
+  onOpenGantt,
 }: {
   events: EventItem[];
   tags: Tag[];
@@ -2942,6 +3268,7 @@ function CalendarView({
   onSelect: (event: EventItem) => void;
   refresh: () => Promise<void>;
   onEventCreated: (event: EventItem) => void;
+  onOpenGantt: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [tagFilter, setTagFilter] = useState("");
@@ -3033,6 +3360,10 @@ function CalendarView({
               <button className="icon-button calendar-arrow" title="下月" onClick={() => moveMonth(1)}>›</button>
             </div>
             <h2>{monthTitle}</h2>
+            <button className="secondary-button calendar-gantt-entry" onClick={onOpenGantt} title="打开甘特图">
+              <ChartNoAxesGantt size={17} />
+              <span>甘特图</span>
+            </button>
             <div className="calendar-tag-strip" aria-label="按标签筛选事件">
               <button
                 className={!tagFilter ? "calendar-tag-button active" : "calendar-tag-button"}
@@ -3062,6 +3393,10 @@ function CalendarView({
           <>
             <button className="icon-button calendar-arrow" title="上月" onClick={() => moveMonth(-1)}>‹</button>
             <h2>{monthTitle}</h2>
+            <button className="secondary-button calendar-gantt-entry" onClick={onOpenGantt} title="打开甘特图">
+              <ChartNoAxesGantt size={17} />
+              <span>甘特图</span>
+            </button>
             <div className="calendar-app-actions">
               <button className="icon-button" title="今天" onClick={goToday}><CalendarDays size={20} /></button>
               <button className="icon-button calendar-arrow" title="下月" onClick={() => moveMonth(1)}>›</button>
@@ -3184,6 +3519,7 @@ function GanttView({
   onSelect,
   refresh,
   onEventChanged,
+  onBackToCalendar,
 }: {
   events: EventItem[];
   tags: Tag[];
@@ -3191,6 +3527,7 @@ function GanttView({
   onSelect: (event: EventItem) => void;
   refresh: () => Promise<void>;
   onEventChanged: (event: EventItem) => void;
+  onBackToCalendar: () => void;
 }) {
   const [tagFilter, setTagFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("active");
@@ -3290,6 +3627,9 @@ function GanttView({
     <section className={fullscreen ? "timeline-panel glass gantt-fullscreen" : "timeline-panel glass"} ref={panelRef}>
       <div className="toolbar gantt-toolbar">
         <div className="toolbar-title">
+          <button className="icon-button" title="返回事件日历" onClick={onBackToCalendar}>
+            <CalendarDays size={18} />
+          </button>
           <ChartNoAxesGantt size={18} />
           <span>按标签和状态查看事件跨度</span>
         </div>

@@ -1,4 +1,4 @@
-import type { AppUpdateInfo, AuthResponse, AuthUser, Draft, EventItem, ExtractResponse, ModelProfile, Source, Stats, Tag } from "./types";
+import type { AppUpdateInfo, AuthResponse, AuthUser, ButlerChatResponse, ButlerConversation, ButlerMessage, Draft, EventItem, ExtractResponse, ModelProfile, Source, Stats, Tag } from "./types";
 
 const rawApiBase = import.meta.env.VITE_API_BASE || (import.meta.env.DEV ? "http://127.0.0.1:8000" : window.location.origin);
 export const API_BASE = rawApiBase.replace(/\/+$/, "");
@@ -187,6 +187,22 @@ export const api = {
   restoreEvent: (id: string) => request<EventItem>(`/events/${id}/restore`, { method: "POST" }),
   permanentlyDeleteEvent: (id: string) => request<{ status: string }>(`/events/${id}/permanent`, { method: "DELETE" }),
   stats: () => request<Stats>("/stats"),
+  butlerSuggestions: () => request<{ questions: string[] }>("/event-butler/suggestions"),
+  butlerConversations: () => request<ButlerConversation[]>("/event-butler/conversations"),
+  createButlerConversation: (title = "新对话") => request<ButlerConversation>("/event-butler/conversations", {
+    method: "POST",
+    body: JSON.stringify({ title }),
+  }),
+  butlerMessages: (conversationId: string) => request<ButlerMessage[]>(`/event-butler/conversations/${encodeURIComponent(conversationId)}/messages`),
+  sendButlerMessage: (conversationId: string, content: string, modelProfileId?: string) => request<ButlerChatResponse>(
+    `/event-butler/conversations/${encodeURIComponent(conversationId)}/messages`,
+    {
+      method: "POST",
+      body: JSON.stringify({ content, model_profile_id: modelProfileId || null }),
+      timeoutMs: 120_000,
+    },
+  ),
+  deleteButlerConversation: (conversationId: string) => request<{ status: string }>(`/event-butler/conversations/${encodeURIComponent(conversationId)}`, { method: "DELETE" }),
   source: (id: string) => request<Source>(`/sources/${id}`),
   sourceFile: async (id: string) => {
     const response = await fetchWithTimeout(`/sources/${id}/file`, {

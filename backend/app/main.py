@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlmodel import Session, col, select
 
 from app.db import get_session, init_db
-from app.models import AdminSession, AuthSession, Event, EventStatus, ExtractionJob, ExtractionMethod, FreeModelConfig, ModelProfile, Source, SourceType, Tag, User, utc_now
+from app.models import AdminSession, AuthSession, ButlerConversation, ButlerMessage, Event, EventStatus, ExtractionJob, ExtractionMethod, FreeModelConfig, ModelProfile, Source, SourceType, Tag, User, utc_now
 from app.schemas import (
     AdminFreeModelCreate,
     AdminFreeModelRead,
@@ -28,6 +28,12 @@ from app.schemas import (
     AppUpdateRead,
     AuthResponse,
     AuthUserRead,
+    ButlerChatResponse,
+    ButlerConversationCreate,
+    ButlerConversationRead,
+    ButlerMessageCreate,
+    ButlerMessageRead,
+    ButlerSuggestionsRead,
     BootstrapRead,
     ChangePasswordRequest,
     DraftCreateRequest,
@@ -52,6 +58,7 @@ from app.services.ai import extract_events_from_image_with_llm, extract_events_w
 from app.services.asr import transcribe_audio
 from app.services.backup import run_backup_once, start_backup_scheduler
 from app.services.documents import extract_text_from_file
+from app.services.event_butler import DEFAULT_SUGGESTED_QUESTIONS, EventButlerError, EventButlerModelError, EventButlerService, EventButlerUnavailableError
 from app.services.ocr import extract_text_from_image
 from app.utils import dumps_json, ensure_aware, loads_json, urgency_for, hash_password, verify_password
 from app.config import get_settings
@@ -516,10 +523,162 @@ def admin_delete_user(user_id: str, session: SessionDep, admin: CurrentAdmin) ->
     for source_id in source_ids:
         for job in session.exec(select(ExtractionJob).where(ExtractionJob.source_id == source_id)).all():
             session.delete(job)
-    for model in (Event, Tag, Source, ModelProfile):
+    for model in (ButlerMessage, ButlerConversation, Event, Tag, Source, ModelProfile):
         for row in session.exec(select(model).where(model.user_id == user.id)).all():
             session.delete(row)
     session.delete(user)
+    session.commit()
+    return {"status": "deleted"}
+
+
+@app.get("/event-butler/suggestions", response_model=ButlerSuggestionsRead)
+def event_butler_suggestions(user: CurrentUser) -> ButlerSuggestionsRead:
+    return ButlerSuggestionsRead(questions=list(DEFAULT_SUGGESTED_QUESTIONS))
+
+
+@app.get("/event-butler/conversations", response_model=list[ButlerConversationRead])
+def list_event_butler_conversations(session: SessionDep, user: CurrentUser) -> list[ButlerConversationRead]:
+    conversations = session.exec(
+        select(ButlerConversation)
+        .where(ButlerConversation.user_id == user.id)
+        .order_by(col(ButlerConversation.updated_at).desc())
+    ).all()
+    return [_read_butler_conversation(item) for item in conversations]
+
+
+@app.post("/event-butler/conversations", response_model=ButlerConversationRead)
+def create_event_butler_conversation(
+    payload: ButlerConversationCreate,
+    session: SessionDep,
+    user: CurrentUser,
+) -> ButlerConversationRead:
+    title = payload.title.strip() or "新对话"
+    conversation = ButlerConversation(user_id=user.id, title=title[:80])
+    session.add(conversation)
+    session.commit()
+    session.refresh(conversation)
+    return _read_butler_conversation(conversation)
+
+
+@app.get("/event-butler/conversations/{conversation_id}/messages", response_model=list[ButlerMessageRead])
+def list_event_butler_messages(
+    conversation_id: str,
+    session: SessionDep,
+    user: CurrentUser,
+) -> list[ButlerMessageRead]:
+    conversation = _require_butler_conversation(session, user.id, conversation_id)
+    messages = session.exec(
+        select(ButlerMessage)
+        .where(
+            ButlerMessage.conversation_id == conversation.id,
+            ButlerMessage.user_id == user.id,
+        )
+        .order_by(ButlerMessage.created_at)
+    ).all()
+    return [_read_butler_message(item) for item in messages]
+
+
+@app.post("/event-butler/conversations/{conversation_id}/messages", response_model=ButlerChatResponse)
+async def send_event_butler_message(
+    conversation_id: str,
+    payload: ButlerMessageCreate,
+    session: SessionDep,
+    user: CurrentUser,
+) -> ButlerChatResponse:
+    conversation = _require_butler_conversation(session, user.id, conversation_id)
+    question = payload.content.strip()
+    if not question:
+        raise HTTPException(status_code=400, detail="对话内容不能为空")
+    profile = get_default_profile(session, user.id, payload.model_profile_id)
+    if not profile:
+        raise HTTPException(status_code=400, detail="没有可用的对话模型")
+
+    history = session.exec(
+        select(ButlerMessage)
+        .where(
+            ButlerMessage.conversation_id == conversation.id,
+            ButlerMessage.user_id == user.id,
+        )
+        .order_by(col(ButlerMessage.created_at).desc())
+        .limit(12)
+    ).all()
+    history.reverse()
+    events = session.exec(
+        select(Event).where(Event.user_id == user.id, Event.status != EventStatus.trashed)
+    ).all()
+    tags = session.exec(
+        select(Tag).where(Tag.user_id == user.id, Tag.deleted_at == None)  # noqa: E711
+    ).all()
+
+    try:
+        reply = await EventButlerService(profile).chat(
+            user_id=user.id,
+            question=question,
+            events=events,
+            tags=tags,
+            history=history,
+            timezone_name=settings.app_timezone,
+        )
+    except EventButlerUnavailableError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except EventButlerModelError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except EventButlerError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    now = utc_now()
+    user_message = ButlerMessage(
+        conversation_id=conversation.id,
+        user_id=user.id,
+        role="user",
+        content=question,
+        model_profile_id=profile.id,
+        created_at=now,
+    )
+    assistant_message = ButlerMessage(
+        conversation_id=conversation.id,
+        user_id=user.id,
+        role="assistant",
+        content=reply.content,
+        model_profile_id=profile.id,
+        metadata_json=dumps_json({"engine": reply.engine, "tool_calls": reply.tool_calls, "warnings": reply.warnings}),
+        created_at=utc_now(),
+    )
+    if conversation.title == "新对话":
+        conversation.title = question[:32]
+    conversation.updated_at = assistant_message.created_at
+    session.add(user_message)
+    session.add(assistant_message)
+    session.add(conversation)
+    session.commit()
+    session.refresh(user_message)
+    session.refresh(assistant_message)
+    session.refresh(conversation)
+    return ButlerChatResponse(
+        conversation=_read_butler_conversation(conversation),
+        user_message=_read_butler_message(user_message),
+        assistant_message=_read_butler_message(assistant_message),
+        warnings=list(reply.warnings),
+        referenced_event_count=min(len(events), 200),
+    )
+
+
+@app.delete("/event-butler/conversations/{conversation_id}")
+def delete_event_butler_conversation(
+    conversation_id: str,
+    session: SessionDep,
+    user: CurrentUser,
+) -> dict[str, str]:
+    conversation = _require_butler_conversation(session, user.id, conversation_id)
+    messages = session.exec(
+        select(ButlerMessage).where(
+            ButlerMessage.conversation_id == conversation.id,
+            ButlerMessage.user_id == user.id,
+        )
+    ).all()
+    for message in messages:
+        session.delete(message)
+    session.delete(conversation)
     session.commit()
     return {"status": "deleted"}
 
@@ -1266,6 +1425,37 @@ async def transcribe_audio_upload(
 @app.post("/admin/backup")
 def backup_now(user: CurrentUser) -> dict[str, object]:
     return run_backup_once().as_dict()
+
+
+def _read_butler_conversation(conversation: ButlerConversation) -> ButlerConversationRead:
+    return ButlerConversationRead(
+        id=conversation.id,
+        title=conversation.title,
+        created_at=conversation.created_at,
+        updated_at=conversation.updated_at,
+    )
+
+
+def _read_butler_message(message: ButlerMessage) -> ButlerMessageRead:
+    return ButlerMessageRead(
+        id=message.id,
+        conversation_id=message.conversation_id,
+        role=message.role,
+        content=message.content,
+        model_profile_id=message.model_profile_id,
+        created_at=message.created_at,
+    )
+
+
+def _require_butler_conversation(
+    session: Session,
+    user_id: str,
+    conversation_id: str,
+) -> ButlerConversation:
+    conversation = session.get(ButlerConversation, conversation_id)
+    if not conversation or conversation.user_id != user_id:
+        raise HTTPException(status_code=404, detail="对话不存在")
+    return conversation
 
 
 def _clear_default_models(session: Session, user_id: str) -> None:

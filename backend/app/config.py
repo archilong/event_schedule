@@ -40,7 +40,7 @@ class Settings(BaseSettings):
     app_update_version: str = "1.6"
     app_update_version_code: int = 7
     app_update_apk_url: str = ""
-    app_update_notes: str = "新增运营后台免费模型管理，可新增、停用、删除和切换默认模型，并配置图片、音频原生能力及 OCR、ASR 脚本调用方式。"
+    app_update_notes: str = "新增免费模型管理和事件管家；甘特图调整为日历子功能；APP 更新支持下载进度；已完成事件可直接取消完成。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
