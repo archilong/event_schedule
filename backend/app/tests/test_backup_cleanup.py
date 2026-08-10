@@ -7,6 +7,13 @@ from app.services import backup
 from app.utils import hash_password
 
 
+def test_repo_with_token_uses_github_basic_auth_username():
+    assert backup._repo_with_token(
+        "https://github.com/archilong/event_schedule_basement.git",
+        "token/value",
+    ) == "https://x-access-token:token%2Fvalue@github.com/archilong/event_schedule_basement.git"
+
+
 def test_cleanup_today_raw_inputs_keeps_image_sources_and_files(monkeypatch, tmp_path):
     engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
     SQLModel.metadata.create_all(engine)
@@ -20,7 +27,8 @@ def test_cleanup_today_raw_inputs_keeps_image_sources_and_files(monkeypatch, tmp
 
     class TestSettings:
         app_timezone = "Asia/Shanghai"
-        upload_dir = str(upload_dir)
+
+    TestSettings.upload_dir = str(upload_dir)
 
     monkeypatch.setattr(backup, "engine", engine)
     monkeypatch.setattr(backup, "get_settings", lambda: TestSettings())

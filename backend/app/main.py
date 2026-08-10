@@ -756,7 +756,6 @@ def stats(session: SessionDep, user: CurrentUser) -> StatsRead:
 
 @app.get("/bootstrap", response_model=BootstrapRead)
 def bootstrap(session: SessionDep, user: CurrentUser) -> BootstrapRead:
-    seed_user_workspace(session, user)
     events = list(session.exec(select(Event).where(Event.user_id == user.id)).all())
     events.sort(key=lambda event: (-urgency_for(event)[1], ensure_aware(event.deadline_at)))
     tags = session.exec(select(Tag).where(Tag.user_id == user.id).order_by(Tag.created_at)).all()
@@ -798,7 +797,6 @@ def _build_stats(events: list[Event]) -> StatsRead:
 
 @app.get("/models", response_model=list[ModelProfileRead])
 def list_models(session: SessionDep, user: CurrentUser) -> list[ModelProfileRead]:
-    seed_user_workspace(session, user)
     profiles = session.exec(select(ModelProfile).where(ModelProfile.user_id == user.id).order_by(ModelProfile.created_at)).all()
     return [read_profile(profile) for profile in profiles]
 

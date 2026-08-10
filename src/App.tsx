@@ -37,7 +37,7 @@ import { Capacitor, registerPlugin } from "@capacitor/core";
 import type { ComponentType, PointerEvent as ReactPointerEvent } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { api, getStoredAuthUser, hasApiToken, isAuthError, setApiToken } from "./api";
+import { API_REQUEST_ACTIVITY_EVENT, api, getStoredAuthUser, hasApiToken, isAuthError, setApiToken } from "./api";
 import { cacheSourceImageFile, loadSourceImageBlob } from "./sourceImageCache";
 import type { AppUpdateInfo, AuthUser, Draft, EventItem, ExtractResponse, ModelProfile, Priority, Source, Stats, Tag } from "./types";
 
@@ -257,8 +257,8 @@ type SystemAlarmPayload = {
 
 const EventScheduleNative = registerPlugin<EventScheduleNativePlugin>("EventScheduleNative");
 const appBackEventName = "event-schedule-back";
-const appVersion = "1.4";
-const appVersionCode = 5;
+const appVersion = "1.5";
+const appVersionCode = 6;
 const isAndroidBuild = import.meta.env.MODE === "android";
 
 function CloudRefreshButton({ refresh, className = "" }: { refresh: () => Promise<void>; className?: string }) {
@@ -285,7 +285,79 @@ function CloudRefreshButton({ refresh, className = "" }: { refresh: () => Promis
   );
 }
 
+function useAsyncButtonFeedback() {
+  useEffect(() => {
+    type RequestActivity = { id: number; active: boolean };
+    let candidate: { button: HTMLButtonElement; expiresAt: number } | null = null;
+    const requestButtons = new Map<number, HTMLButtonElement>();
+    const buttonRequestCounts = new Map<HTMLButtonElement, number>();
+    const removalTimers = new Map<HTMLButtonElement, number>();
+
+    const markPending = (button: HTMLButtonElement) => {
+      const timer = removalTimers.get(button);
+      if (timer) window.clearTimeout(timer);
+      removalTimers.delete(button);
+      button.classList.add("async-button-pending");
+      button.setAttribute("aria-busy", "true");
+    };
+
+    const schedulePendingRemoval = (button: HTMLButtonElement) => {
+      const timer = window.setTimeout(() => {
+        button.classList.remove("async-button-pending");
+        button.removeAttribute("aria-busy");
+        removalTimers.delete(button);
+      }, 120);
+      removalTimers.set(button, timer);
+    };
+
+    const onClick = (event: MouseEvent) => {
+      const target = event.target;
+      const button = target instanceof Element ? target.closest("button") : null;
+      if (!(button instanceof HTMLButtonElement) || button.disabled) return;
+      candidate = { button, expiresAt: Date.now() + 300 };
+    };
+
+    const onActivity = (event: Event) => {
+      const { id, active } = (event as CustomEvent<RequestActivity>).detail;
+      if (active) {
+        if (!candidate || candidate.expiresAt < Date.now() || !candidate.button.isConnected) return;
+        const button = candidate.button;
+        requestButtons.set(id, button);
+        buttonRequestCounts.set(button, (buttonRequestCounts.get(button) ?? 0) + 1);
+        candidate.expiresAt = Number.POSITIVE_INFINITY;
+        markPending(button);
+        return;
+      }
+
+      const button = requestButtons.get(id);
+      if (!button) return;
+      requestButtons.delete(id);
+      const nextCount = Math.max(0, (buttonRequestCounts.get(button) ?? 1) - 1);
+      if (nextCount > 0) {
+        buttonRequestCounts.set(button, nextCount);
+        return;
+      }
+      buttonRequestCounts.delete(button);
+      if (candidate?.button === button) candidate.expiresAt = Date.now() + 350;
+      schedulePendingRemoval(button);
+    };
+
+    document.addEventListener("click", onClick, true);
+    window.addEventListener(API_REQUEST_ACTIVITY_EVENT, onActivity);
+    return () => {
+      document.removeEventListener("click", onClick, true);
+      window.removeEventListener(API_REQUEST_ACTIVITY_EVENT, onActivity);
+      removalTimers.forEach((timer) => window.clearTimeout(timer));
+      buttonRequestCounts.forEach((_count, button) => {
+        button.classList.remove("async-button-pending");
+        button.removeAttribute("aria-busy");
+      });
+    };
+  }, []);
+}
+
 function App() {
+  useAsyncButtonFeedback();
   const [authUser, setAuthUser] = useState<AuthUser | null>(() => getStoredAuthUser());
   const [authChecking, setAuthChecking] = useState(() => hasApiToken() && !getStoredAuthUser());
   const [bootstrapCacheUserId, setBootstrapCacheUserId] = useState(() => getStoredAuthUser()?.id ?? "");
@@ -309,8 +381,10 @@ function App() {
   const refreshRetryTimerRef = useRef<number | null>(null);
   const refreshRetryDelayRef = useRef(8_000);
   const refreshInFlightRef = useRef(false);
-  const refreshQueuedRef = useRef(false);
+  const lastRefreshAttemptAtRef = useRef(0);
+  const visibleRefreshTimerRef = useRef<number | null>(null);
   const reminderSettingsRef = useRef(reminderSettings);
+  const reminderScheduleKeyRef = useRef("");
 
   const refreshNativePermissions = async () => {
     if (!isAndroidBuild || !Capacitor.isNativePlatform()) return null;
@@ -341,10 +415,7 @@ function App() {
 
   const refresh = async () => {
     if (!authUser) return;
-    if (refreshInFlightRef.current) {
-      refreshQueuedRef.current = true;
-      return;
-    }
+    if (refreshInFlightRef.current) return;
     const clearAuthState = () => {
       setApiToken("");
       setAuthUser(null);
@@ -421,18 +492,30 @@ function App() {
       scheduleRefreshRetry();
     } finally {
       refreshInFlightRef.current = false;
-      if (refreshQueuedRef.current) {
-        refreshQueuedRef.current = false;
-        void refresh();
-      }
+      lastRefreshAttemptAtRef.current = Date.now();
     }
   };
 
-  const upsertEvent = (createdEvent: EventItem) => {
+  const upsertEvents = (updatedEvents: EventItem[]) => {
+    if (!updatedEvents.length) return;
     setEvents((current) => {
-      const withoutCreated = current.filter((event) => event.id !== createdEvent.id);
-      return [createdEvent, ...withoutCreated];
+      const updatedIds = new Set(updatedEvents.map((event) => event.id));
+      const nextEvents = [...updatedEvents, ...current.filter((event) => !updatedIds.has(event.id))];
+      setStats(buildLocalStats(nextEvents));
+      return nextEvents;
     });
+    setSelectedEvent((current) => updatedEvents.find((event) => event.id === current?.id) ?? current);
+  };
+
+  const upsertEvent = (updatedEvent: EventItem) => upsertEvents([updatedEvent]);
+
+  const removeEventLocally = (eventId: string) => {
+    setEvents((current) => {
+      const nextEvents = current.filter((event) => event.id !== eventId);
+      setStats(buildLocalStats(nextEvents));
+      return nextEvents;
+    });
+    setSelectedEvent((current) => current?.id === eventId ? null : current);
   };
 
   useEffect(() => {
@@ -457,11 +540,15 @@ function App() {
   useEffect(() => {
     if (!authUser) return undefined;
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 60_000);
+    const timer = window.setInterval(() => void refresh(), 180_000);
     const refreshWhenVisible = () => {
-      if (document.visibilityState === "visible") {
+      if (document.visibilityState !== "visible") return;
+      if (Date.now() - lastRefreshAttemptAtRef.current < 15_000) return;
+      if (visibleRefreshTimerRef.current !== null) window.clearTimeout(visibleRefreshTimerRef.current);
+      visibleRefreshTimerRef.current = window.setTimeout(() => {
+        visibleRefreshTimerRef.current = null;
         void refresh();
-      }
+      }, 400);
     };
     window.addEventListener("focus", refreshWhenVisible);
     document.addEventListener("visibilitychange", refreshWhenVisible);
@@ -469,6 +556,8 @@ function App() {
       window.clearInterval(timer);
       window.removeEventListener("focus", refreshWhenVisible);
       document.removeEventListener("visibilitychange", refreshWhenVisible);
+      if (visibleRefreshTimerRef.current !== null) window.clearTimeout(visibleRefreshTimerRef.current);
+      visibleRefreshTimerRef.current = null;
       clearRefreshRetry();
     };
   }, [authUser]);
@@ -503,6 +592,12 @@ function App() {
     if (!isAndroidBuild) return;
     window.localStorage.setItem("event_schedule_reminders", JSON.stringify(reminderSettings));
     reminderSettingsRef.current = reminderSettings;
+    const scheduleKey = JSON.stringify({
+      settings: reminderSettings,
+      events: events.map((event) => [event.id, event.status, event.start_at, event.deadline_at, event.title]),
+    });
+    if (reminderScheduleKeyRef.current === scheduleKey) return;
+    reminderScheduleKeyRef.current = scheduleKey;
     void scheduleEventReminders(events, reminderSettings);
   }, [events, reminderSettings]);
 
@@ -706,7 +801,7 @@ function App() {
             setLoading={setLoading}
             models={models}
             tags={activeTags}
-            refresh={refresh}
+            onEventsCreated={upsertEvents}
             onOpenEvents={() => setView("events")}
           />
         )}
@@ -717,13 +812,14 @@ function App() {
             tagMap={tagMap}
             refresh={refresh}
             onEventCreated={upsertEvent}
+            onEventChanged={upsertEvent}
             onSelect={setSelectedEvent}
             onAiCreate={() => setView("inbox")}
             requestConfirm={setConfirmAction}
           />
         )}
         {view === "calendar" && <CalendarView events={events} tags={activeTags} tagMap={tagMap} onSelect={setSelectedEvent} refresh={refresh} onEventCreated={upsertEvent} />}
-        {view === "gantt" && <GanttView events={events} tags={activeTags} tagMap={tagMap} onSelect={setSelectedEvent} refresh={refresh} />}
+        {view === "gantt" && <GanttView events={events} tags={activeTags} tagMap={tagMap} onSelect={setSelectedEvent} refresh={refresh} onEventChanged={upsertEvent} />}
         {view === "settings" && (
           <SettingsView
             activeSection={settingsSection}
@@ -744,6 +840,8 @@ function App() {
             models={models}
             refresh={refresh}
             onSelect={setSelectedEvent}
+            onEventChanged={upsertEvent}
+            onEventRemoved={removeEventLocally}
             requestConfirm={setConfirmAction}
             logout={logout}
           />
@@ -757,7 +855,7 @@ function App() {
             tags={activeTags}
             tagMap={tagMap}
             onClose={() => setSelectedEvent(null)}
-            refresh={refresh}
+            onEventChanged={upsertEvent}
           />
         </div>
       )}
@@ -957,6 +1055,8 @@ function SettingsView({
   models,
   refresh,
   onSelect,
+  onEventChanged,
+  onEventRemoved,
   requestConfirm,
   logout,
 }: {
@@ -978,6 +1078,8 @@ function SettingsView({
   models: ModelProfile[];
   refresh: () => Promise<void>;
   onSelect: (event: EventItem) => void;
+  onEventChanged: (event: EventItem) => void;
+  onEventRemoved: (eventId: string) => void;
   requestConfirm: (action: ConfirmAction) => void;
   logout: () => void;
 }) {
@@ -1070,8 +1172,9 @@ function SettingsView({
                 events={events}
                 tags={tags}
                 tagMap={tagMap}
-                refresh={refresh}
                 onSelect={onSelect}
+                onEventChanged={onEventChanged}
+                onEventRemoved={onEventRemoved}
                 requestConfirm={requestConfirm}
               />
             )}
@@ -1898,15 +2001,17 @@ function CompletedRecycleView({
   events,
   tags,
   tagMap,
-  refresh,
   onSelect,
+  onEventChanged,
+  onEventRemoved,
   requestConfirm,
 }: {
   events: EventItem[];
   tags: Tag[];
   tagMap: Map<string, Tag>;
-  refresh: () => Promise<void>;
   onSelect: (event: EventItem) => void;
+  onEventChanged: (event: EventItem) => void;
+  onEventRemoved: (eventId: string) => void;
   requestConfirm: (action: ConfirmAction) => void;
 }) {
   const [status, setStatus] = useState<Extract<EventItem["status"], "done" | "trashed">>("done");
@@ -1923,8 +2028,8 @@ function CompletedRecycleView({
     .sort((left, right) => compareEvents(left, right, "deadline"));
 
   const setEventStatus = async (event: EventItem, nextStatus: EventItem["status"]) => {
-    await api.updateEvent(event.id, { status: nextStatus });
-    await refresh();
+    const updatedEvent = await api.updateEvent(event.id, { status: nextStatus });
+    onEventChanged(updatedEvent);
   };
 
   const moveToTrash = (event: EventItem) => {
@@ -1935,7 +2040,7 @@ function CompletedRecycleView({
       tone: "danger",
       onConfirm: async () => {
         await api.deleteEvent(event.id);
-        await refresh();
+        onEventChanged({ ...event, status: "trashed", updated_at: new Date().toISOString() });
       },
     });
   };
@@ -1948,14 +2053,14 @@ function CompletedRecycleView({
       tone: "danger",
       onConfirm: async () => {
         await api.permanentlyDeleteEvent(event.id);
-        await refresh();
+        onEventRemoved(event.id);
       },
     });
   };
 
   const restore = async (event: EventItem) => {
-    await api.restoreEvent(event.id);
-    await refresh();
+    const updatedEvent = await api.restoreEvent(event.id);
+    onEventChanged(updatedEvent);
   };
 
   return (
@@ -2023,14 +2128,14 @@ function InboxView({
   setLoading,
   models,
   tags,
-  refresh,
+  onEventsCreated,
   onOpenEvents,
 }: {
   loading: boolean;
   setLoading: (value: boolean) => void;
   models: ModelProfile[];
   tags: Tag[];
-  refresh: () => Promise<void>;
+  onEventsCreated: (events: EventItem[]) => void;
   onOpenEvents: () => void;
 }) {
   const [content, setContent] = useState("");
@@ -2224,12 +2329,12 @@ function InboxView({
           warnings={activeWarnings}
           onChange={setDraftEdits}
           onClose={() => setDraftEditorOpen(false)}
-          onCreated={async (count) => {
+          onCreated={async (createdEvents) => {
             setDraftEditorOpen(false);
             setContent("");
             setDraftEdits([]);
-            await refresh();
-            setMessage(`已创建 ${count} 个事件`);
+            onEventsCreated(createdEvents);
+            setMessage(`已创建 ${createdEvents.length} 个事件`);
             onOpenEvents();
           }}
         />
@@ -2257,7 +2362,7 @@ function DraftConfirmModal({
   warnings: string[];
   onChange: (drafts: DraftEdit[]) => void;
   onClose: () => void;
-  onCreated: (count: number) => Promise<void>;
+  onCreated: (events: EventItem[]) => Promise<void>;
 }) {
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -2294,7 +2399,7 @@ function DraftConfirmModal({
         source_id: sourceId,
         drafts: selectedDrafts.map(({ id: _id, selected: _selected, ...draft }) => draft),
       });
-      await onCreated(created.length);
+      await onCreated(created);
     } catch (err) {
       setMessage(err instanceof Error ? err.message : "创建失败");
     } finally {
@@ -2411,6 +2516,7 @@ function EventsView({
   tagMap,
   refresh,
   onEventCreated,
+  onEventChanged,
   onSelect,
   onAiCreate,
   requestConfirm,
@@ -2420,6 +2526,7 @@ function EventsView({
   tagMap: Map<string, Tag>;
   refresh: () => Promise<void>;
   onEventCreated: (event: EventItem) => void;
+  onEventChanged: (event: EventItem) => void;
   onSelect: (event: EventItem) => void;
   onAiCreate: () => void;
   requestConfirm: (action: ConfirmAction) => void;
@@ -2453,8 +2560,8 @@ function EventsView({
   const hasFilters = Boolean(query || tagFilter || quickFilter !== "all");
 
   const markDone = async (event: EventItem) => {
-    await api.updateEvent(event.id, { status: event.status === "done" ? "pending" : "done" });
-    await refresh();
+    const updatedEvent = await api.updateEvent(event.id, { status: event.status === "done" ? "pending" : "done" });
+    onEventChanged(updatedEvent);
   };
 
   const moveToTrash = (event: EventItem) => {
@@ -2465,7 +2572,7 @@ function EventsView({
       tone: "danger",
       onConfirm: async () => {
         await api.deleteEvent(event.id);
-        await refresh();
+        onEventChanged({ ...event, status: "trashed", updated_at: new Date().toISOString() });
       },
     });
   };
@@ -2561,7 +2668,6 @@ function EventsView({
           onCreated={async (createdEvent) => {
             onEventCreated(createdEvent);
             setShowCreate(false);
-            await refresh();
           }}
         />
       )}
@@ -3064,7 +3170,6 @@ function CalendarView({
           onCreated={async (createdEvent) => {
             onEventCreated(createdEvent);
             setCreateDate(null);
-            await refresh();
           }}
         />
       )}
@@ -3078,12 +3183,14 @@ function GanttView({
   tagMap,
   onSelect,
   refresh,
+  onEventChanged,
 }: {
   events: EventItem[];
   tags: Tag[];
   tagMap: Map<string, Tag>;
   onSelect: (event: EventItem) => void;
   refresh: () => Promise<void>;
+  onEventChanged: (event: EventItem) => void;
 }) {
   const [tagFilter, setTagFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("active");
@@ -3291,7 +3398,10 @@ function GanttView({
             tags={tags}
             tagMap={tagMap}
             onClose={closeFullscreenEditor}
-            refresh={refresh}
+            onEventChanged={(updatedEvent) => {
+              onEventChanged(updatedEvent);
+              setFullscreenEvent(updatedEvent);
+            }}
             variant="gantt-fullscreen"
           />
         )}
@@ -3947,14 +4057,14 @@ function EventDrawer({
   tags,
   tagMap,
   onClose,
-  refresh,
+  onEventChanged,
   variant = "drawer",
 }: {
   event: EventItem;
   tags: Tag[];
   tagMap: Map<string, Tag>;
   onClose: () => void;
-  refresh: () => Promise<void>;
+  onEventChanged: (event: EventItem) => void;
   variant?: "drawer" | "gantt-fullscreen";
 }) {
   const [title, setTitle] = useState(event.title);
@@ -4042,8 +4152,8 @@ function EventDrawer({
     if (tagTouched) {
       payload.tag_id = tagId || null;
     }
-    await api.updateEvent(event.id, payload);
-    await refresh();
+    const updatedEvent = await api.updateEvent(event.id, payload);
+    onEventChanged(updatedEvent);
     onClose();
   };
 
@@ -4051,7 +4161,7 @@ function EventDrawer({
     const confirmed = window.confirm(`确认删除「${event.title}」吗？事件会进入回收站。`);
     if (!confirmed) return;
     await api.deleteEvent(event.id);
-    await refresh();
+    onEventChanged({ ...event, status: "trashed", updated_at: new Date().toISOString() });
     onClose();
   };
 
@@ -4587,6 +4697,28 @@ function getStatEvents(events: EventItem[], kind: "pending" | "overdue" | "dueSo
       return event.confidence < 0.7;
     })
     .sort((left, right) => compareEvents(left, right, "deadline"));
+}
+
+function buildLocalStats(events: EventItem[]): Stats {
+  const now = new Date();
+  const actionable = (event: EventItem) => !["done", "archived", "trashed"].includes(event.status);
+  const sameUtcDay = (date: Date) => (
+    date.getUTCFullYear() === now.getUTCFullYear()
+    && date.getUTCMonth() === now.getUTCMonth()
+    && date.getUTCDate() === now.getUTCDate()
+  );
+  return {
+    total: events.length,
+    pending: events.filter((event) => event.status === "pending" || event.status === "in_progress").length,
+    done: events.filter((event) => event.status === "done" || event.status === "archived").length,
+    overdue: events.filter((event) => actionable(event) && new Date(event.deadline_at).getTime() < now.getTime()).length,
+    due_today: events.filter((event) => actionable(event) && sameUtcDay(new Date(event.deadline_at))).length,
+    due_soon: events.filter((event) => {
+      const remaining = new Date(event.deadline_at).getTime() - now.getTime();
+      return actionable(event) && remaining >= 0 && remaining <= 3 * 24 * 60 * 60 * 1000;
+    }).length,
+    low_confidence: events.filter((event) => event.confidence < 0.7).length,
+  };
 }
 
 function matchesStatusFilter(event: EventItem, statusFilter: StatusFilter) {

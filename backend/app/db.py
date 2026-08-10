@@ -2,9 +2,11 @@ from collections.abc import Generator
 from contextlib import contextmanager
 import os
 from pathlib import Path
+import threading
 
 from sqlalchemy import event
 from sqlalchemy import inspect, text
+from sqlalchemy.orm import Session as OrmSession
 from sqlmodel import Session, SQLModel, create_engine
 
 from app.config import get_settings
@@ -21,6 +23,8 @@ connect_args = (
     else {}
 )
 engine = create_engine(settings.database_url, echo=False, connect_args=connect_args, pool_pre_ping=True)
+_sqlite_write_lock = threading.Lock()
+_WRITE_LOCK_INFO_KEY = "event_schedule_sqlite_write_lock"
 
 
 if is_sqlite:
@@ -36,6 +40,29 @@ if is_sqlite:
         finally:
             cursor.close()
 
+    @event.listens_for(OrmSession, "before_flush")
+    def _serialize_sqlite_writes(session, flush_context, instances) -> None:  # noqa: ANN001
+        if session.info.get(_WRITE_LOCK_INFO_KEY):
+            return
+        if not (session.new or session.dirty or session.deleted):
+            return
+        _sqlite_write_lock.acquire()
+        session.info[_WRITE_LOCK_INFO_KEY] = True
+
+    @event.listens_for(OrmSession, "after_commit")
+    def _release_sqlite_write_lock_after_commit(session) -> None:  # noqa: ANN001
+        _release_sqlite_write_lock(session)
+
+    @event.listens_for(OrmSession, "after_rollback")
+    def _release_sqlite_write_lock_after_rollback(session) -> None:  # noqa: ANN001
+        _release_sqlite_write_lock(session)
+
+
+def _release_sqlite_write_lock(session: OrmSession) -> None:
+    if not session.info.pop(_WRITE_LOCK_INFO_KEY, False):
+        return
+    _sqlite_write_lock.release()
+
 
 def configure_sqlite_database() -> None:
     if not is_sqlite:
@@ -43,7 +70,7 @@ def configure_sqlite_database() -> None:
     timeout_ms = max(1, settings.sqlite_busy_timeout_seconds) * 1000
     with engine.begin() as connection:
         connection.execute(text(f"PRAGMA busy_timeout={timeout_ms}"))
-        connection.execute(text("PRAGMA journal_mode=WAL"))
+        connection.execute(text("PRAGMA journal_mode=DELETE"))
         connection.execute(text("PRAGMA synchronous=NORMAL"))
 
 
@@ -104,4 +131,7 @@ def migrate_sqlite() -> None:
 
 def get_session() -> Generator[Session, None, None]:
     with Session(engine) as session:
-        yield session
+        try:
+            yield session
+        finally:
+            _release_sqlite_write_lock(session)

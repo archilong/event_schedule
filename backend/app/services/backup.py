@@ -542,7 +542,7 @@ def _push_backup_to_git(backup_root: Path) -> GitBackupResult:
 def _repo_with_token(repo: str, token: str) -> str:
     if not repo.startswith("https://") or "@" in repo.removeprefix("https://").split("/", 1)[0]:
         return repo
-    return "https://" + quote(token, safe="") + "@" + repo.removeprefix("https://")
+    return "https://x-access-token:" + quote(token, safe="") + "@" + repo.removeprefix("https://")
 
 
 def _run_git(

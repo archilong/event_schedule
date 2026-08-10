@@ -4,6 +4,9 @@ const rawApiBase = import.meta.env.VITE_API_BASE || (import.meta.env.DEV ? "http
 export const API_BASE = rawApiBase.replace(/\/+$/, "");
 const DEFAULT_TIMEOUT_MS = 12_000;
 const UPLOAD_TIMEOUT_MS = 120_000;
+export const API_REQUEST_ACTIVITY_EVENT = "event-schedule-api-request-activity";
+
+let requestSequence = 0;
 
 let authToken = window.localStorage.getItem("event_schedule_token") ?? "";
 const authUserKey = "event_schedule_auth_user";
@@ -60,19 +63,26 @@ type RequestOptions = RequestInit & {
 };
 
 async function request<T>(path: string, init?: RequestOptions): Promise<T> {
-  const { timeoutMs = DEFAULT_TIMEOUT_MS, retries = 1, ...requestInit } = init ?? {};
+  const { timeoutMs = DEFAULT_TIMEOUT_MS, retries, ...requestInit } = init ?? {};
+  const retryLimit = retries ?? (isRetryableMethod(requestInit.method) ? 1 : 0);
+  const requestId = nextRequestId();
   let lastError: unknown;
-  for (let attempt = 0; attempt <= retries; attempt += 1) {
-    try {
-      return await requestOnce<T>(path, requestInit, timeoutMs);
-    } catch (error) {
-      lastError = error;
-      if (error instanceof ApiError && error.status > 0) throw error;
-      if (attempt >= retries) break;
-      await wait(350 * (attempt + 1));
+  notifyRequestActivity(requestId, true);
+  try {
+    for (let attempt = 0; attempt <= retryLimit; attempt += 1) {
+      try {
+        return await requestOnce<T>(path, requestInit, timeoutMs);
+      } catch (error) {
+        lastError = error;
+        if (error instanceof ApiError && error.status > 0) throw error;
+        if (attempt >= retryLimit) break;
+        await wait(350 * (attempt + 1));
+      }
     }
+    throw lastError instanceof Error ? lastError : new ApiError(0, "网络请求失败");
+  } finally {
+    notifyRequestActivity(requestId, false);
   }
-  throw lastError instanceof Error ? lastError : new ApiError(0, "网络请求失败");
 }
 
 async function requestOnce<T>(path: string, init: RequestInit, timeoutMs: number): Promise<T> {
@@ -101,29 +111,50 @@ async function requestOnce<T>(path: string, init: RequestInit, timeoutMs: number
   return response.json() as Promise<T>;
 }
 
-async function fetchWithTimeout(path: string, init: RequestInit, timeoutMs = DEFAULT_TIMEOUT_MS, retries = 1): Promise<Response> {
+async function fetchWithTimeout(path: string, init: RequestInit, timeoutMs = DEFAULT_TIMEOUT_MS, retries?: number): Promise<Response> {
+  const retryLimit = retries ?? (isRetryableMethod(init.method) ? 1 : 0);
+  const requestId = nextRequestId();
   let lastError: unknown;
-  for (let attempt = 0; attempt <= retries; attempt += 1) {
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      return await fetch(`${API_BASE}${path}`, {
-        ...init,
-        signal: controller.signal,
-      });
-    } catch (error) {
-      lastError = error;
-      if (attempt >= retries) break;
-      await wait(350 * (attempt + 1));
-    } finally {
-      window.clearTimeout(timer);
+  notifyRequestActivity(requestId, true);
+  try {
+    for (let attempt = 0; attempt <= retryLimit; attempt += 1) {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        return await fetch(`${API_BASE}${path}`, {
+          ...init,
+          signal: controller.signal,
+        });
+      } catch (error) {
+        lastError = error;
+        if (attempt >= retryLimit) break;
+        await wait(350 * (attempt + 1));
+      } finally {
+        window.clearTimeout(timer);
+      }
     }
+    throw new ApiError(0, lastError instanceof DOMException && lastError.name === "AbortError" ? "请求超时，请稍后重试" : "无法连接服务器，请检查网络");
+  } finally {
+    notifyRequestActivity(requestId, false);
   }
-  throw new ApiError(0, lastError instanceof DOMException && lastError.name === "AbortError" ? "请求超时，请稍后重试" : "无法连接服务器，请检查网络");
 }
 
 function wait(ms: number) {
   return new Promise<void>((resolve) => window.setTimeout(resolve, ms));
+}
+
+function isRetryableMethod(method?: string) {
+  const normalized = (method ?? "GET").toUpperCase();
+  return normalized === "GET" || normalized === "HEAD" || normalized === "OPTIONS";
+}
+
+function nextRequestId() {
+  requestSequence += 1;
+  return requestSequence;
+}
+
+function notifyRequestActivity(id: number, active: boolean) {
+  window.dispatchEvent(new CustomEvent(API_REQUEST_ACTIVITY_EVENT, { detail: { id, active } }));
 }
 
 export const api = {

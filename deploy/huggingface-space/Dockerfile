@@ -20,12 +20,13 @@ ENV BACKUP_INTERVAL_HOURS=24
 ENV BACKUP_GIT_REPO=https://github.com/archilong/event_schedule_basement.git
 ENV BACKUP_GIT_BRANCH=data-backup
 ENV ASR_MODEL_PATH=/app/models/vosk-model-small-cn-0.22
-ENV APP_UPDATE_VERSION=1.4
-ENV APP_UPDATE_VERSION_CODE=5
+ENV APP_UPDATE_VERSION=1.5
+ENV APP_UPDATE_VERSION_CODE=6
 ENV APP_UPDATE_APK_URL=https://yulongcao1616-event-schedule-api.hf.space/app/apk
-ENV APP_UPDATE_NOTES=Version_1.4_icon_settings_and_in_app_install
+ENV APP_UPDATE_NOTES=Version_1.5_concurrency_and_response_feedback
 ENV APP_UPDATE_REQUIRED=false
-ENV WEB_CONCURRENCY=4
+ENV SQLITE_BUSY_TIMEOUT_SECONDS=5
+ENV WEB_CONCURRENCY=1
 
 WORKDIR /app
 

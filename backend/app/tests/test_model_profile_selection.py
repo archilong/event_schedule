@@ -1,5 +1,6 @@
 from sqlmodel import Session, SQLModel, create_engine
 
+from app.config import get_settings
 from app.models import ModelProfile, User
 from app.seed import seed_user_workspace
 from app.services.ai import get_default_profile
@@ -8,6 +9,7 @@ from app.utils import hash_password
 
 def test_default_model_selection_is_scoped_to_user(monkeypatch):
     monkeypatch.setenv("FREE_DEEPSEEK_API_KEY", "test-free-key")
+    get_settings.cache_clear()
     engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
     SQLModel.metadata.create_all(engine)
 
@@ -50,3 +52,4 @@ def test_default_model_selection_is_scoped_to_user(monkeypatch):
         session.refresh(custom_b)
 
         assert get_default_profile(session, user_b.id, custom_b.id).id == custom_b.id
+    get_settings.cache_clear()

@@ -33,14 +33,14 @@ class Settings(BaseSettings):
     backup_git_repo: str = "https://github.com/archilong/event_schedule_basement.git"
     backup_git_branch: str = "data-backup"
     backup_git_token: str = ""
-    sqlite_busy_timeout_seconds: int = 30
+    sqlite_busy_timeout_seconds: int = 5
     asr_model_path: str = "models/vosk-model-small-cn-0.22"
     admin_username: str = "admin"
     admin_password: str = ""
-    app_update_version: str = "1.4"
-    app_update_version_code: int = 5
+    app_update_version: str = "1.5"
+    app_update_version_code: int = 6
     app_update_apk_url: str = ""
-    app_update_notes: str = "更新应用图标，调整设置结构，支持在 App 内下载安装更新。"
+    app_update_notes: str = "修复 APP 与网页同时使用时的并发阻塞，缩短操作响应时间，并为网络操作按钮增加等待状态。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

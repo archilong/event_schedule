@@ -2753,6 +2753,38 @@ select {
   }
 }
 
+button.async-button-pending {
+  position: relative !important;
+  color: transparent !important;
+  pointer-events: none;
+  text-shadow: none !important;
+}
+
+button.async-button-pending > * {
+  opacity: 0 !important;
+}
+
+button.async-button-pending::after {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 17px;
+  height: 17px;
+  margin: -10px 0 0 -10px;
+  border: 2px solid rgba(45, 52, 61, 0.24);
+  border-top-color: #242a31;
+  border-radius: 50%;
+  content: "";
+  animation: spin 0.72s linear infinite;
+}
+
+button.primary-button.async-button-pending::after,
+button.danger-button.async-button-pending::after,
+button.nav-item.active.async-button-pending::after {
+  border-color: rgba(255, 255, 255, 0.4);
+  border-top-color: #fff;
+}
+
 .timeline-scroll {
   position: relative;
   flex: 1;
