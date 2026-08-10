@@ -118,6 +118,27 @@ class Event(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=utc_now)
 
 
+class FreeModelConfig(SQLModel, table=True):
+    id: str = Field(default_factory=new_id, primary_key=True)
+    name: str = Field(index=True)
+    provider: str = Field(default="custom", index=True)
+    base_url: str
+    model_id: str
+    api_key: str = ""
+    supports_text: bool = True
+    supports_vision: bool = False
+    supports_audio: bool = False
+    supports_json: bool = True
+    use_ocr: bool = True
+    use_asr: bool = True
+    is_enabled: bool = True
+    is_default: bool = False
+    timeout_seconds: int = 60
+    temperature: float = 0.1
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)
+
+
 class ModelProfile(SQLModel, table=True):
     id: str = Field(default_factory=new_id, primary_key=True)
     user_id: str = Field(default="", foreign_key="user.id", index=True)
@@ -126,10 +147,13 @@ class ModelProfile(SQLModel, table=True):
     base_url: str
     model_id: str
     api_key: str = ""
+    system_model_id: Optional[str] = Field(default=None, index=True)
     supports_text: bool = True
     supports_vision: bool = False
     supports_audio: bool = False
     supports_json: bool = True
+    use_ocr: bool = True
+    use_asr: bool = True
     is_default: bool = False
     timeout_seconds: int = 60
     temperature: float = 0.1

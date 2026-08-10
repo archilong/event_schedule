@@ -1,7 +1,7 @@
 from sqlmodel import Session, select
 
 from app.config import get_settings
-from app.models import Event, ModelProfile, Source, Tag, User
+from app.models import Event, FreeModelConfig, ModelProfile, Source, Tag, User
 from app.utils import hash_password
 
 
@@ -30,6 +30,7 @@ def seed_defaults(session: Session) -> None:
             item.user_id = admin.id
             session.add(item)
 
+    ensure_free_model_catalog(session)
     users = session.exec(select(User)).all()
     for user in users:
         seed_user_workspace(session, user)
@@ -44,7 +45,8 @@ def seed_user_workspace(session: Session, user: User) -> None:
             session.add(Tag(user_id=user.id, name=name, color=color))
 
     settings = get_settings()
-    free_profile = _ensure_free_model(session, user)
+    ensure_free_model_catalog(session)
+    sync_free_models_for_user(session, user)
     default_profile = session.exec(select(ModelProfile).where(ModelProfile.user_id == user.id, ModelProfile.provider == "deepseek")).first()
     if not default_profile:
         session.add(
@@ -96,60 +98,156 @@ def seed_user_workspace(session: Session, user: User) -> None:
             changed = True
         if changed:
             session.add(kimi_profile)
-    if free_profile and _should_make_free_default(session, user, free_profile):
-        for profile in session.exec(select(ModelProfile).where(ModelProfile.user_id == user.id)).all():
-            profile.is_default = profile.id == free_profile.id
-            session.add(profile)
     session.commit()
 
 
-def _ensure_free_model(session: Session, user: User) -> ModelProfile | None:
+def ensure_free_model_catalog(session: Session) -> list[FreeModelConfig]:
+    existing = list(session.exec(select(FreeModelConfig).order_by(FreeModelConfig.created_at)).all())
+    if existing:
+        normalize_free_model_defaults(session)
+        return existing
+
     settings = get_settings()
     api_key = settings.free_deepseek_api_key or settings.deepseek_api_key
     if not api_key:
-        return None
-    profile = session.exec(
-        select(ModelProfile).where(ModelProfile.user_id == user.id, ModelProfile.provider == FREE_MODEL_PROVIDER)
-    ).first()
-    if not profile:
-        profile = ModelProfile(
-            user_id=user.id,
-            name=settings.free_deepseek_name or FREE_MODEL_NAME,
-            provider=FREE_MODEL_PROVIDER,
-            base_url=settings.free_deepseek_base_url,
-            model_id=settings.free_deepseek_model,
-            api_key=api_key,
-            supports_text=True,
-            supports_vision=False,
-            supports_audio=False,
-            supports_json=True,
-            is_default=False,
-            timeout_seconds=60,
-            temperature=0.1,
+        return []
+    model = FreeModelConfig(
+        name=settings.free_deepseek_name or FREE_MODEL_NAME,
+        provider="deepseek",
+        base_url=settings.free_deepseek_base_url,
+        model_id=settings.free_deepseek_model,
+        api_key=api_key,
+        supports_text=True,
+        supports_vision=False,
+        supports_audio=False,
+        supports_json=True,
+        use_ocr=True,
+        use_asr=True,
+        is_enabled=True,
+        is_default=True,
+        timeout_seconds=60,
+        temperature=0.1,
+    )
+    session.add(model)
+    session.flush()
+    session.refresh(model)
+    return [model]
+
+
+def normalize_free_model_defaults(session: Session, preferred_model_id: str | None = None) -> FreeModelConfig | None:
+    models = list(session.exec(select(FreeModelConfig).order_by(FreeModelConfig.created_at)).all())
+    enabled = [model for model in models if model.is_enabled]
+    target = next((model for model in enabled if model.id == preferred_model_id), None)
+    if target is None:
+        target = next((model for model in enabled if model.is_default), None) or (enabled[0] if enabled else None)
+    for model in models:
+        should_default = bool(target and model.id == target.id)
+        if model.is_default != should_default:
+            model.is_default = should_default
+            session.add(model)
+    return target
+
+
+def sync_free_models_for_all_users(session: Session, preferred_model_id: str | None = None) -> None:
+    for user in session.exec(select(User)).all():
+        sync_free_models_for_user(session, user, preferred_model_id=preferred_model_id)
+
+
+def sync_free_models_for_user(
+    session: Session,
+    user: User,
+    preferred_model_id: str | None = None,
+) -> list[ModelProfile]:
+    configs = list(
+        session.exec(
+            select(FreeModelConfig).where(FreeModelConfig.is_enabled == True).order_by(FreeModelConfig.created_at)  # noqa: E712
+        ).all()
+    )
+    config_by_id = {config.id: config for config in configs}
+    profiles = list(session.exec(select(ModelProfile).where(ModelProfile.user_id == user.id)).all())
+
+    legacy_profiles = [
+        profile for profile in profiles
+        if not profile.system_model_id and profile.provider == FREE_MODEL_PROVIDER
+    ]
+    claimed_ids = {profile.system_model_id for profile in profiles if profile.system_model_id}
+    for profile in legacy_profiles:
+        target = next(
+            (
+                config for config in configs
+                if config.id not in claimed_ids and config.model_id == profile.model_id and config.base_url == profile.base_url
+            ),
+            None,
         )
+        if target is None:
+            target = next((config for config in configs if config.id not in claimed_ids and config.is_default), None)
+        if target is None:
+            target = next((config for config in configs if config.id not in claimed_ids), None)
+        if target:
+            profile.system_model_id = target.id
+            claimed_ids.add(target.id)
+
+    removed_ids: set[str] = set()
+    for profile in profiles:
+        if profile.system_model_id and profile.system_model_id not in config_by_id:
+            removed_ids.add(profile.id)
+            session.delete(profile)
+
+    active_profiles = [profile for profile in profiles if profile.id not in removed_ids]
+    for config in configs:
+        profile = next((item for item in active_profiles if item.system_model_id == config.id), None)
+        if profile is None:
+            profile = ModelProfile(
+                user_id=user.id,
+                name=config.name,
+                provider=config.provider,
+                base_url=config.base_url,
+                model_id=config.model_id,
+                api_key=config.api_key,
+                system_model_id=config.id,
+                is_default=False,
+            )
+            active_profiles.append(profile)
+        _apply_free_model_config(profile, config)
         session.add(profile)
-        session.flush()
-        session.refresh(profile)
-        return profile
 
-    profile.name = settings.free_deepseek_name or FREE_MODEL_NAME
-    profile.base_url = settings.free_deepseek_base_url
-    profile.model_id = settings.free_deepseek_model
-    profile.api_key = api_key
-    profile.supports_text = True
-    profile.supports_vision = False
-    profile.supports_audio = False
-    profile.supports_json = True
-    session.add(profile)
-    return profile
+    defaults = [profile for profile in active_profiles if profile.is_default]
+    current_default = defaults[0] if defaults else None
+    preferred_profile = next(
+        (profile for profile in active_profiles if profile.system_model_id == preferred_model_id),
+        None,
+    )
+    catalog_default = next(
+        (profile for profile in active_profiles if config_by_id.get(profile.system_model_id or "") and config_by_id[profile.system_model_id or ""].is_default),
+        None,
+    )
+    if preferred_profile and (current_default is None or current_default.system_model_id or current_default.provider == FREE_MODEL_PROVIDER):
+        target_default = preferred_profile
+    elif current_default:
+        target_default = current_default
+    else:
+        target_default = catalog_default or (active_profiles[0] if active_profiles else None)
+    for profile in active_profiles:
+        should_default = bool(target_default and profile.id == target_default.id)
+        if profile.is_default != should_default:
+            profile.is_default = should_default
+            session.add(profile)
+    return [profile for profile in active_profiles if profile.system_model_id]
 
 
-def _should_make_free_default(session: Session, user: User, free_profile: ModelProfile) -> bool:
-    default_profile = session.exec(
-        select(ModelProfile).where(ModelProfile.user_id == user.id, ModelProfile.is_default == True)  # noqa: E712
-    ).first()
-    if not default_profile:
-        return True
-    if default_profile.id == free_profile.id:
-        return True
-    return not bool(default_profile.api_key)
+def _apply_free_model_config(profile: ModelProfile, config: FreeModelConfig) -> None:
+    profile.name = config.name
+    profile.provider = config.provider
+    profile.base_url = config.base_url
+    profile.model_id = config.model_id
+    profile.api_key = config.api_key
+    profile.system_model_id = config.id
+    profile.supports_text = config.supports_text
+    profile.supports_vision = config.supports_vision
+    profile.supports_audio = config.supports_audio
+    profile.supports_json = config.supports_json
+    profile.use_ocr = config.use_ocr or not config.supports_vision
+    profile.use_asr = config.use_asr or not config.supports_audio
+    profile.timeout_seconds = config.timeout_seconds
+    profile.temperature = config.temperature
+    profile.updated_at = config.updated_at

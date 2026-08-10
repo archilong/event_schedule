@@ -1,5 +1,5 @@
-from app.models import Event, ModelProfile, Source, SourceType, Tag
-from app.schemas import EventRead, ModelProfileRead, SourceRead, TagRead
+from app.models import Event, FreeModelConfig, ModelProfile, Source, SourceType, Tag
+from app.schemas import AdminFreeModelRead, EventRead, ModelProfileRead, SourceRead, TagRead
 from app.utils import ensure_aware, loads_json, remaining_seconds, urgency_for
 
 
@@ -48,14 +48,40 @@ def read_profile(profile: ModelProfile) -> ModelProfileRead:
         base_url=profile.base_url,
         model_id=profile.model_id,
         api_key_configured=bool(profile.api_key),
-        is_system=profile.provider == "limited_free",
+        is_system=bool(profile.system_model_id) or profile.provider == "limited_free",
+        system_model_id=profile.system_model_id,
         supports_text=profile.supports_text,
         supports_vision=profile.supports_vision,
         supports_audio=profile.supports_audio,
         supports_json=profile.supports_json,
+        use_ocr=profile.use_ocr,
+        use_asr=profile.use_asr,
         is_default=profile.is_default,
         timeout_seconds=profile.timeout_seconds,
         temperature=profile.temperature,
         created_at=profile.created_at,
         updated_at=profile.updated_at,
+    )
+
+
+def read_free_model(model: FreeModelConfig) -> AdminFreeModelRead:
+    return AdminFreeModelRead(
+        id=model.id,
+        name=model.name,
+        provider=model.provider,
+        base_url=model.base_url,
+        model_id=model.model_id,
+        api_key_configured=bool(model.api_key),
+        supports_text=model.supports_text,
+        supports_vision=model.supports_vision,
+        supports_audio=model.supports_audio,
+        supports_json=model.supports_json,
+        use_ocr=model.use_ocr,
+        use_asr=model.use_asr,
+        is_enabled=model.is_enabled,
+        is_default=model.is_default,
+        timeout_seconds=model.timeout_seconds,
+        temperature=model.temperature,
+        created_at=model.created_at,
+        updated_at=model.updated_at,
     )

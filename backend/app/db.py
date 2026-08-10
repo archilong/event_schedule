@@ -127,6 +127,13 @@ def migrate_sqlite() -> None:
         tag_columns = {column["name"] for column in inspector.get_columns("tag")}
         if "deleted_at" not in tag_columns:
             connection.execute(text("ALTER TABLE tag ADD COLUMN deleted_at DATETIME"))
+        model_columns = {column["name"] for column in inspector.get_columns("modelprofile")}
+        if "system_model_id" not in model_columns:
+            connection.execute(text("ALTER TABLE modelprofile ADD COLUMN system_model_id VARCHAR"))
+        if "use_ocr" not in model_columns:
+            connection.execute(text("ALTER TABLE modelprofile ADD COLUMN use_ocr BOOLEAN DEFAULT 1 NOT NULL"))
+        if "use_asr" not in model_columns:
+            connection.execute(text("ALTER TABLE modelprofile ADD COLUMN use_asr BOOLEAN DEFAULT 1 NOT NULL"))
 
 
 def get_session() -> Generator[Session, None, None]:

@@ -1,3 +1,4 @@
+import base64
 import json
 import re
 from datetime import datetime, timedelta, timezone
@@ -71,36 +72,124 @@ async def extract_events_with_llm(
         drafts = rule_based_extract(content, source_time)
         return drafts, "", True, ["未配置模型 API Key，已使用本地规则解析作为 fallback。"]
 
+    return await extract_events_with_profile(content, source_time, profile)
+
+
+async def extract_events_with_profile(
+    content: str,
+    source_time: datetime,
+    profile: ModelProfile,
+) -> tuple[list[ExtractedEventDraft], str, bool, list[str]]:
+    if not profile.api_key:
+        drafts = rule_based_extract(content, source_time)
+        return drafts, "", True, ["未配置模型 API Key，已使用本地规则解析作为 fallback。"]
+
     user_prompt = {
         "source_time": source_time.isoformat(),
         "timezone": get_settings().app_timezone,
         "content": content,
     }
 
-    payload: dict[str, Any] = {
-        "model": profile.model_id,
-        "messages": [
+    return await _extract_drafts_from_messages(
+        profile,
+        [
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": json.dumps(user_prompt, ensure_ascii=False)},
         ],
+        fallback_content=content,
+        source_time=source_time,
+    )
+
+
+async def extract_events_from_image_with_llm(
+    image_bytes: bytes,
+    mime_type: str,
+    source_time: datetime,
+    session: Session,
+    user_id: str,
+    profile_id: str | None = None,
+) -> tuple[list[ExtractedEventDraft], str, bool, list[str]]:
+    profile = get_default_profile(session, user_id, profile_id)
+    if not profile or not profile.api_key:
+        return [], "", True, ["未配置可用的图片识别模型 API Key。"]
+    if not profile.supports_vision:
+        return [], "", True, [f"{profile.name} 未启用原生图片识别能力。"]
+
+    image_data = base64.b64encode(image_bytes).decode("ascii")
+    instruction = {
+        "source_time": source_time.isoformat(),
+        "timezone": get_settings().app_timezone,
+        "instruction": "识别图片中的通知、日程和截止时间，并按系统要求抽取事件。",
     }
-    payload.update(_chat_completion_options(profile))
-    if profile.supports_json:
-        payload["response_format"] = {"type": "json_object"}
+    messages = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": json.dumps(instruction, ensure_ascii=False)},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": f"data:{mime_type or 'image/jpeg'};base64,{image_data}"},
+                },
+            ],
+        },
+    ]
+    return await _extract_drafts_from_messages(
+        profile,
+        messages,
+        fallback_content=None,
+        source_time=source_time,
+    )
 
-    url = profile.base_url.rstrip("/") + "/chat/completions"
-    headers = {"Authorization": f"Bearer {profile.api_key}", "Content-Type": "application/json"}
 
+async def transcribe_audio_with_llm(
+    audio_bytes: bytes,
+    audio_format: str,
+    profile: ModelProfile,
+) -> tuple[str, list[str]]:
+    if not profile.api_key:
+        return "", ["未配置可用的音频识别模型 API Key。"]
+    if not profile.supports_audio:
+        return "", [f"{profile.name} 未启用原生音频识别能力。"]
+
+    normalized_format = audio_format.lower().lstrip(".") or "wav"
+    audio_data = base64.b64encode(audio_bytes).decode("ascii")
+    messages = [
+        {"role": "system", "content": "你是语音转写引擎。请只返回语音中的原文，不要总结，不要输出 Markdown。"},
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "请完整转写这段音频。"},
+                {
+                    "type": "input_audio",
+                    "input_audio": {"data": audio_data, "format": normalized_format},
+                },
+            ],
+        },
+    ]
     try:
-        async with httpx.AsyncClient(timeout=profile.timeout_seconds) as client:
-            response = await client.post(url, headers=headers, json=payload)
-            response.raise_for_status()
-            data = response.json()
+        transcript = await _post_chat_completion(profile, messages, json_response=False)
     except Exception as exc:
-        drafts = rule_based_extract(content, source_time)
-        return drafts, "", True, [f"模型调用失败，已使用本地规则解析：{_format_model_error(exc)}"]
+        return "", [f"模型原生音频识别失败：{_format_model_error(exc)}"]
+    if not transcript.strip():
+        return "", ["模型未返回语音转写内容。"]
+    return transcript.strip(), []
 
-    raw = data["choices"][0]["message"]["content"]
+
+async def _extract_drafts_from_messages(
+    profile: ModelProfile,
+    messages: list[dict[str, Any]],
+    fallback_content: str | None,
+    source_time: datetime,
+) -> tuple[list[ExtractedEventDraft], str, bool, list[str]]:
+    try:
+        raw = await _post_chat_completion(profile, messages, json_response=True)
+    except Exception as exc:
+        if fallback_content is not None:
+            drafts = rule_based_extract(fallback_content, source_time)
+            return drafts, "", True, [f"模型调用失败，已使用本地规则解析：{_format_model_error(exc)}"]
+        return [], "", True, [f"模型图片识别失败：{_format_model_error(exc)}"]
+
     try:
         parsed = json.loads(raw)
     except json.JSONDecodeError:
@@ -108,10 +197,48 @@ async def extract_events_with_llm(
 
     drafts = drafts_from_model_output(parsed)
     if not drafts:
-        drafts = rule_based_extract(content, source_time)
-        return drafts, raw, True, ["模型未返回可创建事件，已尝试本地规则解析。"]
-    _apply_rule_deadline_corrections(drafts, content, source_time)
+        if fallback_content is not None:
+            drafts = rule_based_extract(fallback_content, source_time)
+            return drafts, raw, True, ["模型未返回可创建事件，已尝试本地规则解析。"]
+        return [], raw, True, ["模型完成了图片识别，但没有返回可创建事件。"]
+    if fallback_content is not None:
+        _apply_rule_deadline_corrections(drafts, fallback_content, source_time)
     return drafts, raw, False, []
+
+
+async def _post_chat_completion(
+    profile: ModelProfile,
+    messages: list[dict[str, Any]],
+    json_response: bool,
+) -> str:
+    payload: dict[str, Any] = {
+        "model": profile.model_id,
+        "messages": messages,
+    }
+    payload.update(_chat_completion_options(profile))
+    if json_response and profile.supports_json:
+        payload["response_format"] = {"type": "json_object"}
+
+    url = profile.base_url.rstrip("/") + "/chat/completions"
+    headers = {"Authorization": f"Bearer {profile.api_key}", "Content-Type": "application/json"}
+
+    async with httpx.AsyncClient(timeout=profile.timeout_seconds) as client:
+        response = await client.post(url, headers=headers, json=payload)
+        response.raise_for_status()
+        data = response.json()
+    return _message_content_text(data["choices"][0]["message"].get("content"))
+
+
+def _message_content_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(
+            str(item.get("text", ""))
+            for item in content
+            if isinstance(item, dict) and item.get("text")
+        )
+    return str(content or "")
 
 
 def _chat_completion_options(profile: ModelProfile) -> dict[str, Any]:

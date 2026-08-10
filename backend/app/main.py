@@ -12,8 +12,11 @@ from fastapi.staticfiles import StaticFiles
 from sqlmodel import Session, col, select
 
 from app.db import get_session, init_db
-from app.models import AdminSession, AuthSession, Event, EventStatus, ExtractionJob, ExtractionMethod, ModelProfile, Source, SourceType, Tag, User, utc_now
+from app.models import AdminSession, AuthSession, Event, EventStatus, ExtractionJob, ExtractionMethod, FreeModelConfig, ModelProfile, Source, SourceType, Tag, User, utc_now
 from app.schemas import (
+    AdminFreeModelCreate,
+    AdminFreeModelRead,
+    AdminFreeModelUpdate,
     AdminLoginResponse,
     AdminOverviewRead,
     AdminPasswordResetRequest,
@@ -43,9 +46,9 @@ from app.schemas import (
     TagRead,
     TagUpdate,
 )
-from app.seed import seed_defaults, seed_user_workspace
-from app.serializers import read_event, read_profile, read_source, read_tag
-from app.services.ai import extract_events_with_llm
+from app.seed import normalize_free_model_defaults, seed_defaults, seed_user_workspace, sync_free_models_for_all_users
+from app.serializers import read_event, read_free_model, read_profile, read_source, read_tag
+from app.services.ai import extract_events_from_image_with_llm, extract_events_with_llm, extract_events_with_profile, get_default_profile, transcribe_audio_with_llm
 from app.services.asr import transcribe_audio
 from app.services.backup import run_backup_once, start_backup_scheduler
 from app.services.documents import extract_text_from_file
@@ -307,7 +310,131 @@ def admin_overview(session: SessionDep, admin: CurrentAdmin) -> AdminOverviewRea
         overdue_events=sum(1 for event in events if event.status not in {"done", "trashed"} and ensure_aware(event.deadline_at) < now),
         sources=len(session.exec(select(Source)).all()),
         model_profiles=len(session.exec(select(ModelProfile)).all()),
+        free_models=len(session.exec(select(FreeModelConfig)).all()),
     )
+
+
+@app.get("/admin/api/free-models", response_model=list[AdminFreeModelRead])
+def admin_list_free_models(session: SessionDep, admin: CurrentAdmin) -> list[AdminFreeModelRead]:
+    models = session.exec(select(FreeModelConfig).order_by(FreeModelConfig.created_at)).all()
+    return [read_free_model(model) for model in models]
+
+
+@app.post("/admin/api/free-models", response_model=AdminFreeModelRead)
+def admin_create_free_model(
+    payload: AdminFreeModelCreate,
+    session: SessionDep,
+    admin: CurrentAdmin,
+) -> AdminFreeModelRead:
+    data = payload.model_dump()
+    _validate_free_model_fields(data)
+    if data["is_default"]:
+        data["is_enabled"] = True
+    if not data["supports_vision"]:
+        data["use_ocr"] = True
+    if not data["supports_audio"]:
+        data["use_asr"] = True
+    model = FreeModelConfig(**data)
+    session.add(model)
+    session.flush()
+    preferred = model.id if model.is_default else None
+    catalog_default = normalize_free_model_defaults(session, preferred)
+    sync_free_models_for_all_users(session, preferred_model_id=catalog_default.id if preferred and catalog_default else None)
+    session.commit()
+    session.refresh(model)
+    return read_free_model(model)
+
+
+@app.patch("/admin/api/free-models/{model_id}", response_model=AdminFreeModelRead)
+def admin_update_free_model(
+    model_id: str,
+    payload: AdminFreeModelUpdate,
+    session: SessionDep,
+    admin: CurrentAdmin,
+) -> AdminFreeModelRead:
+    model = session.get(FreeModelConfig, model_id)
+    if not model:
+        raise HTTPException(status_code=404, detail="免费模型不存在")
+    was_default = model.is_default
+    data = payload.model_dump(exclude_unset=True)
+    if data.get("api_key") == "":
+        data.pop("api_key")
+    merged = {
+        "name": data.get("name", model.name),
+        "base_url": data.get("base_url", model.base_url),
+        "model_id": data.get("model_id", model.model_id),
+    }
+    _validate_free_model_fields(merged)
+    if data.get("is_default"):
+        data["is_enabled"] = True
+    supports_vision = data.get("supports_vision", model.supports_vision)
+    supports_audio = data.get("supports_audio", model.supports_audio)
+    if not supports_vision:
+        data["use_ocr"] = True
+    if not supports_audio:
+        data["use_asr"] = True
+    for key, value in data.items():
+        setattr(model, key, value)
+    model.updated_at = utc_now()
+    session.add(model)
+    session.flush()
+    preferred = model.id if data.get("is_default") else None
+    catalog_default = normalize_free_model_defaults(session, preferred)
+    sync_default_id = None
+    if preferred and catalog_default:
+        sync_default_id = catalog_default.id
+    elif was_default and catalog_default and catalog_default.id != model.id:
+        sync_default_id = catalog_default.id
+    sync_free_models_for_all_users(session, preferred_model_id=sync_default_id)
+    session.commit()
+    session.refresh(model)
+    return read_free_model(model)
+
+
+@app.delete("/admin/api/free-models/{model_id}")
+def admin_delete_free_model(model_id: str, session: SessionDep, admin: CurrentAdmin) -> dict[str, str]:
+    model = session.get(FreeModelConfig, model_id)
+    if not model:
+        raise HTTPException(status_code=404, detail="免费模型不存在")
+    was_default = model.is_default
+    session.delete(model)
+    session.flush()
+    catalog_default = normalize_free_model_defaults(session)
+    sync_free_models_for_all_users(
+        session,
+        preferred_model_id=catalog_default.id if was_default and catalog_default else None,
+    )
+    session.commit()
+    return {"status": "ok"}
+
+
+@app.post("/admin/api/free-models/{model_id}/test")
+async def admin_test_free_model(model_id: str, session: SessionDep, admin: CurrentAdmin) -> dict[str, object]:
+    model = session.get(FreeModelConfig, model_id)
+    if not model:
+        raise HTTPException(status_code=404, detail="免费模型不存在")
+    profile = ModelProfile(
+        user_id="",
+        name=model.name,
+        provider=model.provider,
+        base_url=model.base_url,
+        model_id=model.model_id,
+        api_key=model.api_key,
+        supports_text=model.supports_text,
+        supports_vision=model.supports_vision,
+        supports_audio=model.supports_audio,
+        supports_json=model.supports_json,
+        use_ocr=model.use_ocr,
+        use_asr=model.use_asr,
+        timeout_seconds=model.timeout_seconds,
+        temperature=model.temperature,
+    )
+    drafts, _raw, fallback_used, warnings = await extract_events_with_profile(
+        "请大家于 6 月 20 日 18:00 前提交报名表",
+        datetime.now(timezone.utc),
+        profile,
+    )
+    return {"ok": not fallback_used, "drafts": drafts, "warnings": warnings}
 
 
 @app.get("/admin/api/users", response_model=list[AdminUserSummaryRead])
@@ -673,7 +800,7 @@ def create_events_from_drafts(payload: DraftCreateRequest, session: SessionDep, 
             tag_id=draft.matched_tag_id,
             source_id=source.id if source else None,
             confidence=confidence,
-            extraction_method=_method_for_source(source),
+            extraction_method=_method_for_source(source, session),
             location=draft.location,
             participants_json=dumps_json(draft.participants),
             source_quote=_first_quote(draft) or _fallback_source_quote(source),
@@ -805,7 +932,12 @@ def list_models(session: SessionDep, user: CurrentUser) -> list[ModelProfileRead
 def create_model(payload: ModelProfileCreate, session: SessionDep, user: CurrentUser) -> ModelProfileRead:
     if payload.is_default:
         _clear_default_models(session, user.id)
-    profile = ModelProfile(user_id=user.id, **payload.model_dump())
+    data = payload.model_dump()
+    if not data["supports_vision"]:
+        data["use_ocr"] = True
+    if not data["supports_audio"]:
+        data["use_asr"] = True
+    profile = ModelProfile(user_id=user.id, **data)
     session.add(profile)
     session.commit()
     session.refresh(profile)
@@ -818,12 +950,18 @@ def update_model(profile_id: str, payload: ModelProfileUpdate, session: SessionD
     if not profile or profile.user_id != user.id:
         raise HTTPException(status_code=404, detail="Model profile not found")
     data = payload.model_dump(exclude_unset=True)
-    if profile.provider == "limited_free":
+    if profile.system_model_id or profile.provider == "limited_free":
         disallowed = set(data) - {"is_default"}
         if disallowed:
             raise HTTPException(status_code=403, detail="限时免费模型由系统提供，不能编辑配置")
     if data.get("is_default"):
         _clear_default_models(session, user.id)
+    supports_vision = data.get("supports_vision", profile.supports_vision)
+    supports_audio = data.get("supports_audio", profile.supports_audio)
+    if not supports_vision:
+        data["use_ocr"] = True
+    if not supports_audio:
+        data["use_asr"] = True
     for key, value in data.items():
         setattr(profile, key, value)
     profile.updated_at = utc_now()
@@ -967,14 +1105,42 @@ async def extract_image(
     create_events: bool = False,
 ) -> ExtractResponse:
     if model_profile_id:
-        profile = session.get(ModelProfile, model_profile_id)
-        if not profile or profile.user_id != user.id:
+        selected_profile = session.get(ModelProfile, model_profile_id)
+        if not selected_profile or selected_profile.user_id != user.id:
             raise HTTPException(status_code=404, detail="Model profile not found")
+    profile = get_default_profile(session, user.id, model_profile_id)
     destination = _upload_destination(file.filename, "pasted-image.png")
     content = await file.read()
     destination.write_bytes(content)
     source_time = datetime.now(timezone.utc)
-    ocr_text, ocr_warnings = await extract_text_from_image(destination)
+    use_native_vision = bool(profile and profile.supports_vision and not profile.use_ocr)
+    ocr_text = ""
+    if use_native_vision:
+        method = ExtractionMethod.vision_llm
+        drafts, raw_output, fallback_used, warnings = await extract_events_from_image_with_llm(
+            content,
+            file.content_type or "image/jpeg",
+            source_time,
+            session,
+            user.id,
+            profile.id if profile else None,
+        )
+    else:
+        method = ExtractionMethod.ocr_then_llm
+        ocr_text, ocr_warnings = await extract_text_from_image(destination)
+        warnings = list(ocr_warnings)
+        if ocr_text.strip():
+            drafts, raw_output, fallback_used, llm_warnings = await extract_events_with_llm(
+                ocr_text,
+                source_time,
+                session,
+                user.id,
+                profile.id if profile else None,
+            )
+            warnings.extend(llm_warnings)
+        else:
+            drafts, raw_output, fallback_used = [], "", True
+
     source = Source(
         user_id=user.id,
         type=SourceType.image,
@@ -982,18 +1148,17 @@ async def extract_image(
         content_text=ocr_text,
         file_path=str(destination),
         imported_at=source_time,
-        model_profile_id=model_profile_id,
+        model_profile_id=profile.id if profile else None,
     )
     session.add(source)
     session.commit()
     session.refresh(source)
 
-    warnings = list(ocr_warnings)
-    if not ocr_text.strip():
+    if method == ExtractionMethod.ocr_then_llm and not ocr_text.strip():
         warnings.append("图片已保存到来源证据，但没有识别到可解析的文字。")
         return ExtractResponse(
             source=read_source(source),
-            method=ExtractionMethod.ocr_then_llm,
+            method=method,
             drafts=[],
             created_events=[],
             raw_output=None,
@@ -1001,19 +1166,11 @@ async def extract_image(
             warnings=warnings,
         )
 
-    drafts, raw_output, fallback_used, llm_warnings = await extract_events_with_llm(
-        ocr_text,
-        source_time,
-        session,
-        user.id,
-        model_profile_id,
-    )
     _match_tags(drafts, session, user.id)
-    warnings.extend(llm_warnings)
 
     job = ExtractionJob(
         source_id=source.id,
-        method=ExtractionMethod.ocr_then_llm,
+        method=method,
         raw_output=raw_output or "",
     )
     session.add(job)
@@ -1036,10 +1193,10 @@ async def extract_image(
                 tag_id=draft.matched_tag_id,
                 source_id=source.id,
                 confidence=confidence,
-                extraction_method=ExtractionMethod.ocr_then_llm,
+                extraction_method=method,
                 location=draft.location,
                 participants_json=dumps_json(draft.participants),
-                source_quote=_first_quote(draft) or ocr_text[:300],
+                source_quote=_first_quote(draft) or (ocr_text[:300] if ocr_text else None),
                 warnings_json=dumps_json(draft.warnings),
                 notes=draft.notes,
             )
@@ -1050,7 +1207,7 @@ async def extract_image(
 
     return ExtractResponse(
         source=read_source(source),
-        method=ExtractionMethod.ocr_then_llm,
+        method=method,
         drafts=drafts,
         created_events=created_events,
         raw_output=raw_output,
@@ -1067,13 +1224,24 @@ async def transcribe_audio_upload(
     model_profile_id: Optional[str] = None,
 ) -> dict[str, object]:
     if model_profile_id:
-        profile = session.get(ModelProfile, model_profile_id)
-        if not profile or profile.user_id != user.id:
+        selected_profile = session.get(ModelProfile, model_profile_id)
+        if not selected_profile or selected_profile.user_id != user.id:
             raise HTTPException(status_code=404, detail="Model profile not found")
+    profile = get_default_profile(session, user.id, model_profile_id)
     destination = _upload_destination(file.filename, "voice.wav")
     content = await file.read()
     destination.write_bytes(content)
-    transcript, warnings = await transcribe_audio(destination)
+    use_native_audio = bool(profile and profile.supports_audio and not profile.use_asr)
+    if use_native_audio:
+        transcript, warnings = await transcribe_audio_with_llm(
+            content,
+            Path(file.filename or "voice.wav").suffix,
+            profile,
+        )
+        method = ExtractionMethod.audio_llm
+    else:
+        transcript, warnings = await transcribe_audio(destination)
+        method = ExtractionMethod.asr_then_llm
     source = Source(
         user_id=user.id,
         type=SourceType.audio,
@@ -1082,7 +1250,7 @@ async def transcribe_audio_upload(
         transcript=transcript,
         file_path=str(destination),
         imported_at=datetime.now(timezone.utc),
-        model_profile_id=model_profile_id,
+        model_profile_id=profile.id if profile else None,
     )
     session.add(source)
     session.commit()
@@ -1090,6 +1258,7 @@ async def transcribe_audio_upload(
     return {
         "source": read_source(source),
         "transcript": transcript,
+        "method": method,
         "warnings": warnings,
     }
 
@@ -1104,6 +1273,18 @@ def _clear_default_models(session: Session, user_id: str) -> None:
     for profile in profiles:
         profile.is_default = False
         session.add(profile)
+
+
+def _validate_free_model_fields(data: dict[str, object]) -> None:
+    labels = {"name": "模型名称", "base_url": "Base URL", "model_id": "Model ID"}
+    for key, label in labels.items():
+        value = str(data.get(key) or "").strip()
+        if not value:
+            raise HTTPException(status_code=400, detail=f"{label}不能为空")
+        data[key] = value
+    base_url = str(data["base_url"])
+    if not base_url.startswith(("http://", "https://")):
+        raise HTTPException(status_code=400, detail="Base URL 必须以 http:// 或 https:// 开头")
 
 
 def _require_admin_user(session: Session, user_id: str) -> User:
@@ -1208,15 +1389,17 @@ def _read_events_with_sources(events: list[Event], session: Session) -> list[Eve
     return [read_event(event, sources.get(event.source_id)) for event in events]
 
 
-def _method_for_source(source: Source | None) -> ExtractionMethod:
+def _method_for_source(source: Source | None, session: Session) -> ExtractionMethod:
     if not source:
         return ExtractionMethod.text_llm
     if source.type == SourceType.image:
-        return ExtractionMethod.ocr_then_llm
+        profile = session.get(ModelProfile, source.model_profile_id) if source.model_profile_id else None
+        return ExtractionMethod.vision_llm if profile and profile.supports_vision and not profile.use_ocr else ExtractionMethod.ocr_then_llm
     if source.type == SourceType.document:
         return ExtractionMethod.document_then_llm
     if source.type == SourceType.audio:
-        return ExtractionMethod.asr_then_llm
+        profile = session.get(ModelProfile, source.model_profile_id) if source.model_profile_id else None
+        return ExtractionMethod.audio_llm if profile and profile.supports_audio and not profile.use_asr else ExtractionMethod.asr_then_llm
     return ExtractionMethod.text_llm
 
 

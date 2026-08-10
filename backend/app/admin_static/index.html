@@ -197,6 +197,31 @@
       .secondary:disabled,
       .danger:disabled { cursor: not-allowed; opacity: 0.55; }
 
+      button.request-pending {
+        position: relative;
+        color: transparent !important;
+        pointer-events: none;
+      }
+
+      button.request-pending::after {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        width: 15px;
+        height: 15px;
+        margin: -9px 0 0 -9px;
+        border: 2px solid rgba(31, 42, 50, 0.22);
+        border-top-color: currentColor;
+        border-radius: 50%;
+        content: "";
+        animation: admin-spin 0.7s linear infinite;
+      }
+
+      .primary.request-pending::after,
+      .danger.request-pending::after { border-color: rgba(255,255,255,0.4); border-top-color: #fff; }
+
+      @keyframes admin-spin { to { transform: rotate(360deg); } }
+
       .button-row {
         display: flex;
         flex-wrap: wrap;
@@ -589,6 +614,73 @@
         color: var(--muted);
       }
 
+      .model-admin-layout {
+        display: grid;
+        grid-template-columns: minmax(280px, 0.85fr) minmax(0, 1.15fr);
+        gap: 14px;
+        min-height: 0;
+        overflow: auto;
+        padding: 14px;
+      }
+
+      .model-form,
+      .model-list {
+        display: grid;
+        align-content: start;
+        gap: 12px;
+        min-height: 0;
+      }
+
+      .model-list { overflow: auto; }
+
+      .model-row {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 12px;
+        align-items: center;
+        border-bottom: 1px solid var(--line);
+        padding: 12px 2px;
+      }
+
+      .model-row:last-child { border-bottom: 0; }
+
+      .model-row > .button-row { justify-content: flex-start; }
+
+      .model-row-main {
+        display: grid;
+        gap: 5px;
+        min-width: 0;
+      }
+
+      .model-row-main strong,
+      .model-row-main span { overflow-wrap: anywhere; }
+
+      .model-flags {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+
+      .check-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+      }
+
+      .check-line {
+        display: flex;
+        grid-template-columns: none;
+        align-items: center;
+        gap: 8px;
+        min-height: 34px;
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        padding: 7px 9px;
+        background: #f8fafb;
+      }
+
+      .check-line input { width: 16px; min-height: 16px; }
+
       .toast {
         position: fixed;
         right: 18px;
@@ -618,16 +710,53 @@
       }
 
       @media (max-width: 880px) {
+        html,
+        body,
+        #app {
+          height: auto;
+          min-height: 100%;
+          overflow: visible;
+        }
+        body { overflow-x: hidden; overflow-y: auto; }
         .login-shell { display: block; }
         .admin-shell {
-          grid-template-columns: 180px minmax(0, 1fr);
+          grid-template-columns: minmax(0, 1fr);
+          height: auto;
+          min-height: 100vh;
+          overflow: visible;
         }
         .login-visual { display: none; }
-        .stats-grid,
+        .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         .overview-grid,
-        .form-grid { grid-template-columns: 1fr; }
+        .form-grid,
+        .model-admin-layout,
+        .check-grid { grid-template-columns: 1fr; }
         .toolbar { grid-template-columns: 1fr; }
-        .rail { min-height: 0; }
+        .rail {
+          height: auto;
+          min-height: 0;
+          overflow: visible;
+        }
+        .main-nav {
+          grid-template-columns: repeat(4, minmax(105px, 1fr));
+          overflow-x: auto;
+        }
+        .nav-item { justify-content: center; }
+        .rail-footer { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .workspace {
+          grid-template-rows: auto auto auto;
+          height: auto;
+          min-height: 0;
+          overflow: visible;
+          padding: 12px;
+        }
+        .topbar { align-items: flex-start; }
+        .panel {
+          height: auto;
+          overflow: visible;
+        }
+        .model-admin-layout,
+        .model-list { overflow: visible; }
         .inspector { display: none; }
       }
     </style>
@@ -638,6 +767,7 @@
       const TOKEN_KEY = "event_schedule_admin_token";
       const API = `${location.origin}/admin/api`;
       const app = document.getElementById("app");
+      const buttonRequestCounts = new WeakMap();
 
       const state = {
         token: localStorage.getItem(TOKEN_KEY) || "",
@@ -646,6 +776,8 @@
         userAction: "create",
         overview: null,
         users: [],
+        freeModels: [],
+        editingFreeModelId: null,
         selectedUser: null,
         selectedUserIds: new Set(),
         events: [],
@@ -663,6 +795,7 @@
       const navItems = [
         ["overview", "数据总览"],
         ["users", "用户管理"],
+        ["models", "免费模型"],
         ["backup", "数据备份"],
       ];
 
@@ -705,18 +838,37 @@
       }
 
       async function request(path, options = {}) {
-        const response = await fetch(`${API}${path}`, {
-          ...options,
-          headers: { ...jsonHeaders(), ...(options.headers || {}) },
-        });
-        if (!response.ok) {
-          const text = await response.text();
-          let detail = text;
-          try { detail = JSON.parse(text).detail || text; } catch { detail = text || response.statusText; }
-          throw new Error(detail);
+        const active = document.activeElement;
+        const button = active instanceof HTMLButtonElement ? active : null;
+        if (button) {
+          buttonRequestCounts.set(button, (buttonRequestCounts.get(button) || 0) + 1);
+          button.classList.add("request-pending");
+          button.setAttribute("aria-busy", "true");
         }
-        if (response.status === 204) return null;
-        return response.json();
+        try {
+          const response = await fetch(`${API}${path}`, {
+            ...options,
+            headers: { ...jsonHeaders(), ...(options.headers || {}) },
+          });
+          if (!response.ok) {
+            const text = await response.text();
+            let detail = text;
+            try { detail = JSON.parse(text).detail || text; } catch { detail = text || response.statusText; }
+            throw new Error(detail);
+          }
+          if (response.status === 204) return null;
+          return response.json();
+        } finally {
+          if (button) {
+            const nextCount = Math.max(0, (buttonRequestCounts.get(button) || 1) - 1);
+            if (nextCount) buttonRequestCounts.set(button, nextCount);
+            else {
+              buttonRequestCounts.delete(button);
+              button.classList.remove("request-pending");
+              button.removeAttribute("aria-busy");
+            }
+          }
+        }
       }
 
       function toast(message, isError = false) {
@@ -746,12 +898,14 @@
         state.busy = true;
         renderShell();
         try {
-          const [overview, users] = await Promise.all([
+          const [overview, users, freeModels] = await Promise.all([
             request("/overview"),
             request(`/users${state.q ? `?q=${encodeURIComponent(state.q)}` : ""}`),
+            request("/free-models"),
           ]);
           state.overview = overview;
           state.users = users;
+          state.freeModels = freeModels;
           pruneSelection();
           const currentId = keepSelection ? state.selectedUser?.id : null;
           const next = users.find((user) => user.id === currentId) || users[0] || null;
@@ -906,7 +1060,9 @@
           ? "集中查看所有用户的数据情况"
           : state.activeView === "users"
             ? "列表管理用户、事项和密码"
-            : "同步用户数据到异地备份";
+            : state.activeView === "models"
+              ? "统一维护客户端可使用的免费模型"
+              : "同步用户数据到异地备份";
         return `
           <div class="topbar">
             <div class="workspace-title">
@@ -916,6 +1072,7 @@
             <div class="button-row">
               ${state.activeView === "backup" ? `<button class="primary" id="backup-now">立即异地备份</button>` : ""}
               ${state.activeView === "users" ? `<button class="primary" id="focus-create">新增用户</button>` : ""}
+              ${state.activeView === "models" ? `<button class="primary" id="new-free-model">新增免费模型</button>` : ""}
             </div>
           </div>
         `;
@@ -941,6 +1098,7 @@
 
       function renderMainPanel() {
         if (state.activeView === "overview") return renderOverviewPanel();
+        if (state.activeView === "models") return renderFreeModelsPanel();
         if (state.activeView === "backup") return renderBackupPanel();
         return renderUserManagementPanel();
       }
@@ -1076,6 +1234,95 @@
         `;
       }
 
+      function renderFreeModelsPanel() {
+        const editing = state.freeModels.find((model) => model.id === state.editingFreeModelId) || null;
+        const model = editing || {
+          name: "",
+          provider: "custom",
+          base_url: "https://api.example.com/v1",
+          model_id: "",
+          supports_text: true,
+          supports_vision: false,
+          supports_audio: false,
+          supports_json: true,
+          use_ocr: true,
+          use_asr: true,
+          is_enabled: true,
+          is_default: state.freeModels.length === 0,
+          timeout_seconds: 60,
+          temperature: 0.1,
+        };
+        return `
+          <section class="panel">
+            <div class="panel-head">
+              <h2>免费模型目录</h2>
+              <span class="subtle">已启用 ${state.freeModels.filter((item) => item.is_enabled).length} / ${state.freeModels.length}</span>
+            </div>
+            <div class="model-admin-layout">
+              <section class="model-form">
+                <div class="section-head"><h3>${editing ? "编辑免费模型" : "新增免费模型"}</h3><span class="subtle">${editing ? escapeHtml(editing.name) : "OpenAI-compatible"}</span></div>
+                <div class="form-grid">
+                  <label>显示名称<input id="free-model-name" value="${escapeHtml(model.name)}" /></label>
+                  <label>Provider ID<input id="free-model-provider" value="${escapeHtml(model.provider)}" /></label>
+                  <label class="full">Base URL<input id="free-model-base-url" value="${escapeHtml(model.base_url)}" /></label>
+                  <label>Model ID<input id="free-model-id" value="${escapeHtml(model.model_id)}" /></label>
+                  <label>超时秒数<input id="free-model-timeout" type="number" min="5" max="180" value="${Number(model.timeout_seconds || 60)}" /></label>
+                  <label>Temperature<input id="free-model-temperature" type="number" min="0" max="2" step="0.1" value="${Number(model.temperature ?? 0.1)}" /></label>
+                  <label class="full">API Key<input id="free-model-api-key" type="password" autocomplete="new-password" placeholder="${editing ? (editing.api_key_configured ? "已配置，留空保持原密钥" : "尚未配置") : "输入模型 API Key"}" /></label>
+                </div>
+                <div class="check-grid">
+                  ${modelCheck("free-model-enabled", "客户端显示", model.is_enabled)}
+                  ${modelCheck("free-model-default", "默认免费模型", model.is_default)}
+                  ${modelCheck("free-model-vision", "支持原生图片", model.supports_vision)}
+                  ${modelCheck("free-model-use-ocr", "图片使用 OCR 脚本", model.use_ocr)}
+                  ${modelCheck("free-model-audio", "支持原生音频", model.supports_audio)}
+                  ${modelCheck("free-model-use-asr", "语音使用 ASR 脚本", model.use_asr)}
+                  ${modelCheck("free-model-json", "支持 JSON 输出", model.supports_json)}
+                </div>
+                <div class="button-row">
+                  <button class="primary" id="save-free-model">${editing ? "保存模型" : "添加模型"}</button>
+                  ${editing ? `<button class="secondary" id="cancel-free-model-edit">取消编辑</button>` : ""}
+                </div>
+              </section>
+              <section class="model-list">
+                <div class="section-head"><h3>客户端可用模型</h3><span class="subtle">切换默认项会同步到正在使用免费模型的用户</span></div>
+                ${state.freeModels.map((item) => `
+                  <article class="model-row">
+                    <div class="model-row-main">
+                      <div class="button-row">
+                        <strong>${escapeHtml(item.name)}</strong>
+                        ${item.is_default ? `<span class="badge ok">默认</span>` : ""}
+                        <span class="badge ${item.is_enabled ? "ok" : "warn"}">${item.is_enabled ? "已启用" : "已停用"}</span>
+                        <span class="badge ${item.api_key_configured ? "ok" : "hot"}">${item.api_key_configured ? "Key 已配置" : "缺少 Key"}</span>
+                      </div>
+                      <span class="subtle">${escapeHtml(item.provider)} · ${escapeHtml(item.model_id)}</span>
+                      <span class="subtle">${escapeHtml(item.base_url)}</span>
+                      <div class="model-flags">
+                        <span class="badge">${item.supports_vision ? "支持图片" : "文本模型"}</span>
+                        <span class="badge ${item.use_ocr ? "warn" : "ok"}">${item.use_ocr ? "OCR 脚本" : "模型直读图片"}</span>
+                        <span class="badge">${item.supports_audio ? "支持音频" : "无原生音频"}</span>
+                        <span class="badge ${item.use_asr ? "warn" : "ok"}">${item.use_asr ? "ASR 脚本" : "模型直读音频"}</span>
+                      </div>
+                    </div>
+                    <div class="button-row">
+                      <button class="secondary" data-free-model-edit="${escapeHtml(item.id)}">编辑</button>
+                      <button class="secondary" data-free-model-test="${escapeHtml(item.id)}">测试</button>
+                      ${!item.is_default ? `<button class="secondary" data-free-model-default="${escapeHtml(item.id)}">设为默认</button>` : ""}
+                      <button class="secondary" data-free-model-toggle="${escapeHtml(item.id)}">${item.is_enabled ? "停用" : "启用"}</button>
+                      <button class="danger" data-free-model-delete="${escapeHtml(item.id)}">删除</button>
+                    </div>
+                  </article>
+                `).join("") || `<div class="empty">暂无免费模型，先在左侧新增一项。</div>`}
+              </section>
+            </div>
+          </section>
+        `;
+      }
+
+      function modelCheck(id, label, checked) {
+        return `<label class="check-line"><input id="${id}" type="checkbox" ${checked ? "checked" : ""} /><span>${label}</span></label>`;
+      }
+
       function renderBackupPanel() {
         return `
           <section class="panel">
@@ -1098,6 +1345,7 @@
                   ${fact("事件", state.overview?.events ?? 0)}
                   ${fact("来源", state.overview?.sources ?? 0)}
                   ${fact("模型配置", state.overview?.model_profiles ?? 0)}
+                  ${fact("免费模型", state.overview?.free_models ?? 0)}
                 </div>
               </article>
             </div>
@@ -1125,6 +1373,21 @@
                 <div class="section-head"><h3>同步到异地</h3></div>
                 <button class="primary" id="backup-now-side">立即异地备份</button>
                 ${renderBackupResult("尚未执行")}
+              </section>
+            </div>
+          `;
+        }
+        if (state.activeView === "models") {
+          return `
+            <div class="inspector-head"><h2>能力规则</h2><span class="subtle">${state.freeModels.length} 个模型</span></div>
+            <div class="inspector-body">
+              <section class="section">
+                <div class="section-head"><h3>图片调用</h3></div>
+                <p class="subtle">支持图片且关闭 OCR 脚本时，客户端会把原图直接发送给模型；其他情况先由服务端 OCR 提取文字。</p>
+              </section>
+              <section class="section">
+                <div class="section-head"><h3>语音调用</h3></div>
+                <p class="subtle">支持音频且关闭 ASR 脚本时，客户端使用模型原生音频能力；其他情况使用服务端离线 ASR。</p>
               </section>
             </div>
           `;
@@ -1328,6 +1591,35 @@
           renderShell();
           byId("new-username")?.focus();
         });
+        byId("new-free-model")?.addEventListener("click", () => {
+          state.editingFreeModelId = null;
+          renderShell();
+          byId("free-model-name")?.focus();
+        });
+        byId("save-free-model")?.addEventListener("click", saveFreeModel);
+        byId("cancel-free-model-edit")?.addEventListener("click", () => {
+          state.editingFreeModelId = null;
+          renderShell();
+        });
+        document.querySelectorAll("[data-free-model-edit]").forEach((button) => {
+          button.addEventListener("click", () => {
+            state.editingFreeModelId = button.dataset.freeModelEdit;
+            renderShell();
+            byId("free-model-name")?.focus();
+          });
+        });
+        document.querySelectorAll("[data-free-model-test]").forEach((button) => {
+          button.addEventListener("click", () => testFreeModel(button.dataset.freeModelTest));
+        });
+        document.querySelectorAll("[data-free-model-default]").forEach((button) => {
+          button.addEventListener("click", () => setDefaultFreeModel(button.dataset.freeModelDefault));
+        });
+        document.querySelectorAll("[data-free-model-toggle]").forEach((button) => {
+          button.addEventListener("click", () => toggleFreeModel(button.dataset.freeModelToggle));
+        });
+        document.querySelectorAll("[data-free-model-delete]").forEach((button) => {
+          button.addEventListener("click", () => deleteFreeModel(button.dataset.freeModelDelete));
+        });
         byId("user-search")?.addEventListener("keydown", (event) => {
           if (event.key === "Enter") {
             state.q = event.currentTarget.value.trim();
@@ -1372,6 +1664,95 @@
         state.token = "";
         localStorage.removeItem(TOKEN_KEY);
         renderLogin();
+      }
+
+      function collectFreeModelPayload() {
+        const payload = {
+          name: byId("free-model-name").value.trim(),
+          provider: byId("free-model-provider").value.trim(),
+          base_url: byId("free-model-base-url").value.trim(),
+          model_id: byId("free-model-id").value.trim(),
+          supports_text: true,
+          supports_vision: byId("free-model-vision").checked,
+          supports_audio: byId("free-model-audio").checked,
+          supports_json: byId("free-model-json").checked,
+          use_ocr: byId("free-model-use-ocr").checked,
+          use_asr: byId("free-model-use-asr").checked,
+          is_enabled: byId("free-model-enabled").checked,
+          is_default: byId("free-model-default").checked,
+          timeout_seconds: Number(byId("free-model-timeout").value || 60),
+          temperature: Number(byId("free-model-temperature").value || 0.1),
+        };
+        const apiKey = byId("free-model-api-key").value.trim();
+        if (apiKey || !state.editingFreeModelId) payload.api_key = apiKey;
+        return payload;
+      }
+
+      async function saveFreeModel() {
+        try {
+          const payload = collectFreeModelPayload();
+          const editingId = state.editingFreeModelId;
+          await request(editingId ? `/free-models/${encodeURIComponent(editingId)}` : "/free-models", {
+            method: editingId ? "PATCH" : "POST",
+            body: JSON.stringify(payload),
+          });
+          state.editingFreeModelId = null;
+          toast(editingId ? "免费模型已更新并同步到客户端" : "免费模型已新增并同步到客户端");
+          await loadAll(false);
+        } catch (error) {
+          toast(error.message || "模型保存失败", true);
+        }
+      }
+
+      async function testFreeModel(modelId) {
+        try {
+          const result = await request(`/free-models/${encodeURIComponent(modelId)}/test`, { method: "POST" });
+          if (result.ok) toast("模型连接测试通过");
+          else toast((result.warnings || []).join("；") || "模型连接测试失败", true);
+        } catch (error) {
+          toast(error.message || "模型连接测试失败", true);
+        }
+      }
+
+      async function setDefaultFreeModel(modelId) {
+        try {
+          await request(`/free-models/${encodeURIComponent(modelId)}`, {
+            method: "PATCH",
+            body: JSON.stringify({ is_default: true, is_enabled: true }),
+          });
+          toast("默认免费模型已切换并同步");
+          await loadAll(false);
+        } catch (error) {
+          toast(error.message || "默认模型切换失败", true);
+        }
+      }
+
+      async function toggleFreeModel(modelId) {
+        const model = state.freeModels.find((item) => item.id === modelId);
+        if (!model) return;
+        try {
+          await request(`/free-models/${encodeURIComponent(modelId)}`, {
+            method: "PATCH",
+            body: JSON.stringify({ is_enabled: !model.is_enabled }),
+          });
+          toast(model.is_enabled ? "模型已从客户端停用" : "模型已启用并同步到客户端");
+          await loadAll(false);
+        } catch (error) {
+          toast(error.message || "模型状态更新失败", true);
+        }
+      }
+
+      async function deleteFreeModel(modelId) {
+        const model = state.freeModels.find((item) => item.id === modelId);
+        if (!model || !confirm(`确认删除免费模型「${model.name}」？客户端中的系统副本也会移除。`)) return;
+        try {
+          await request(`/free-models/${encodeURIComponent(modelId)}`, { method: "DELETE" });
+          if (state.editingFreeModelId === modelId) state.editingFreeModelId = null;
+          toast("免费模型已删除");
+          await loadAll(false);
+        } catch (error) {
+          toast(error.message || "模型删除失败", true);
+        }
       }
 
       async function backupNow() {

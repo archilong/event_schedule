@@ -57,10 +57,13 @@ export interface ModelProfile {
   model_id: string;
   api_key_configured: boolean;
   is_system: boolean;
+  system_model_id: string | null;
   supports_text: boolean;
   supports_vision: boolean;
   supports_audio: boolean;
   supports_json: boolean;
+  use_ocr: boolean;
+  use_asr: boolean;
   is_default: boolean;
   timeout_seconds: number;
   temperature: number;

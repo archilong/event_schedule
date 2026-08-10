@@ -17,7 +17,7 @@ from sqlmodel import Session, select
 
 from app.config import get_settings
 from app.db import engine
-from app.models import Event, ExtractionJob, ModelProfile, Source, SourceType, Tag, User
+from app.models import Event, ExtractionJob, FreeModelConfig, ModelProfile, Source, SourceType, Tag, User
 
 
 logger = logging.getLogger(__name__)
@@ -199,6 +199,10 @@ def _export_json(backup_dir: Path) -> None:
                 _redact_model_profile(item.model_dump(mode="json"))
                 for item in session.exec(select(ModelProfile)).all()
             ],
+            "free_models": [
+                _redact_model_profile(item.model_dump(mode="json"))
+                for item in session.exec(select(FreeModelConfig)).all()
+            ],
         }
     (backup_dir / "export.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -218,11 +222,12 @@ def _write_backup_manifest(backup_dir: Path, backup_date: str, timestamp: str) -
         "sources": 0,
         "tags": 0,
         "model_profiles": 0,
+        "free_models": 0,
         "uploaded_files": sum(1 for item in files if item["path"].startswith("uploads/")),
     }
     if export_path.exists():
         payload = json.loads(export_path.read_text(encoding="utf-8"))
-        for key in ("users", "events", "sources", "tags", "model_profiles"):
+        for key in ("users", "events", "sources", "tags", "model_profiles", "free_models"):
             counts[key] = len(payload.get(key) or [])
     manifest = {
         "date": backup_date,
@@ -255,6 +260,7 @@ def _render_manifest_markdown(manifest: dict[str, object]) -> str:
         f"- 用户数：`{counts['users']}`",
         f"- 事项数：`{counts['events']}`",
         f"- 来源数：`{counts['sources']}`",
+        f"- 免费模型数：`{counts['free_models']}`",
         f"- 上传文件数：`{counts['uploaded_files']}`",
         f"- 文件总大小：`{manifest['total_bytes']}` bytes",
         "",

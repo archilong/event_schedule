@@ -257,8 +257,8 @@ type SystemAlarmPayload = {
 
 const EventScheduleNative = registerPlugin<EventScheduleNativePlugin>("EventScheduleNative");
 const appBackEventName = "event-schedule-back";
-const appVersion = "1.5";
-const appVersionCode = 6;
+const appVersion = "1.6";
+const appVersionCode = 7;
 const isAndroidBuild = import.meta.env.MODE === "android";
 
 function CloudRefreshButton({ refresh, className = "" }: { refresh: () => Promise<void>; className?: string }) {
@@ -2249,7 +2249,7 @@ function InboxView({
             <h2>粘贴通知，生成事件草稿</h2>
           </div>
           <span className={defaultModel?.api_key_configured ? "status-chip ok" : "status-chip warn"}>
-            {defaultModel?.is_system ? "限时免费模型" : defaultModel?.api_key_configured ? `${defaultModel.name} 已配置` : "未配置 API Key，使用本地 fallback"}
+            {defaultModel?.is_system ? `${defaultModel.name} 免费可用` : defaultModel?.api_key_configured ? `${defaultModel.name} 已配置` : "未配置 API Key，使用本地 fallback"}
           </span>
         </div>
         <textarea
@@ -3653,6 +3653,8 @@ function ModelsView({ models, refresh, embedded = false }: { models: ModelProfil
       supports_vision: draft.supportsVision,
       supports_audio: draft.supportsAudio,
       supports_json: draft.supportsJson,
+      use_ocr: draft.useOcr,
+      use_asr: draft.useAsr,
       is_default: isDefault,
       timeout_seconds: draft.timeoutSeconds,
       temperature: draft.temperature,
@@ -3761,11 +3763,17 @@ function ModelsView({ models, refresh, embedded = false }: { models: ModelProfil
               <span className="provider-url">{model.base_url}</span>
               <span className="provider-model-id">{model.model_id}</span>
               <div className="model-flags">
-                <span className={model.supports_vision ? "status-chip ok" : "status-chip warn"}>
-                  {model.supports_vision ? "视觉" : "OCR 脚本"}
+                <span className={model.supports_vision ? "status-chip ok" : "status-chip"}>
+                  {model.supports_vision ? "支持图片" : "文本模型"}
                 </span>
-                <span className={model.supports_audio ? "status-chip ok" : "status-chip warn"}>
-                  {model.supports_audio ? "音频" : "ASR 脚本"}
+                <span className={model.use_ocr ? "status-chip warn" : "status-chip ok"}>
+                  {model.use_ocr ? "OCR 脚本" : "模型直读图片"}
+                </span>
+                <span className={model.supports_audio ? "status-chip ok" : "status-chip"}>
+                  {model.supports_audio ? "支持音频" : "无原生音频"}
+                </span>
+                <span className={model.use_asr ? "status-chip warn" : "status-chip ok"}>
+                  {model.use_asr ? "ASR 脚本" : "模型直读音频"}
                 </span>
                 <span className={model.supports_json ? "status-chip ok" : "status-chip warn"}>
                   {model.supports_json ? "JSON" : "JSON 修复"}
@@ -3932,8 +3940,38 @@ function ModelEditorModal({
             </label>
           </div>
           <div className="capability-matrix">
-            <CapabilityToggle icon={Eye} label="视觉识别" enabled={draft.supportsVision} fallback="关闭后使用内置 OCR 脚本" onClick={() => onDraftChange({ ...draft, supportsVision: !draft.supportsVision })} />
-            <CapabilityToggle icon={Volume2} label="音频识别" enabled={draft.supportsAudio} fallback="关闭后使用内置 ASR 脚本" onClick={() => onDraftChange({ ...draft, supportsAudio: !draft.supportsAudio })} />
+            <CapabilityToggle
+              icon={Eye}
+              label="原生图片能力"
+              enabled={draft.supportsVision}
+              fallback="模型不接收图片"
+              onClick={() => onDraftChange({ ...draft, supportsVision: !draft.supportsVision, useOcr: draft.supportsVision ? true : draft.useOcr })}
+            />
+            <CapabilityToggle
+              icon={FileText}
+              label="OCR 脚本"
+              enabled={draft.useOcr}
+              enabledText="服务端先提取图片文字"
+              fallback="原图直接发送给模型"
+              disabled={!draft.supportsVision}
+              onClick={() => onDraftChange({ ...draft, useOcr: !draft.useOcr })}
+            />
+            <CapabilityToggle
+              icon={Volume2}
+              label="原生音频能力"
+              enabled={draft.supportsAudio}
+              fallback="模型不接收音频"
+              onClick={() => onDraftChange({ ...draft, supportsAudio: !draft.supportsAudio, useAsr: draft.supportsAudio ? true : draft.useAsr })}
+            />
+            <CapabilityToggle
+              icon={Mic}
+              label="ASR 脚本"
+              enabled={draft.useAsr}
+              enabledText="服务端先转写语音"
+              fallback="音频直接发送给模型"
+              disabled={!draft.supportsAudio}
+              onClick={() => onDraftChange({ ...draft, useAsr: !draft.useAsr })}
+            />
             <CapabilityToggle icon={FileText} label="JSON Output" enabled={draft.supportsJson} fallback="关闭后使用本地 JSON 修复器" onClick={() => onDraftChange({ ...draft, supportsJson: !draft.supportsJson })} />
           </div>
           {message && <p className="inline-message model-editor-message">{message}</p>}
@@ -3969,6 +4007,8 @@ type ModelDraft = {
   supportsVision: boolean;
   supportsAudio: boolean;
   supportsJson: boolean;
+  useOcr: boolean;
+  useAsr: boolean;
   isDefault: boolean;
   timeoutSeconds: number;
   temperature: number;
@@ -3990,6 +4030,8 @@ function modelDraftFromPreset(preset: (typeof MODEL_PRESETS)[number]): ModelDraf
     supportsVision: preset.supportsVision,
     supportsAudio: preset.supportsAudio,
     supportsJson: true,
+    useOcr: true,
+    useAsr: true,
     isDefault: true,
     timeoutSeconds: 60,
     temperature: 0.1,
@@ -4006,6 +4048,8 @@ function modelDraftFromProfile(model: ModelProfile): ModelDraft {
     supportsVision: model.supports_vision,
     supportsAudio: model.supports_audio,
     supportsJson: model.supports_json,
+    useOcr: model.use_ocr,
+    useAsr: model.use_asr,
     isDefault: model.is_default,
     timeoutSeconds: model.timeout_seconds,
     temperature: model.temperature,
@@ -4033,20 +4077,24 @@ function CapabilityToggle({
   icon: Icon,
   label,
   enabled,
+  enabledText = "调用模型原生能力",
   fallback,
+  disabled = false,
   onClick,
 }: {
   icon: ComponentType<{ size?: number }>;
   label: string;
   enabled: boolean;
+  enabledText?: string;
   fallback: string;
+  disabled?: boolean;
   onClick: () => void;
 }) {
   return (
-    <button className={enabled ? "capability-toggle enabled" : "capability-toggle"} onClick={onClick}>
+    <button className={enabled ? "capability-toggle enabled" : "capability-toggle"} onClick={onClick} disabled={disabled}>
       <Icon size={18} />
       <span>{label}</span>
-      <small>{enabled ? "调用模型原生能力" : fallback}</small>
+      <small>{enabled ? enabledText : fallback}</small>
       {enabled ? <Check size={16} /> : <EyeOff size={16} />}
     </button>
   );

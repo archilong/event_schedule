@@ -32,8 +32,10 @@ def test_default_model_selection_is_scoped_to_user(monkeypatch):
         assert profile_b is not None
         assert profile_a.user_id == user_a.id
         assert profile_b.user_id == user_b.id
-        assert profile_a.provider == "limited_free"
-        assert profile_b.provider == "limited_free"
+        assert profile_a.provider == "deepseek"
+        assert profile_b.provider == "deepseek"
+        assert profile_a.system_model_id
+        assert profile_b.system_model_id
         assert profile_a.id != profile_b.id
 
         assert get_default_profile(session, user_b.id, profile_a.id) is None

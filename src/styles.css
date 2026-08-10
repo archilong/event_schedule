@@ -3476,6 +3476,11 @@ button.nav-item.active.async-button-pending::after {
   background: #edf6ef;
 }
 
+.capability-toggle:disabled {
+  cursor: not-allowed;
+  opacity: 0.62;
+}
+
 .capability-toggle small {
   grid-column: 2 / 4;
 }

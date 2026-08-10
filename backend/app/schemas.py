@@ -38,6 +38,7 @@ class AdminOverviewRead(BaseModel):
     overdue_events: int
     sources: int
     model_profiles: int
+    free_models: int
 
 
 class AdminUserSummaryRead(BaseModel):
@@ -72,6 +73,63 @@ class AdminPasswordResetRequest(BaseModel):
 
 class AdminPasswordResetResponse(BaseModel):
     password: str
+
+
+class AdminFreeModelCreate(BaseModel):
+    name: str
+    provider: str = "custom"
+    base_url: str
+    model_id: str
+    api_key: str
+    supports_text: bool = True
+    supports_vision: bool = False
+    supports_audio: bool = False
+    supports_json: bool = True
+    use_ocr: bool = True
+    use_asr: bool = True
+    is_enabled: bool = True
+    is_default: bool = False
+    timeout_seconds: int = 60
+    temperature: float = 0.1
+
+
+class AdminFreeModelUpdate(BaseModel):
+    name: Optional[str] = None
+    provider: Optional[str] = None
+    base_url: Optional[str] = None
+    model_id: Optional[str] = None
+    api_key: Optional[str] = None
+    supports_text: Optional[bool] = None
+    supports_vision: Optional[bool] = None
+    supports_audio: Optional[bool] = None
+    supports_json: Optional[bool] = None
+    use_ocr: Optional[bool] = None
+    use_asr: Optional[bool] = None
+    is_enabled: Optional[bool] = None
+    is_default: Optional[bool] = None
+    timeout_seconds: Optional[int] = None
+    temperature: Optional[float] = None
+
+
+class AdminFreeModelRead(BaseModel):
+    id: str
+    name: str
+    provider: str
+    base_url: str
+    model_id: str
+    api_key_configured: bool
+    supports_text: bool
+    supports_vision: bool
+    supports_audio: bool
+    supports_json: bool
+    use_ocr: bool
+    use_asr: bool
+    is_enabled: bool
+    is_default: bool
+    timeout_seconds: int
+    temperature: float
+    created_at: datetime
+    updated_at: datetime
 
 
 class AppUpdateRead(BaseModel):
@@ -191,6 +249,8 @@ class ModelProfileCreate(BaseModel):
     supports_vision: bool = False
     supports_audio: bool = False
     supports_json: bool = True
+    use_ocr: bool = True
+    use_asr: bool = True
     is_default: bool = False
     timeout_seconds: int = 60
     temperature: float = 0.1
@@ -206,6 +266,8 @@ class ModelProfileUpdate(BaseModel):
     supports_vision: Optional[bool] = None
     supports_audio: Optional[bool] = None
     supports_json: Optional[bool] = None
+    use_ocr: Optional[bool] = None
+    use_asr: Optional[bool] = None
     is_default: Optional[bool] = None
     timeout_seconds: Optional[int] = None
     temperature: Optional[float] = None
@@ -219,10 +281,13 @@ class ModelProfileRead(BaseModel):
     model_id: str
     api_key_configured: bool
     is_system: bool = False
+    system_model_id: Optional[str] = None
     supports_text: bool
     supports_vision: bool
     supports_audio: bool
     supports_json: bool
+    use_ocr: bool
+    use_asr: bool
     is_default: bool
     timeout_seconds: int
     temperature: float
