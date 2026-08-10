@@ -20,6 +20,12 @@ Copy-Item -Path (Join-Path $template ".gitignore") -Destination (Join-Path $targ
 Copy-Item -Path (Join-Path $repoRoot "backend\requirements.txt") -Destination (Join-Path $target "requirements.txt") -Force
 Copy-Item -Path (Join-Path $repoRoot "backend\app") -Destination (Join-Path $target "app") -Recurse -Force
 Copy-Item -Path (Join-Path $repoRoot "dist") -Destination (Join-Path $target "app\web_static") -Recurse -Force
+$apkSource = Join-Path $repoRoot "android\app\build\outputs\apk\debug\app-debug.apk"
+if (Test-Path -LiteralPath $apkSource) {
+  $apkTargetDir = Join-Path $target "app\downloads"
+  New-Item -ItemType Directory -Path $apkTargetDir -Force | Out-Null
+  Copy-Item -LiteralPath $apkSource -Destination (Join-Path $apkTargetDir "event-schedule.apk") -Force
+}
 Get-ChildItem -Path $target -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force
 Get-ChildItem -Path $target -Recurse -File -Include "*.pyc", "*.pyo" | Remove-Item -Force
 foreach ($runtimeDir in @("data_backups", "uploads")) {

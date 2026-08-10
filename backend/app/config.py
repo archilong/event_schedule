@@ -37,10 +37,10 @@ class Settings(BaseSettings):
     asr_model_path: str = "models/vosk-model-small-cn-0.22"
     admin_username: str = "admin"
     admin_password: str = ""
-    app_update_version: str = "1.2"
-    app_update_version_code: int = 3
+    app_update_version: str = "1.4"
+    app_update_version_code: int = 5
     app_update_apk_url: str = ""
-    app_update_notes: str = "优化事件管理体验。"
+    app_update_notes: str = "更新应用图标，调整设置结构，支持在 App 内下载安装更新。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

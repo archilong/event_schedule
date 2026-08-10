@@ -5,7 +5,7 @@ import secrets
 import asyncio
 from typing import Annotated, Optional
 
-from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -82,6 +82,7 @@ app.add_middleware(
 UPLOAD_DIR = Path(settings.upload_dir)
 ADMIN_STATIC_DIR = Path(__file__).parent / "admin_static"
 WEB_STATIC_DIR = Path(__file__).parent / "web_static"
+APK_DOWNLOAD_PATH = Path(__file__).parent / "downloads" / "event-schedule.apk"
 if ADMIN_STATIC_DIR.exists():
     app.mount("/admin/assets", StaticFiles(directory=ADMIN_STATIC_DIR), name="admin-assets")
 if WEB_STATIC_DIR.exists():
@@ -106,8 +107,11 @@ def health() -> dict[str, str]:
 
 
 @app.get("/app/update", response_model=AppUpdateRead)
-def app_update(current_version: str = "0.0", current_version_code: int = 0) -> AppUpdateRead:
+def app_update(request: Request, current_version: str = "0.0", current_version_code: int = 0) -> AppUpdateRead:
     latest_code = settings.app_update_version_code
+    apk_url = settings.app_update_apk_url.strip()
+    if not apk_url and APK_DOWNLOAD_PATH.exists():
+        apk_url = str(request.url_for("download_app_apk"))
     return AppUpdateRead(
         current_version=current_version,
         current_version_code=current_version_code,
@@ -115,8 +119,19 @@ def app_update(current_version: str = "0.0", current_version_code: int = 0) -> A
         latest_version_code=latest_code,
         has_update=latest_code > current_version_code,
         required=settings.app_update_required,
-        apk_url=settings.app_update_apk_url,
+        apk_url=apk_url,
         notes=settings.app_update_notes,
+    )
+
+
+@app.get("/app/apk", name="download_app_apk", include_in_schema=False)
+def download_app_apk() -> FileResponse:
+    if not APK_DOWNLOAD_PATH.exists():
+        raise HTTPException(status_code=404, detail="APK not bundled")
+    return FileResponse(
+        APK_DOWNLOAD_PATH,
+        media_type="application/vnd.android.package-archive",
+        filename=f"event-schedule-v{settings.app_update_version}.apk",
     )
 
 
@@ -134,12 +149,12 @@ def root():
     }
 
 
-@app.get("/app-icon.svg", include_in_schema=False)
+@app.get("/app-icon.png", include_in_schema=False)
 def web_app_icon() -> FileResponse:
-    icon = WEB_STATIC_DIR / "app-icon.svg"
+    icon = WEB_STATIC_DIR / "app-icon.png"
     if not icon.exists():
         raise HTTPException(status_code=404, detail="App icon not bundled")
-    return FileResponse(icon, media_type="image/svg+xml")
+    return FileResponse(icon, media_type="image/png")
 
 
 @app.get("/admin", include_in_schema=False)

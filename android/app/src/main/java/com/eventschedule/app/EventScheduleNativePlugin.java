@@ -15,6 +15,8 @@ import android.os.PowerManager;
 import android.provider.Settings;
 import android.util.Base64;
 
+import androidx.core.content.FileProvider;
+
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
@@ -26,8 +28,13 @@ import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 
 import java.io.File;
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.ArrayList;
 import java.util.List;
 import org.json.JSONArray;
@@ -315,6 +322,57 @@ public class EventScheduleNativePlugin extends Plugin {
         }
     }
 
+    @PluginMethod
+    public void openInstallPermissionSettings(PluginCall call) {
+        try {
+            Intent intent;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                intent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
+                    .setData(Uri.parse("package:" + getContext().getPackageName()));
+            } else {
+                intent = appDetailsIntent();
+            }
+            startSettingsActivity(intent);
+            call.resolve();
+        } catch (Exception error) {
+            openAppDetailsFallback(call, error, "Failed to open install permission settings");
+        }
+    }
+
+    @PluginMethod
+    public void downloadAndInstallApk(PluginCall call) {
+        String sourceUrl = call.getString("url");
+        if (sourceUrl == null || (!sourceUrl.startsWith("https://") && !sourceUrl.startsWith("http://"))) {
+            call.reject("A valid APK URL is required");
+            return;
+        }
+        if (!canInstallPackages()) {
+            call.reject("Install permission is required");
+            return;
+        }
+
+        new Thread(() -> {
+            File apkFile = null;
+            try {
+                apkFile = downloadApk(sourceUrl);
+                File finalApkFile = apkFile;
+                getActivity().runOnUiThread(() -> {
+                    try {
+                        launchApkInstaller(finalApkFile);
+                        JSObject result = new JSObject();
+                        result.put("installerOpened", true);
+                        call.resolve(result);
+                    } catch (Exception error) {
+                        call.reject("Failed to open the Android installer", error);
+                    }
+                });
+            } catch (Exception error) {
+                if (apkFile != null) apkFile.delete();
+                getActivity().runOnUiThread(() -> call.reject("Failed to download the APK", error));
+            }
+        }, "event-schedule-apk-download").start();
+    }
+
     private void cancelKnownSystemAlarms() {
         scheduledAlarmIds.clear();
         scheduledAlarmIds.addAll(loadScheduledAlarmIds());
@@ -347,6 +405,7 @@ public class EventScheduleNativePlugin extends Plugin {
         status.put("fullScreenIntent", canUseFullScreenIntent());
         status.put("overlay", canDrawOverlays());
         status.put("batteryUnrestricted", isIgnoringBatteryOptimizations());
+        status.put("installPackages", canInstallPackages());
         status.put("miui", isMiuiDevice());
         status.put("miuiManualPermissions", !isMiuiDevice());
         status.put("manufacturer", Build.MANUFACTURER == null ? "" : Build.MANUFACTURER);
@@ -373,6 +432,71 @@ public class EventScheduleNativePlugin extends Plugin {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
         PowerManager powerManager = (PowerManager) getContext().getSystemService(Context.POWER_SERVICE);
         return powerManager.isIgnoringBatteryOptimizations(getContext().getPackageName());
+    }
+
+    private boolean canInstallPackages() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true;
+        return getContext().getPackageManager().canRequestPackageInstalls();
+    }
+
+    private File downloadApk(String sourceUrl) throws IOException {
+        File directory = new File(getContext().getCacheDir(), "app-updates");
+        if (!directory.exists() && !directory.mkdirs()) {
+            throw new IOException("Failed to create update directory");
+        }
+        File apkFile = new File(directory, "event-schedule-update.apk");
+        if (apkFile.exists() && !apkFile.delete()) {
+            throw new IOException("Failed to replace previous update");
+        }
+
+        HttpURLConnection connection = (HttpURLConnection) new URL(sourceUrl).openConnection();
+        connection.setInstanceFollowRedirects(true);
+        connection.setConnectTimeout(20_000);
+        connection.setReadTimeout(120_000);
+        connection.setRequestProperty("User-Agent", "EventSchedule-Android/" + Build.VERSION.SDK_INT);
+        try {
+            int responseCode = connection.getResponseCode();
+            if (responseCode < 200 || responseCode >= 300) {
+                throw new IOException("APK server returned HTTP " + responseCode);
+            }
+            try (
+                BufferedInputStream input = new BufferedInputStream(connection.getInputStream());
+                BufferedOutputStream output = new BufferedOutputStream(new FileOutputStream(apkFile))
+            ) {
+                byte[] buffer = new byte[32 * 1024];
+                long total = 0;
+                int read;
+                while ((read = input.read(buffer)) >= 0) {
+                    total += read;
+                    if (total > 250L * 1024L * 1024L) {
+                        throw new IOException("APK is too large");
+                    }
+                    output.write(buffer, 0, read);
+                }
+            }
+        } catch (IOException error) {
+            apkFile.delete();
+            throw error;
+        } finally {
+            connection.disconnect();
+        }
+        if (apkFile.length() == 0) {
+            apkFile.delete();
+            throw new IOException("Downloaded APK is empty");
+        }
+        return apkFile;
+    }
+
+    private void launchApkInstaller(File apkFile) {
+        Uri apkUri = FileProvider.getUriForFile(
+            getContext(),
+            getContext().getPackageName() + ".fileprovider",
+            apkFile
+        );
+        Intent intent = new Intent(Intent.ACTION_VIEW)
+            .setDataAndType(apkUri, "application/vnd.android.package-archive")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        getActivity().startActivity(intent);
     }
 
     private boolean isMiuiDevice() {

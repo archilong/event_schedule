@@ -42,7 +42,7 @@ import { cacheSourceImageFile, loadSourceImageBlob } from "./sourceImageCache";
 import type { AppUpdateInfo, AuthUser, Draft, EventItem, ExtractResponse, ModelProfile, Priority, Source, Stats, Tag } from "./types";
 
 type View = "inbox" | "events" | "calendar" | "gantt" | "settings";
-type SettingsTab = "tags" | "models" | "archive" | "user" | "options" | "reminders" | "updates";
+type SettingsTab = "tags" | "archive" | "user" | "options" | "reminders";
 type SettingsSection = SettingsTab | null;
 type ThemeMode = "light" | "deep";
 type StatusFilter = "all" | "active" | "done" | "overdue";
@@ -63,6 +63,7 @@ type NativePermissionStatus = {
   fullScreenIntent: boolean;
   overlay: boolean;
   batteryUnrestricted: boolean;
+  installPackages: boolean;
   miui: boolean;
   miuiManualPermissions: boolean;
   manufacturer: string;
@@ -100,17 +101,7 @@ const defaultReminderSettings: ReminderSettings = {
 };
 
 function AppIcon() {
-  return (
-    <svg className="app-icon-svg" viewBox="0 0 64 64" aria-hidden="true">
-      <rect x="7" y="8" width="50" height="50" rx="14" fill="#2F3437" />
-      <rect x="17" y="20" width="30" height="26" rx="5" fill="#FFFFFF" />
-      <path d="M17 27H47" stroke="#2F3437" strokeWidth="3" strokeLinecap="round" />
-      <path d="M24 16V23" stroke="#FFFFFF" strokeWidth="4" strokeLinecap="round" />
-      <path d="M40 16V23" stroke="#FFFFFF" strokeWidth="4" strokeLinecap="round" />
-      <path d="M25 35L30 40L41 30" stroke="#2F80ED" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" />
-      <circle cx="49" cy="16" r="6" fill="#2F80ED" />
-    </svg>
-  );
+  return <img className="app-icon-svg" src="/app-icon.png" alt="" aria-hidden="true" />;
 }
 
 const priorityLabel: Record<string, string> = {
@@ -249,6 +240,8 @@ type EventScheduleNativePlugin = {
   openMiuiPermissionEditor: () => Promise<void>;
   openMiuiAutoStartSettings: () => Promise<void>;
   openMiuiPowerSettings: () => Promise<void>;
+  openInstallPermissionSettings: () => Promise<void>;
+  downloadAndInstallApk: (payload: { url: string }) => Promise<{ installerOpened: boolean }>;
 };
 
 type SystemAlarmPayload = {
@@ -264,8 +257,8 @@ type SystemAlarmPayload = {
 
 const EventScheduleNative = registerPlugin<EventScheduleNativePlugin>("EventScheduleNative");
 const appBackEventName = "event-schedule-back";
-const appVersion = "1.3";
-const appVersionCode = 4;
+const appVersion = "1.4";
+const appVersionCode = 5;
 const isAndroidBuild = import.meta.env.MODE === "android";
 
 function CloudRefreshButton({ refresh, className = "" }: { refresh: () => Promise<void>; className?: string }) {
@@ -991,16 +984,14 @@ function SettingsView({
   const showNativeSettings = isAndroidBuild;
   useEffect(() => {
     if (showNativeSettings) return;
-    if (activeSection === "reminders" || activeSection === "updates") {
+    if (activeSection === "reminders") {
       onSectionChange(null);
     }
   }, [activeSection, onSectionChange, showNativeSettings]);
 
   const sectionTitle = activeSection === "tags"
     ? "标签管理"
-    : activeSection === "models"
-      ? "模型设置"
-      : activeSection === "archive"
+    : activeSection === "archive"
         ? "已完成/回收"
         : activeSection === "user"
           ? "用户"
@@ -1008,8 +999,6 @@ function SettingsView({
             ? "选项"
             : activeSection === "reminders" && showNativeSettings
               ? "事件提醒"
-              : activeSection === "updates" && showNativeSettings
-              ? "App 更新"
               : "设置";
 
   return (
@@ -1030,19 +1019,9 @@ function SettingsView({
               <span>事件提醒</span>
             </button>
           )}
-          {showNativeSettings && (
-            <button className="settings-menu-item" onClick={() => onSectionChange("updates")}>
-              <Download size={19} />
-              <span>App 更新</span>
-            </button>
-          )}
           <button className="settings-menu-item" onClick={() => onSectionChange("tags")}>
             <TagIcon size={19} />
             <span>标签管理</span>
-          </button>
-          <button className="settings-menu-item" onClick={() => onSectionChange("models")}>
-            <BrainCircuit size={19} />
-            <span>模型设置</span>
           </button>
           <button className="settings-menu-item" onClick={() => onSectionChange("archive")}>
             <Check size={19} />
@@ -1072,6 +1051,9 @@ function SettingsView({
                 onThemeModeChange={onThemeModeChange}
                 featureVisibility={featureVisibility}
                 onFeatureVisibilityChange={onFeatureVisibilityChange}
+                models={models}
+                refresh={refresh}
+                showAppUpdate={showNativeSettings}
               />
             )}
             {activeSection === "reminders" && showNativeSettings && (
@@ -1082,9 +1064,7 @@ function SettingsView({
                 refreshNativePermissions={refreshNativePermissions}
               />
             )}
-            {activeSection === "updates" && showNativeSettings && <AppUpdateSettingsView />}
             {activeSection === "tags" && <TagsView tags={tags} events={events} tagMap={tagMap} refresh={refresh} onSelect={onSelect} embedded />}
-            {activeSection === "models" && <ModelsView models={models} refresh={refresh} embedded />}
             {activeSection === "archive" && (
               <CompletedRecycleView
                 events={events}
@@ -1333,13 +1313,19 @@ function OptionsSettingsView({
   onThemeModeChange,
   featureVisibility,
   onFeatureVisibilityChange,
+  models,
+  refresh,
+  showAppUpdate,
 }: {
   themeMode: ThemeMode;
   onThemeModeChange: (mode: ThemeMode) => void;
   featureVisibility: FeatureVisibility;
   onFeatureVisibilityChange: (visibility: FeatureVisibility) => void;
+  models: ModelProfile[];
+  refresh: () => Promise<void>;
+  showAppUpdate: boolean;
 }) {
-  const [panel, setPanel] = useState<"menu" | "theme" | "features">("menu");
+  const [panel, setPanel] = useState<"menu" | "theme" | "features" | "models" | "updates">("menu");
   const themeOptions: Array<{ id: ThemeMode; label: string }> = [
     { id: "light", label: "浅色" },
     { id: "deep", label: "深色" },
@@ -1364,11 +1350,21 @@ function OptionsSettingsView({
             <Filter size={19} />
             <span>功能开关</span>
           </button>
+          <button className="settings-menu-item" onClick={() => setPanel("models")}>
+            <BrainCircuit size={19} />
+            <span>模型设置</span>
+          </button>
+          {showAppUpdate && (
+            <button className="settings-menu-item" onClick={() => setPanel("updates")}>
+              <Download size={19} />
+              <span>App 更新</span>
+            </button>
+          )}
         </div>
       ) : (
         <div className="settings-subpage-head">
           <button className="secondary-button" onClick={() => setPanel("menu")}>返回选项</button>
-          <h3>{panel === "theme" ? "主题色" : "功能开关"}</h3>
+          <h3>{panel === "theme" ? "主题色" : panel === "features" ? "功能开关" : panel === "models" ? "模型设置" : "App 更新"}</h3>
         </div>
       )}
       {panel === "theme" && (
@@ -1399,6 +1395,8 @@ function OptionsSettingsView({
           })}
         </div>
       )}
+      {panel === "models" && <ModelsView models={models} refresh={refresh} embedded />}
+      {panel === "updates" && showAppUpdate && <AppUpdateSettingsView />}
     </section>
   );
 }
@@ -1555,8 +1553,11 @@ function ReminderSettingsView({
 
 function AppUpdateSettingsView() {
   const [checking, setChecking] = useState(false);
+  const [installing, setInstalling] = useState(false);
   const [update, setUpdate] = useState<AppUpdateInfo | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [pendingInstallUrl, setPendingInstallUrl] = useState<string | null>(null);
+  const installAttemptRef = useRef(false);
 
   const checkUpdate = async () => {
     setChecking(true);
@@ -1576,9 +1577,56 @@ function AppUpdateSettingsView() {
     }
   };
 
-  const openDownload = () => {
+  const runInstaller = async (url: string) => {
+    if (installAttemptRef.current) return;
+    installAttemptRef.current = true;
+    setInstalling(true);
+    setMessage("正在下载安装包…");
+    try {
+      const result = await EventScheduleNative.downloadAndInstallApk({ url });
+      setMessage(result.installerOpened ? "安装界面已打开，请确认安装" : "安装包已下载");
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : "下载安装失败");
+    } finally {
+      installAttemptRef.current = false;
+      setInstalling(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!pendingInstallUrl) return undefined;
+    let active = true;
+    const continueAfterPermission = async () => {
+      if (document.visibilityState !== "visible" || installing) return;
+      const status = await EventScheduleNative.getPermissionStatus().catch(() => null);
+      if (!active || !status?.installPackages) return;
+      const url = pendingInstallUrl;
+      setPendingInstallUrl(null);
+      await runInstaller(url);
+    };
+    window.addEventListener("focus", continueAfterPermission);
+    document.addEventListener("visibilitychange", continueAfterPermission);
+    return () => {
+      active = false;
+      window.removeEventListener("focus", continueAfterPermission);
+      document.removeEventListener("visibilitychange", continueAfterPermission);
+    };
+  }, [installing, pendingInstallUrl]);
+
+  const installUpdate = async () => {
     if (!update?.apk_url) return;
-    window.open(update.apk_url, "_blank", "noopener,noreferrer");
+    if (!Capacitor.isNativePlatform()) {
+      window.open(update.apk_url, "_blank", "noopener,noreferrer");
+      return;
+    }
+    const status = await EventScheduleNative.getPermissionStatus().catch(() => null);
+    if (!status?.installPackages) {
+      setPendingInstallUrl(update.apk_url);
+      setMessage("请允许事件计划安装应用，返回后将自动继续下载");
+      await EventScheduleNative.openInstallPermissionSettings().catch(() => undefined);
+      return;
+    }
+    await runInstaller(update.apk_url);
   };
 
   return (
@@ -1602,18 +1650,14 @@ function AppUpdateSettingsView() {
           {update.notes && <p>{update.notes}</p>}
           {update.required && <p className="warning-line">此版本为必要更新，请尽快安装。</p>}
           {update.has_update && (
-            <button className="primary-button" onClick={openDownload} disabled={!update.apk_url}>
-              <Download size={18} />
-              下载安装包
+            <button className="primary-button" onClick={() => void installUpdate()} disabled={!update.apk_url || installing}>
+              {installing ? <Loader2 className="spin" size={18} /> : <Download size={18} />}
+              {installing ? "正在下载…" : "下载并安装"}
             </button>
           )}
         </div>
       )}
       {message && <p className="inline-message">{message}</p>}
-      <div className="app-update-guide">
-        <strong>发布新版本时需要配置</strong>
-        <span>在 Hugging Face Space 的 Variables/Secrets 中更新 APP_UPDATE_VERSION、APP_UPDATE_VERSION_CODE、APP_UPDATE_APK_URL 和 APP_UPDATE_NOTES。</span>
-      </div>
     </section>
   );
 }
@@ -1636,6 +1680,7 @@ function NativePermissionChecklist({
     | "openMiuiPermissionEditor"
     | "openMiuiAutoStartSettings"
     | "openMiuiPowerSettings"
+    | "openInstallPermissionSettings"
   >;
   const openNativeSettings = async (method: PermissionSettingsMethod) => {
     if (!isAndroidBuild || !Capacitor.isNativePlatform()) return;
@@ -1736,6 +1781,7 @@ function buildNativePermissionRows(status: NativePermissionStatus | null) {
       | "openMiuiPermissionEditor"
       | "openMiuiAutoStartSettings"
       | "openMiuiPowerSettings"
+      | "openInstallPermissionSettings"
     >;
     manual?: boolean;
   };
@@ -1747,6 +1793,7 @@ function buildNativePermissionRows(status: NativePermissionStatus | null) {
     fullScreenIntent: false,
     overlay: false,
     batteryUnrestricted: false,
+    installPackages: false,
     miui: false,
     miuiManualPermissions: false,
     manufacturer: "",
@@ -1758,11 +1805,12 @@ function buildNativePermissionRows(status: NativePermissionStatus | null) {
     { key: "fullScreenIntent", title: "全屏通知权限", description: "用于锁屏时弹出闹钟界面。", ok: value.fullScreenIntent, method: "openSystemAlarmSettings" },
     { key: "overlay", title: "显示在其他应用上层", description: "用于小米等系统允许后台弹出界面。", ok: value.overlay, method: "openOverlayPermissionSettings" },
     { key: "battery", title: "忽略电池优化", description: "避免省电策略拦截闹钟恢复。", ok: value.batteryUnrestricted, method: "openBatteryOptimizationSettings" },
+    { key: "install", title: "安装应用权限", description: "用于在 App 内下载更新后打开系统安装界面。", ok: value.installPackages, method: "openInstallPermissionSettings" },
     { key: "camera", title: "相机权限", description: "用于拍照获取。", ok: value.camera },
     { key: "microphone", title: "麦克风权限", description: "保留语音能力。", ok: value.microphone },
   ];
   if (value.miui) {
-    rows.splice(5, 0,
+    rows.splice(6, 0,
       {
         key: "miui-popup",
         title: "小米后台弹出界面",

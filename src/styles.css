@@ -202,6 +202,8 @@ button {
   width: 24px;
   height: 24px;
   display: block;
+  border-radius: 5px;
+  object-fit: cover;
 }
 
 .brand strong {
