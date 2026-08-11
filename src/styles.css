@@ -2043,10 +2043,13 @@ select {
 }
 
 .event-cancel-button {
-  width: auto;
-  min-width: 58px;
-  padding: 0 9px;
-  gap: 5px;
+  width: 28px;
+  min-width: 28px;
+  padding: 0;
+}
+
+.event-action-message {
+  margin: 0 0 8px;
 }
 
 .reminder-rule-list {
@@ -2569,6 +2572,7 @@ select {
 
 .calendar-app-actions,
 .calendar-month-controls,
+.calendar-mobile-month-nav,
 .calendar-search-row {
   display: flex;
   gap: 8px;
@@ -2577,6 +2581,16 @@ select {
 
 .calendar-app-actions {
   justify-self: end;
+}
+
+.calendar-mobile-month-nav {
+  min-width: 0;
+}
+
+.calendar-mobile-month-nav h2 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .calendar-tag-strip {
@@ -4925,7 +4939,7 @@ button.nav-item.active.async-button-pending::after {
   }
 
   .calendar-appbar {
-    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) auto auto;
   }
 
   .calendar-tag-strip {
@@ -5376,7 +5390,7 @@ button.nav-item.active.async-button-pending::after {
   }
 
   .calendar-appbar {
-    grid-template-columns: 32px minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) auto auto;
     gap: 6px;
     padding-bottom: 5px;
   }

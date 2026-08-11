@@ -106,9 +106,21 @@ async function requestOnce<T>(path: string, init: RequestInit, timeoutMs: number
   }
   if (!response.ok) {
     const body = await response.text();
-    throw new ApiError(response.status, body || response.statusText);
+    throw new ApiError(response.status, parseApiErrorMessage(body, response.statusText));
   }
   return response.json() as Promise<T>;
+}
+
+function parseApiErrorMessage(body: string, fallback: string) {
+  if (!body) return fallback;
+  try {
+    const payload = JSON.parse(body) as { detail?: unknown; message?: unknown };
+    if (typeof payload.detail === "string" && payload.detail.trim()) return payload.detail;
+    if (typeof payload.message === "string" && payload.message.trim()) return payload.message;
+  } catch {
+    // Non-JSON server and proxy errors are already suitable for display.
+  }
+  return body;
 }
 
 async function fetchWithTimeout(path: string, init: RequestInit, timeoutMs = DEFAULT_TIMEOUT_MS, retries?: number): Promise<Response> {

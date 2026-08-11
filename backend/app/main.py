@@ -678,6 +678,7 @@ def delete_event_butler_conversation(
     ).all()
     for message in messages:
         session.delete(message)
+    session.flush()
     session.delete(conversation)
     session.commit()
     return {"status": "deleted"}

@@ -2,7 +2,8 @@ FROM python:3.13-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
-ENV DATABASE_URL=sqlite:////data/event_schedule.db
+ENV DATABASE_URL=sqlite:////tmp/event_schedule.db
+ENV PERSISTENT_DATABASE_PATH=/data/event_schedule.db
 ENV UPLOAD_DIR=/data/uploads
 ENV CORS_ALLOWED_ORIGINS=http://localhost,http://localhost:5173,http://127.0.0.1,http://127.0.0.1:5173,capacitor://localhost,ionic://localhost
 ENV CORS_ALLOW_ORIGIN_REGEX=https?://.*
@@ -20,10 +21,10 @@ ENV BACKUP_INTERVAL_HOURS=24
 ENV BACKUP_GIT_REPO=https://github.com/archilong/event_schedule_basement.git
 ENV BACKUP_GIT_BRANCH=data-backup
 ENV ASR_MODEL_PATH=/app/models/vosk-model-small-cn-0.22
-ENV APP_UPDATE_VERSION=1.6
-ENV APP_UPDATE_VERSION_CODE=7
+ENV APP_UPDATE_VERSION=1.6.1
+ENV APP_UPDATE_VERSION_CODE=8
 ENV APP_UPDATE_APK_URL=https://yulongcao1616-event-schedule-api.hf.space/app/apk
-ENV APP_UPDATE_NOTES=Version_1.6_free_models_event_butler_gantt_and_update_progress
+ENV APP_UPDATE_NOTES=Version_1.6.1_fix_event_writes_butler_and_calendar_navigation
 ENV APP_UPDATE_REQUIRED=false
 ENV SQLITE_BUSY_TIMEOUT_SECONDS=5
 ENV WEB_CONCURRENCY=1

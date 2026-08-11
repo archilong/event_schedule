@@ -1,5 +1,6 @@
 import {
   AlertCircle,
+  ArrowLeft,
   BrainCircuit,
   CalendarDays,
   Camera,
@@ -2411,7 +2412,6 @@ function CompletedRecycleView({
                   <>
                     <button className="mini-button event-cancel-button" title="取消完成" onClick={() => void setEventStatus(event, "in_progress")}>
                       <RotateCcw size={15} />
-                      <span>取消</span>
                     </button>
                     <button className="mini-button danger" title="删除" onClick={() => moveToTrash(event)}>
                       <Trash2 size={15} />
@@ -2856,6 +2856,8 @@ function EventsView({
   const [quickFilter, setQuickFilter] = useState<EventQuickFilter>("active");
   const [sortMode, setSortMode] = useState<EventSortMode>("deadline");
   const [showCreate, setShowCreate] = useState(false);
+  const [pendingEventId, setPendingEventId] = useState<string | null>(null);
+  const [actionMessage, setActionMessage] = useState<string | null>(null);
   const eventTagOptions = useMemo(() => buildTagOptions(tags, tagMap), [tags, tagMap]);
   const searchableEvents = events.filter((event) => {
     const matchesQuery = !query || event.title.toLowerCase().includes(query.toLowerCase()) || event.notes?.toLowerCase().includes(query.toLowerCase());
@@ -2880,9 +2882,18 @@ function EventsView({
   const hasFilters = Boolean(query || tagFilter || quickFilter !== "all");
 
   const markDone = async (event: EventItem) => {
+    if (pendingEventId) return;
     const completed = event.status === "done" || event.status === "archived";
-    const updatedEvent = await api.updateEvent(event.id, { status: completed ? "in_progress" : "done" });
-    onEventChanged(updatedEvent);
+    setPendingEventId(event.id);
+    setActionMessage(null);
+    try {
+      const updatedEvent = await api.updateEvent(event.id, { status: completed ? "in_progress" : "done" });
+      onEventChanged(updatedEvent);
+    } catch (error) {
+      setActionMessage(error instanceof Error ? error.message : "事件状态更新失败");
+    } finally {
+      setPendingEventId(null);
+    }
   };
 
   const moveToTrash = (event: EventItem) => {
@@ -2892,8 +2903,17 @@ function EventsView({
       confirmText: "移入回收站",
       tone: "danger",
       onConfirm: async () => {
-        await api.deleteEvent(event.id);
-        onEventChanged({ ...event, status: "trashed", updated_at: new Date().toISOString() });
+        setPendingEventId(event.id);
+        setActionMessage(null);
+        try {
+          await api.deleteEvent(event.id);
+          onEventChanged({ ...event, status: "trashed", updated_at: new Date().toISOString() });
+        } catch (error) {
+          setActionMessage(error instanceof Error ? error.message : "事件删除失败");
+          throw error;
+        } finally {
+          setPendingEventId(null);
+        }
       },
     });
   };
@@ -2963,6 +2983,7 @@ function EventsView({
           ))}
         </div>
       </div>
+      {actionMessage && <p className="inline-message warning-line event-action-message">{actionMessage}</p>}
       <div className="event-card-grid">
         {visibleEvents.map((event) => (
           <EventOverviewCard
@@ -2972,6 +2993,7 @@ function EventsView({
             onSelect={onSelect}
             onMarkDone={markDone}
             onTrash={moveToTrash}
+            actionBusy={pendingEventId === event.id}
           />
         ))}
         {!visibleEvents.length && (
@@ -3002,6 +3024,7 @@ function EventOverviewCard({
   onSelect,
   onMarkDone,
   onTrash,
+  actionBusy = false,
   readOnly = false,
 }: {
   event: EventItem;
@@ -3009,6 +3032,7 @@ function EventOverviewCard({
   onSelect: (event: EventItem) => void;
   onMarkDone?: (event: EventItem) => Promise<void>;
   onTrash?: (event: EventItem) => void;
+  actionBusy?: boolean;
   readOnly?: boolean;
 }) {
   const tag = event.tag_id ? tagMap.get(event.tag_id) : null;
@@ -3069,10 +3093,11 @@ function EventOverviewCard({
             className={event.status === "done" || event.status === "archived" ? "mini-button event-cancel-button" : "mini-button"}
             title={event.status === "done" || event.status === "archived" ? "取消完成" : "完成"}
             onClick={() => void onMarkDone(event)}
+            disabled={actionBusy}
           >
-            {event.status === "done" || event.status === "archived" ? <><RotateCcw size={15} /><span>取消</span></> : <Check size={15} />}
+            {actionBusy ? <Loader2 className="spin" size={15} /> : event.status === "done" || event.status === "archived" ? <RotateCcw size={15} /> : <Check size={15} />}
           </button>
-          <button className="mini-button danger" title="删除" onClick={() => onTrash(event)}>
+          <button className="mini-button danger" title="删除" onClick={() => onTrash(event)} disabled={actionBusy}>
             <Trash2 size={15} />
           </button>
         </div>
@@ -3221,11 +3246,15 @@ function CreateEventModal({
 
 function ConfirmDialog({ action, onClose }: { action: ConfirmAction; onClose: () => void }) {
   const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
   const run = async () => {
     setBusy(true);
+    setMessage(null);
     try {
       await action.onConfirm();
       onClose();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "操作失败，请稍后重试");
     } finally {
       setBusy(false);
     }
@@ -3240,6 +3269,7 @@ function ConfirmDialog({ action, onClose }: { action: ConfirmAction; onClose: ()
         </div>
         <h2>{action.title}</h2>
         <p>{action.body}</p>
+        {message && <p className="warning-line">{message}</p>}
         <div className="modal-actions">
           <button className="secondary-button" onClick={onClose}>取消</button>
           <button className={action.tone === "danger" ? "danger-button" : "primary-button"} onClick={() => void run()} disabled={busy}>
@@ -3391,15 +3421,17 @@ function CalendarView({
           </>
         ) : (
           <>
-            <button className="icon-button calendar-arrow" title="上月" onClick={() => moveMonth(-1)}>‹</button>
-            <h2>{monthTitle}</h2>
+            <div className="calendar-mobile-month-nav">
+              <button className="icon-button calendar-arrow" title="上月" onClick={() => moveMonth(-1)}>‹</button>
+              <h2>{monthTitle}</h2>
+              <button className="icon-button calendar-arrow" title="下月" onClick={() => moveMonth(1)}>›</button>
+            </div>
             <button className="secondary-button calendar-gantt-entry" onClick={onOpenGantt} title="打开甘特图">
               <ChartNoAxesGantt size={17} />
               <span>甘特图</span>
             </button>
             <div className="calendar-app-actions">
               <button className="icon-button" title="今天" onClick={goToday}><CalendarDays size={20} /></button>
-              <button className="icon-button calendar-arrow" title="下月" onClick={() => moveMonth(1)}>›</button>
             </div>
           </>
         )}
@@ -3628,7 +3660,7 @@ function GanttView({
       <div className="toolbar gantt-toolbar">
         <div className="toolbar-title">
           <button className="icon-button" title="返回事件日历" onClick={onBackToCalendar}>
-            <CalendarDays size={18} />
+            <ArrowLeft size={18} />
           </button>
           <ChartNoAxesGantt size={18} />
           <span>按标签和状态查看事件跨度</span>

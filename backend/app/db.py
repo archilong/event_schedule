@@ -2,6 +2,7 @@ from collections.abc import Generator
 from contextlib import contextmanager
 import os
 from pathlib import Path
+import shutil
 import threading
 
 from sqlalchemy import event
@@ -14,6 +15,53 @@ from app.config import get_settings
 
 settings = get_settings()
 is_sqlite = settings.database_url.startswith("sqlite")
+
+
+def _sqlite_database_path(database_url: str) -> Path | None:
+    raw_path = database_url.removeprefix("sqlite:///")
+    if not raw_path or raw_path == ":memory:":
+        return None
+    db_path = Path(raw_path)
+    if not db_path.is_absolute():
+        db_path = Path.cwd() / db_path
+    return db_path.resolve()
+
+
+def _persistent_sqlite_path() -> Path | None:
+    raw_path = settings.persistent_database_path.strip()
+    if not is_sqlite or not raw_path:
+        return None
+    return Path(raw_path).expanduser().resolve()
+
+
+def _prepare_runtime_sqlite_database() -> None:
+    runtime_path = _sqlite_database_path(settings.database_url)
+    persistent_path = _persistent_sqlite_path()
+    if not runtime_path or not persistent_path or runtime_path == persistent_path:
+        return
+    runtime_path.parent.mkdir(parents=True, exist_ok=True)
+    persistent_path.parent.mkdir(parents=True, exist_ok=True)
+    if persistent_path.exists():
+        shutil.copyfile(persistent_path, runtime_path)
+
+
+def _persist_runtime_sqlite_database() -> None:
+    runtime_path = _sqlite_database_path(settings.database_url)
+    persistent_path = _persistent_sqlite_path()
+    if not runtime_path or not persistent_path or runtime_path == persistent_path or not runtime_path.exists():
+        return
+    persistent_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = persistent_path.with_name(f".{persistent_path.name}.{os.getpid()}.tmp")
+    try:
+        shutil.copyfile(runtime_path, temporary_path)
+        os.replace(temporary_path, persistent_path)
+    finally:
+        temporary_path.unlink(missing_ok=True)
+
+
+if is_sqlite:
+    _prepare_runtime_sqlite_database()
+
 connect_args = (
     {
         "check_same_thread": False,
@@ -50,8 +98,13 @@ if is_sqlite:
         session.info[_WRITE_LOCK_INFO_KEY] = True
 
     @event.listens_for(OrmSession, "after_commit")
-    def _release_sqlite_write_lock_after_commit(session) -> None:  # noqa: ANN001
-        _release_sqlite_write_lock(session)
+    def _persist_and_release_sqlite_write_lock_after_commit(session) -> None:  # noqa: ANN001
+        wrote_data = bool(session.info.get(_WRITE_LOCK_INFO_KEY))
+        try:
+            if wrote_data:
+                _persist_runtime_sqlite_database()
+        finally:
+            _release_sqlite_write_lock(session)
 
     @event.listens_for(OrmSession, "after_rollback")
     def _release_sqlite_write_lock_after_rollback(session) -> None:  # noqa: ANN001
@@ -108,10 +161,9 @@ def startup_lock():
 
 
 def _sqlite_lock_path(database_url: str) -> Path:
-    raw_path = database_url.removeprefix("sqlite:///")
-    db_path = Path(raw_path)
-    if not db_path.is_absolute():
-        db_path = Path.cwd() / db_path
+    db_path = _sqlite_database_path(database_url)
+    if db_path is None:
+        db_path = Path.cwd() / "event_schedule.db"
     return db_path.with_suffix(db_path.suffix + ".startup.lock")
 
 

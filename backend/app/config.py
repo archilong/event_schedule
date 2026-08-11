@@ -5,6 +5,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     database_url: str = "sqlite:///./event_schedule.db"
+    persistent_database_path: str = ""
     upload_dir: str = "uploads"
     cors_allowed_origins: str = (
         "http://localhost:5173,"
@@ -37,10 +38,10 @@ class Settings(BaseSettings):
     asr_model_path: str = "models/vosk-model-small-cn-0.22"
     admin_username: str = "admin"
     admin_password: str = ""
-    app_update_version: str = "1.6"
-    app_update_version_code: int = 7
+    app_update_version: str = "1.6.1"
+    app_update_version_code: int = 8
     app_update_apk_url: str = ""
-    app_update_notes: str = "新增免费模型管理和事件管家；甘特图调整为日历子功能；APP 更新支持下载进度；已完成事件可直接取消完成。"
+    app_update_notes: str = "修复事件完成和删除失败、事件管家网络错误；优化已完成事件、日历月份导航和甘特图返回按钮。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
