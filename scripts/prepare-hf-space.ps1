@@ -28,7 +28,7 @@ if (Test-Path -LiteralPath $apkSource) {
 }
 Get-ChildItem -Path $target -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force
 Get-ChildItem -Path $target -Recurse -File -Include "*.pyc", "*.pyo" | Remove-Item -Force
-foreach ($runtimeDir in @("data_backups", "uploads")) {
+foreach ($runtimeDir in @("data_backups", "uploads", "butler_files")) {
   $runtimePath = Join-Path $target $runtimeDir
   if (Test-Path $runtimePath) {
     Remove-Item -LiteralPath $runtimePath -Recurse -Force

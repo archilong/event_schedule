@@ -471,6 +471,12 @@ button {
   min-width: 0;
 }
 
+.butler-chat-title > strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .butler-chat-head span {
   overflow: hidden;
   color: var(--muted);
@@ -486,9 +492,49 @@ button {
   gap: 8px;
 }
 
-.butler-history-trigger {
-  min-height: 36px;
-  padding: 0 11px;
+.butler-more-wrap {
+  position: relative;
+  z-index: 12;
+}
+
+.butler-menu-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  border: 0;
+  background: transparent;
+}
+
+.butler-more-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 2;
+  display: grid;
+  width: 152px;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+
+.butler-more-menu button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 38px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 5px;
+  color: var(--ink);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.butler-more-menu button:hover {
+  background: var(--hover);
 }
 
 .butler-history-layer {
@@ -589,6 +635,134 @@ button {
 
 .butler-history-empty {
   padding: 12px 9px;
+}
+
+.butler-file-drawer {
+  grid-template-rows: auto auto minmax(0, 1fr);
+}
+
+.butler-file-toolbar {
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.butler-file-toolbar select {
+  width: 100%;
+  min-height: 38px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  color: var(--ink);
+  background: var(--panel);
+}
+
+.butler-file-list {
+  min-height: 0;
+  padding: 8px;
+  overflow: auto;
+}
+
+.butler-file-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 34px;
+  align-items: center;
+  gap: 3px;
+  border-bottom: 1px solid var(--line);
+}
+
+.butler-file-open {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  padding: 10px 7px;
+  border: 0;
+  color: var(--ink);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.butler-file-open:hover {
+  background: var(--hover);
+}
+
+.butler-file-open > svg {
+  color: var(--blue);
+}
+
+.butler-file-open > span {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.butler-file-open strong,
+.butler-file-open small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.butler-file-open small,
+.butler-file-empty {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.butler-file-empty {
+  display: grid;
+  place-items: center;
+  min-height: 180px;
+}
+
+.butler-file-preview-layer {
+  place-items: center;
+  padding: 12px;
+  background: rgba(17, 24, 39, 0.2);
+  backdrop-filter: blur(7px);
+}
+
+.butler-file-preview {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  width: min(760px, calc(100vw - 24px));
+  height: min(820px, calc(100dvh - 24px));
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+
+.butler-file-preview > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 56px;
+  padding: 8px 10px 8px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.butler-file-preview > header > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.butler-file-preview > header strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.butler-file-preview > .markdown-body {
+  min-height: 0;
+  padding: 18px;
+  overflow: auto;
 }
 
 .butler-chat {
@@ -705,6 +879,53 @@ button {
   line-height: 1.65;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.butler-assistant-stack {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.butler-generated-file {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) 24px;
+  align-items: center;
+  gap: 8px;
+  width: min(420px, 100%);
+  min-height: 56px;
+  padding: 8px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  color: var(--ink);
+  background: var(--panel);
+  text-align: left;
+  cursor: pointer;
+}
+
+.butler-generated-file:hover {
+  background: var(--hover);
+}
+
+.butler-generated-file > svg:first-child {
+  color: var(--blue);
+}
+
+.butler-generated-file > span {
+  display: grid;
+  min-width: 0;
+}
+
+.butler-generated-file strong,
+.butler-generated-file small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.butler-generated-file small {
+  color: var(--muted);
+  font-size: 11px;
 }
 
 .butler-message-content {
@@ -857,12 +1078,6 @@ button {
     min-width: 0;
   }
 
-  .butler-history-trigger {
-    width: auto;
-    min-width: 88px;
-    padding: 0 9px;
-  }
-
   .butler-history-layer {
     align-items: flex-end;
     justify-items: stretch;
@@ -881,6 +1096,17 @@ button {
 
   .butler-suggestions {
     grid-template-columns: 1fr;
+  }
+
+  .butler-file-preview-layer {
+    padding: 0;
+  }
+
+  .butler-file-preview {
+    width: 100%;
+    height: 100dvh;
+    border: 0;
+    border-radius: 0;
   }
 }
 

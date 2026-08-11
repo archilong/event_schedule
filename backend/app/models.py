@@ -180,6 +180,19 @@ class ButlerMessage(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utc_now, index=True)
 
 
+class ButlerGeneratedFile(SQLModel, table=True):
+    id: str = Field(default_factory=new_id, primary_key=True)
+    user_id: str = Field(foreign_key="user.id", index=True)
+    conversation_id: str = Field(index=True)
+    message_id: str = Field(index=True)
+    original_name: str = Field(index=True)
+    stored_path: str
+    mime_type: str = "application/octet-stream"
+    size_bytes: int = 0
+    created_at: datetime = Field(default_factory=utc_now, index=True)
+    modified_at: datetime = Field(default_factory=utc_now, index=True)
+
+
 class ExtractionJob(SQLModel, table=True):
     id: str = Field(default_factory=new_id, primary_key=True)
     source_id: str = Field(foreign_key="source.id", index=True)

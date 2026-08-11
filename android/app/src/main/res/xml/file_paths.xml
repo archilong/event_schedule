@@ -3,4 +3,5 @@
     <external-path name="my_images" path="." />
     <cache-path name="my_cache_images" path="." />
     <cache-path name="app_updates" path="app-updates/" />
+    <cache-path name="butler_files" path="butler-files/" />
 </paths>

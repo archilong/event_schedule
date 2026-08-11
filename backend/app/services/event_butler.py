@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import inspect
 import json
+import mimetypes
 import re
+from io import BytesIO
+from pathlib import Path
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -28,6 +31,7 @@ EVENT_BUTLER_SYSTEM_PROMPT = """你是“事件管家”，一个兼顾日程分
    其他账号、数据库、文件、API Key、后台配置或未提供的聊天记录。
 7. 默认使用简洁中文回答。涉及计划时优先给出优先级、时间顺序、风险和下一步行动。
 8. 不把建议表述为医疗、法律或财务领域的确定性专业结论。
+9. 用户明确要求生成可下载文件时，必须调用对应的文件生成工具。不要只在回复中伪造文件路径或下载链接。
 """
 
 
@@ -95,13 +99,28 @@ class EventButlerReply:
     engine: str
     tool_calls: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
+    files: tuple["GeneratedArtifact", ...] = ()
+
+
+@dataclass(frozen=True)
+class GeneratedArtifact:
+    name: str
+    mime_type: str
+    content: bytes
+    modified_at: datetime
+
+
+@dataclass(frozen=True)
+class DeepAgentOutput:
+    content: str
+    files: tuple[GeneratedArtifact, ...] = ()
 
 
 class DeepAgentRunner(Protocol):
     def __call__(
         self,
         messages: list[dict[str, Any]],
-    ) -> str | Awaitable[str]: ...
+    ) -> str | DeepAgentOutput | Awaitable[str | DeepAgentOutput]: ...
 
 
 DeepAgentFactory = Callable[[ModelProfile, "EventAnalysisToolkit"], DeepAgentRunner | None]
@@ -207,12 +226,112 @@ def build_conversation_messages(
     ]
 
 
-class EventAnalysisToolkit:
-    """Read-only deterministic tools available to the conversational agent."""
+class GeneratedFileCollector:
+    MAX_FILES = 8
+    MAX_FILE_BYTES = 10 * 1024 * 1024
 
-    def __init__(self, context: EventContext):
+    def __init__(self) -> None:
+        self._files: dict[str, GeneratedArtifact] = {}
+
+    @property
+    def files(self) -> tuple[GeneratedArtifact, ...]:
+        return tuple(self._files.values())
+
+    def create_markdown(self, filename: str, content: str) -> dict[str, Any]:
+        name = _safe_generated_filename(filename, ".md")
+        return self._add(name, "text/markdown", _safe_file_text(content).encode("utf-8"))
+
+    def create_word(self, filename: str, content: str) -> dict[str, Any]:
+        from docx import Document
+
+        name = _safe_generated_filename(filename, ".docx")
+        document = Document()
+        for raw_line in _safe_file_text(content).splitlines():
+            line = raw_line.rstrip()
+            if line.startswith("### "):
+                document.add_heading(line[4:], level=3)
+            elif line.startswith("## "):
+                document.add_heading(line[3:], level=2)
+            elif line.startswith("# "):
+                document.add_heading(line[2:], level=1)
+            elif line.startswith(("- ", "* ")):
+                document.add_paragraph(line[2:], style="List Bullet")
+            elif re.match(r"^\d+[.)]\s+", line):
+                document.add_paragraph(re.sub(r"^\d+[.)]\s+", "", line), style="List Number")
+            else:
+                document.add_paragraph(line)
+        stream = BytesIO()
+        document.save(stream)
+        return self._add(
+            name,
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            stream.getvalue(),
+        )
+
+    def create_spreadsheet(
+        self,
+        filename: str,
+        columns: Sequence[Any],
+        rows: Sequence[Sequence[Any]],
+    ) -> dict[str, Any]:
+        from openpyxl import Workbook
+
+        name = _safe_generated_filename(filename, ".xlsx")
+        safe_columns = [_safe_text(value, 200) for value in list(columns)[:30]]
+        if not safe_columns:
+            raise EventToolError("Excel 文件至少需要一列表头。")
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = "Sheet1"
+        sheet.append(safe_columns)
+        for row in list(rows)[:500]:
+            values = [_safe_text(value, 2_000) for value in list(row)[: len(safe_columns)]]
+            values.extend([""] * (len(safe_columns) - len(values)))
+            sheet.append(values)
+        stream = BytesIO()
+        workbook.save(stream)
+        return self._add(
+            name,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            stream.getvalue(),
+        )
+
+    def add_deepagent_state_files(self, files: Mapping[str, Any] | None) -> None:
+        for raw_path, raw_data in list((files or {}).items())[: self.MAX_FILES]:
+            if not isinstance(raw_data, Mapping):
+                continue
+            lines = raw_data.get("content")
+            if not isinstance(lines, list):
+                continue
+            content = "\n".join(str(line) for line in lines)
+            name = _safe_generated_filename(str(raw_path), ".md", preserve_safe_suffix=True)
+            mime_type = mimetypes.guess_type(name)[0] or "text/plain"
+            self._add(name, mime_type, _safe_file_text(content).encode("utf-8"))
+
+    def _add(self, name: str, mime_type: str, content: bytes) -> dict[str, Any]:
+        if not content:
+            raise EventToolError("生成文件不能为空。")
+        if len(content) > self.MAX_FILE_BYTES:
+            raise EventToolError("单个生成文件不能超过 10 MB。")
+        if name not in self._files and len(self._files) >= self.MAX_FILES:
+            raise EventToolError("单次对话最多生成 8 个文件。")
+        artifact = GeneratedArtifact(
+            name=name,
+            mime_type=mime_type,
+            content=content,
+            modified_at=datetime.now(timezone.utc),
+        )
+        self._files[name] = artifact
+        return {"status": "created", "filename": name, "size": len(content), "mime_type": mime_type}
+
+
+class EventAnalysisToolkit:
+    """Deterministic event analysis and controlled file creation tools."""
+
+    def __init__(self, context: EventContext, generated_files: GeneratedFileCollector | None = None):
         self.context = context
         self._events_by_id = {event["id"]: event for event in context.events}
+        self.generated_files = generated_files or GeneratedFileCollector()
 
     def schemas(self) -> list[dict[str, Any]]:
         return [
@@ -250,6 +369,42 @@ class EventAnalysisToolkit:
                 {"event_id": {"type": "string"}},
                 required=("event_id",),
             ),
+            _function_schema(
+                "create_markdown_file",
+                "创建可下载的 Markdown 文件。用户要求生成文档或计划文件时使用。",
+                {
+                    "filename": {"type": "string", "description": "文件名，可省略 .md 后缀"},
+                    "content": {"type": "string", "description": "完整 Markdown 内容"},
+                },
+                required=("filename", "content"),
+            ),
+            _function_schema(
+                "create_word_document",
+                "创建可下载的 Word 文档，content 可使用 Markdown 标题和列表语法。",
+                {
+                    "filename": {"type": "string", "description": "文件名，可省略 .docx 后缀"},
+                    "content": {"type": "string", "description": "完整文档内容"},
+                },
+                required=("filename", "content"),
+            ),
+            _function_schema(
+                "create_spreadsheet",
+                "创建可下载的 Excel 工作簿。",
+                {
+                    "filename": {"type": "string", "description": "文件名，可省略 .xlsx 后缀"},
+                    "columns": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "表头列名",
+                    },
+                    "rows": {
+                        "type": "array",
+                        "items": {"type": "array", "items": {"type": "string"}},
+                        "description": "数据行",
+                    },
+                },
+                required=("filename", "columns", "rows"),
+            ),
         ]
 
     def execute(self, name: str, arguments: Mapping[str, Any] | None = None) -> dict[str, Any]:
@@ -277,6 +432,24 @@ class EventAnalysisToolkit:
                 raise EventToolError("get_event_details 缺少 event_id。")
             event = self._events_by_id.get(event_id)
             return {"event": event}
+        if name == "create_markdown_file":
+            return self.generated_files.create_markdown(
+                str(args.get("filename") or "事件管家文档.md"),
+                str(args.get("content") or ""),
+            )
+        if name == "create_word_document":
+            return self.generated_files.create_word(
+                str(args.get("filename") or "事件管家文档.docx"),
+                str(args.get("content") or ""),
+            )
+        if name == "create_spreadsheet":
+            columns = args.get("columns") if isinstance(args.get("columns"), list) else []
+            rows = args.get("rows") if isinstance(args.get("rows"), list) else []
+            return self.generated_files.create_spreadsheet(
+                str(args.get("filename") or "事件管家表格.xlsx"),
+                columns,
+                [row for row in rows if isinstance(row, list)],
+            )
         raise EventToolError(f"不支持的事件分析工具：{name}")
 
     def search_events(
@@ -362,7 +535,27 @@ class EventAnalysisToolkit:
             """Read one event from the authenticated user's event snapshot."""
             return toolkit.execute("get_event_details", {"event_id": event_id})
 
-        return [search_events, list_upcoming_events, summarize_workload, get_event_details]
+        def create_markdown_file(filename: str, content: str) -> dict[str, Any]:
+            """Create a downloadable Markdown file for the user."""
+            return toolkit.generated_files.create_markdown(filename, content)
+
+        def create_word_document(filename: str, content: str) -> dict[str, Any]:
+            """Create a downloadable Word document for the user."""
+            return toolkit.generated_files.create_word(filename, content)
+
+        def create_spreadsheet(filename: str, columns: list[str], rows: list[list[str]]) -> dict[str, Any]:
+            """Create a downloadable Excel workbook for the user."""
+            return toolkit.generated_files.create_spreadsheet(filename, columns, rows)
+
+        return [
+            search_events,
+            list_upcoming_events,
+            summarize_workload,
+            get_event_details,
+            create_markdown_file,
+            create_word_document,
+            create_spreadsheet,
+        ]
 
 
 class EventButlerService:
@@ -407,17 +600,24 @@ class EventButlerService:
             timezone_name=timezone_name,
         )
         messages = build_conversation_messages(question=question, context=context, history=history)
-        toolkit = EventAnalysisToolkit(context)
+        generated_files = GeneratedFileCollector()
+        toolkit = EventAnalysisToolkit(context, generated_files)
 
         if self.prefer_deepagents:
             runner = self.deep_agent_factory(self.profile, toolkit)
             if runner is not None:
                 try:
                     result = runner(messages)
-                    content = await result if inspect.isawaitable(result) else result
+                    output = await result if inspect.isawaitable(result) else result
+                    if isinstance(output, DeepAgentOutput):
+                        content = output.content
+                        files = output.files
+                    else:
+                        content = output
+                        files = generated_files.files
                     clean_content = _safe_text(content, 24_000)
                     if clean_content:
-                        return EventButlerReply(content=clean_content, engine="deepagents")
+                        return EventButlerReply(content=clean_content, engine="deepagents", files=tuple(files))
                 except Exception:
                     # Optional agent integrations must not take down the compatible path.
                     pass
@@ -431,6 +631,7 @@ class EventButlerService:
             engine="openai_compatible",
             tool_calls=tuple(tool_calls),
             warnings=warnings,
+            files=generated_files.files,
         )
 
     async def _chat_openai_compatible(
@@ -534,14 +735,20 @@ def _create_deepagents_runner(
     except Exception:
         return None
 
-    async def run(messages: list[dict[str, Any]]) -> str:
+    async def run(messages: list[dict[str, Any]]) -> DeepAgentOutput:
         result = await agent.ainvoke({"messages": messages[1:]})
         result_messages = result.get("messages") if isinstance(result, Mapping) else None
         if not result_messages:
-            return ""
+            return DeepAgentOutput(content="", files=toolkit.generated_files.files)
         last = result_messages[-1]
         content = last.get("content") if isinstance(last, Mapping) else getattr(last, "content", "")
-        return _message_content_text(content)
+        state_files = result.get("files") if isinstance(result, Mapping) else None
+        if isinstance(state_files, Mapping):
+            toolkit.generated_files.add_deepagent_state_files(state_files)
+        return DeepAgentOutput(
+            content=_message_content_text(content),
+            files=toolkit.generated_files.files,
+        )
 
     return run
 
@@ -633,6 +840,33 @@ def _safe_text(value: Any, limit: int) -> str:
     text = "".join(char if char in "\n\t" or ord(char) >= 32 else " " for char in text)
     text = re.sub(r"[ \t]+", " ", text).strip()
     return text[:limit]
+
+
+def _safe_file_text(value: Any) -> str:
+    text = str(value or "").replace("\x00", "").strip()
+    if not text:
+        raise EventToolError("生成文件内容不能为空。")
+    return text[:200_000]
+
+
+def _safe_generated_filename(
+    value: Any,
+    default_suffix: str,
+    *,
+    preserve_safe_suffix: bool = False,
+) -> str:
+    raw_name = Path(str(value or "").replace("\\", "/")).name.strip()
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", raw_name).strip(" .")
+    if not cleaned:
+        cleaned = f"事件管家文件{default_suffix}"
+    suffix = Path(cleaned).suffix.lower()
+    safe_text_suffixes = {".md", ".markdown", ".txt", ".csv", ".json", ".html", ".htm"}
+    if preserve_safe_suffix and suffix in safe_text_suffixes:
+        return cleaned[:120]
+    if suffix != default_suffix:
+        cleaned = f"{Path(cleaned).stem or '事件管家文件'}{default_suffix}"
+    stem_limit = max(1, 120 - len(default_suffix))
+    return f"{Path(cleaned).stem[:stem_limit]}{default_suffix}"
 
 
 def _optional_text(value: Any, limit: int) -> str | None:

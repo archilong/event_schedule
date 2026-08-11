@@ -25,6 +25,10 @@ export function hasApiToken() {
   return Boolean(authToken);
 }
 
+export function getApiToken() {
+  return authToken;
+}
+
 export function getStoredAuthUser(): AuthUser | null {
   try {
     const raw = window.localStorage.getItem(authUserKey);

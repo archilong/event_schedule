@@ -14,6 +14,7 @@ import android.os.Build;
 import android.os.PowerManager;
 import android.provider.Settings;
 import android.util.Base64;
+import android.webkit.MimeTypeMap;
 
 import androidx.core.content.FileProvider;
 
@@ -35,6 +36,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import org.json.JSONArray;
@@ -55,6 +57,10 @@ public class EventScheduleNativePlugin extends Plugin {
     private static final String APK_DOWNLOAD_PROGRESS_EVENT = "apkDownloadProgress";
     private static final long APK_DOWNLOAD_PROGRESS_INTERVAL_MS = 250L;
     private static final long MAX_APK_SIZE_BYTES = 250L * 1024L * 1024L;
+    private static final String BUTLER_FILE_PREFS = "event_schedule_butler_files";
+    private static final String BUTLER_FILE_METADATA = "files";
+    private static final long MAX_BUTLER_FILE_SIZE_BYTES = 100L * 1024L * 1024L;
+    private static final long MAX_MARKDOWN_PREVIEW_BYTES = 2L * 1024L * 1024L;
     private MediaRecorder recorder;
     private File outputFile;
     private final List<Integer> scheduledAlarmIds = new ArrayList<>();
@@ -374,6 +380,278 @@ public class EventScheduleNativePlugin extends Plugin {
                 getActivity().runOnUiThread(() -> call.reject("Failed to download the APK", error));
             }
         }, "event-schedule-apk-download").start();
+    }
+
+    @PluginMethod
+    public void downloadButlerFile(PluginCall call) {
+        String sourceUrl = call.getString("url");
+        String token = call.getString("token", "");
+        String userId = call.getString("userId");
+        String fileId = call.getString("fileId");
+        String name = call.getString("name");
+        String mimeType = call.getString("mimeType", "application/octet-stream");
+        String modifiedAt = call.getString("modifiedAt", "");
+        if (sourceUrl == null || (!sourceUrl.startsWith("https://") && !sourceUrl.startsWith("http://"))) {
+            call.reject("A valid file URL is required");
+            return;
+        }
+        if (userId == null || userId.isBlank() || fileId == null || fileId.isBlank() || name == null || name.isBlank()) {
+            call.reject("File metadata is incomplete");
+            return;
+        }
+
+        new Thread(() -> {
+            try {
+                File directory = getButlerFilesDirectory();
+                String localFileName = fileId.replaceAll("[^A-Za-z0-9_-]", "_") + "-" + sanitizeFileName(name);
+                File target = new File(directory, localFileName);
+                downloadAuthenticatedFile(sourceUrl, token, target);
+                JSObject metadata = new JSObject();
+                metadata.put("id", fileId);
+                metadata.put("userId", userId);
+                metadata.put("name", sanitizeFileName(name));
+                metadata.put("mimeType", normalizeMimeType(mimeType, name));
+                metadata.put("size", target.length());
+                metadata.put("modifiedAt", modifiedAt.isBlank() ? String.valueOf(System.currentTimeMillis()) : modifiedAt);
+                metadata.put("localFileName", localFileName);
+                saveButlerFileMetadata(metadata);
+                getActivity().runOnUiThread(() -> call.resolve(metadata));
+            } catch (Exception error) {
+                getActivity().runOnUiThread(() -> call.reject("Failed to download the generated file", error));
+            }
+        }, "event-schedule-butler-file-download").start();
+    }
+
+    @PluginMethod
+    public void listButlerFiles(PluginCall call) {
+        String userId = call.getString("userId");
+        if (userId == null || userId.isBlank()) {
+            call.reject("userId is required");
+            return;
+        }
+        JSArray result = new JSArray();
+        JSONArray metadata = loadButlerFileMetadata();
+        JSONArray retained = new JSONArray();
+        File directory = getButlerFilesDirectory();
+        for (int index = 0; index < metadata.length(); index += 1) {
+            JSONObject item = metadata.optJSONObject(index);
+            if (item == null) continue;
+            File file = new File(directory, item.optString("localFileName"));
+            if (!file.isFile()) continue;
+            retained.put(item);
+            if (userId.equals(item.optString("userId"))) {
+                result.put(item);
+            }
+        }
+        persistButlerFileMetadata(retained);
+        JSObject response = new JSObject();
+        response.put("files", result);
+        call.resolve(response);
+    }
+
+    @PluginMethod
+    public void readButlerMarkdown(PluginCall call) {
+        String userId = call.getString("userId");
+        String fileId = call.getString("fileId");
+        try {
+            JSONObject metadata = requireButlerFileMetadata(userId, fileId);
+            String name = metadata.optString("name").toLowerCase();
+            if (!name.endsWith(".md") && !name.endsWith(".markdown")) {
+                call.reject("Only Markdown files can be previewed in the app");
+                return;
+            }
+            File file = requireCachedButlerFile(metadata);
+            if (file.length() > MAX_MARKDOWN_PREVIEW_BYTES) {
+                call.reject("Markdown file is too large to preview");
+                return;
+            }
+            byte[] bytes = readFileBytes(file);
+            JSObject result = new JSObject();
+            result.put("content", new String(bytes, StandardCharsets.UTF_8));
+            result.put("file", metadata);
+            call.resolve(result);
+        } catch (Exception error) {
+            call.reject("Failed to read the Markdown file", error);
+        }
+    }
+
+    @PluginMethod
+    public void openButlerFile(PluginCall call) {
+        String userId = call.getString("userId");
+        String fileId = call.getString("fileId");
+        try {
+            JSONObject metadata = requireButlerFileMetadata(userId, fileId);
+            File file = requireCachedButlerFile(metadata);
+            Uri uri = FileProvider.getUriForFile(
+                getContext(),
+                getContext().getPackageName() + ".fileprovider",
+                file
+            );
+            Intent intent = new Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, metadata.optString("mimeType", "application/octet-stream"))
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            getActivity().startActivity(Intent.createChooser(intent, "打开文件"));
+            call.resolve();
+        } catch (Exception error) {
+            call.reject("No compatible app is available to open this file", error);
+        }
+    }
+
+    @PluginMethod
+    public void deleteButlerFile(PluginCall call) {
+        String userId = call.getString("userId");
+        String fileId = call.getString("fileId");
+        try {
+            JSONArray metadata = loadButlerFileMetadata();
+            JSONArray retained = new JSONArray();
+            boolean deleted = false;
+            for (int index = 0; index < metadata.length(); index += 1) {
+                JSONObject item = metadata.optJSONObject(index);
+                if (item == null) continue;
+                if (userId != null && fileId != null && userId.equals(item.optString("userId")) && fileId.equals(item.optString("id"))) {
+                    File file = new File(getButlerFilesDirectory(), item.optString("localFileName"));
+                    deleted = !file.exists() || file.delete();
+                    continue;
+                }
+                retained.put(item);
+            }
+            persistButlerFileMetadata(retained);
+            JSObject result = new JSObject();
+            result.put("deleted", deleted);
+            call.resolve(result);
+        } catch (Exception error) {
+            call.reject("Failed to delete the cached file", error);
+        }
+    }
+
+    private File getButlerFilesDirectory() {
+        File directory = new File(getContext().getCacheDir(), "butler-files");
+        if (!directory.exists() && !directory.mkdirs()) {
+            throw new IllegalStateException("Failed to create the generated files cache");
+        }
+        return directory;
+    }
+
+    private void downloadAuthenticatedFile(String sourceUrl, String token, File target) throws IOException {
+        HttpURLConnection connection = (HttpURLConnection) new URL(sourceUrl).openConnection();
+        connection.setConnectTimeout(20_000);
+        connection.setReadTimeout(120_000);
+        connection.setInstanceFollowRedirects(true);
+        if (token != null && !token.isBlank()) {
+            connection.setRequestProperty("Authorization", "Bearer " + token);
+        }
+        File temporary = new File(target.getParentFile(), target.getName() + ".part");
+        try {
+            int status = connection.getResponseCode();
+            if (status < 200 || status >= 300) {
+                throw new IOException("File download failed with HTTP " + status);
+            }
+            long contentLength = connection.getContentLengthLong();
+            if (contentLength > MAX_BUTLER_FILE_SIZE_BYTES) {
+                throw new IOException("Generated file is too large");
+            }
+            long downloaded = 0L;
+            try (
+                BufferedInputStream input = new BufferedInputStream(connection.getInputStream());
+                BufferedOutputStream output = new BufferedOutputStream(new FileOutputStream(temporary))
+            ) {
+                byte[] buffer = new byte[16 * 1024];
+                int read;
+                while ((read = input.read(buffer)) >= 0) {
+                    downloaded += read;
+                    if (downloaded > MAX_BUTLER_FILE_SIZE_BYTES) {
+                        throw new IOException("Generated file is too large");
+                    }
+                    output.write(buffer, 0, read);
+                }
+            }
+            if (downloaded <= 0L) {
+                throw new IOException("Downloaded file is empty");
+            }
+            if (target.exists() && !target.delete()) {
+                throw new IOException("Failed to replace the cached file");
+            }
+            if (!temporary.renameTo(target)) {
+                throw new IOException("Failed to finalize the cached file");
+            }
+        } finally {
+            connection.disconnect();
+            if (temporary.exists() && !temporary.equals(target)) temporary.delete();
+        }
+    }
+
+    private synchronized JSONArray loadButlerFileMetadata() {
+        String raw = getContext().getSharedPreferences(BUTLER_FILE_PREFS, Context.MODE_PRIVATE)
+            .getString(BUTLER_FILE_METADATA, "[]");
+        try {
+            return new JSONArray(raw == null ? "[]" : raw);
+        } catch (Exception ignored) {
+            return new JSONArray();
+        }
+    }
+
+    private synchronized void persistButlerFileMetadata(JSONArray metadata) {
+        getContext().getSharedPreferences(BUTLER_FILE_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(BUTLER_FILE_METADATA, metadata.toString())
+            .apply();
+    }
+
+    private synchronized void saveButlerFileMetadata(JSONObject newItem) {
+        JSONArray current = loadButlerFileMetadata();
+        JSONArray updated = new JSONArray();
+        for (int index = 0; index < current.length(); index += 1) {
+            JSONObject item = current.optJSONObject(index);
+            if (item == null) continue;
+            if (newItem.optString("userId").equals(item.optString("userId"))
+                && newItem.optString("id").equals(item.optString("id"))) {
+                continue;
+            }
+            updated.put(item);
+        }
+        updated.put(newItem);
+        persistButlerFileMetadata(updated);
+    }
+
+    private JSONObject requireButlerFileMetadata(String userId, String fileId) throws IOException {
+        if (userId == null || fileId == null) throw new IOException("File identity is required");
+        JSONArray metadata = loadButlerFileMetadata();
+        for (int index = 0; index < metadata.length(); index += 1) {
+            JSONObject item = metadata.optJSONObject(index);
+            if (item != null && userId.equals(item.optString("userId")) && fileId.equals(item.optString("id"))) {
+                return item;
+            }
+        }
+        throw new IOException("Cached file not found");
+    }
+
+    private File requireCachedButlerFile(JSONObject metadata) throws IOException {
+        File directory = getButlerFilesDirectory();
+        File file = new File(directory, metadata.optString("localFileName"));
+        try {
+            if (!file.getCanonicalPath().startsWith(directory.getCanonicalPath() + File.separator) || !file.isFile()) {
+                throw new IOException("Cached file not found");
+            }
+        } catch (IOException error) {
+            throw new IOException("Cached file not found", error);
+        }
+        return file;
+    }
+
+    private String sanitizeFileName(String value) {
+        String name = new File(value == null ? "generated-file" : value).getName();
+        name = name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_").trim();
+        if (name.isEmpty()) name = "generated-file";
+        return name.length() > 120 ? name.substring(0, 120) : name;
+    }
+
+    private String normalizeMimeType(String mimeType, String fileName) {
+        if (mimeType != null && !mimeType.isBlank() && !"application/octet-stream".equals(mimeType)) {
+            return mimeType;
+        }
+        String extension = MimeTypeMap.getFileExtensionFromUrl(fileName == null ? "" : fileName);
+        String detected = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension.toLowerCase());
+        return detected == null ? "application/octet-stream" : detected;
     }
 
     private void cancelKnownSystemAlarms() {

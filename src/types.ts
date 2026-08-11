@@ -78,6 +78,15 @@ export interface ButlerConversation {
   updated_at: string;
 }
 
+export interface ButlerGeneratedFile {
+  id: string;
+  name: string;
+  mime_type: string;
+  size: number;
+  modified_at: string;
+  download_url: string;
+}
+
 export interface ButlerMessage {
   id: string;
   conversation_id: string;
@@ -85,6 +94,7 @@ export interface ButlerMessage {
   content: string;
   model_profile_id: string | null;
   created_at: string;
+  files: ButlerGeneratedFile[];
 }
 
 export interface ButlerChatResponse {

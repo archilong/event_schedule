@@ -5,6 +5,7 @@ ENV PYTHONUNBUFFERED=1
 ENV DATABASE_URL=sqlite:////tmp/event_schedule.db
 ENV PERSISTENT_DATABASE_PATH=/data/event_schedule.db
 ENV UPLOAD_DIR=/data/uploads
+ENV BUTLER_FILE_DIR=/data/butler-files
 ENV CORS_ALLOWED_ORIGINS=http://localhost,http://localhost:5173,http://127.0.0.1,http://127.0.0.1:5173,capacitor://localhost,ionic://localhost
 ENV CORS_ALLOW_ORIGIN_REGEX=https?://.*
 ENV DEFAULT_PROVIDER=deepseek
@@ -22,10 +23,10 @@ ENV BACKUP_GIT_REPO=https://github.com/archilong/event_schedule_basement.git
 ENV BACKUP_GIT_BRANCH=data-backup
 ENV BACKUP_GIT_WORK_DIR=/tmp/event-schedule-backup-git
 ENV ASR_MODEL_PATH=/app/models/vosk-model-small-cn-0.22
-ENV APP_UPDATE_VERSION=1.6.3
-ENV APP_UPDATE_VERSION_CODE=10
+ENV APP_UPDATE_VERSION=1.6.4
+ENV APP_UPDATE_VERSION_CODE=11
 ENV APP_UPDATE_APK_URL=https://yulongcao1616-event-schedule-api.hf.space/app/apk
-ENV APP_UPDATE_NOTES="修复事件管家首次提问等待期间消息跳动、提问消失和预设问题重新出现。"
+ENV APP_UPDATE_NOTES="新增事件管家文件生成、下载和本地文件管理；支持 Markdown 预览及 Word、Excel 等第三方应用打开；调整对话头部菜单。"
 ENV APP_UPDATE_REQUIRED=false
 ENV SQLITE_BUSY_TIMEOUT_SECONDS=5
 ENV WEB_CONCURRENCY=1
@@ -41,7 +42,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
 
-RUN mkdir -p /data/uploads /app/models \
+RUN mkdir -p /data/uploads /data/butler-files /app/models \
     && curl -L https://alphacephei.com/vosk/models/vosk-model-small-cn-0.22.zip -o /tmp/vosk-cn.zip \
     && unzip -q /tmp/vosk-cn.zip -d /app/models \
     && rm /tmp/vosk-cn.zip

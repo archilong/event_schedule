@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlmodel import Session, col, select
 
 from app.db import get_session, init_db
-from app.models import AdminSession, AuthSession, ButlerConversation, ButlerMessage, Event, EventStatus, ExtractionJob, ExtractionMethod, FreeModelConfig, ModelProfile, Source, SourceType, Tag, User, utc_now
+from app.models import AdminSession, AuthSession, ButlerConversation, ButlerGeneratedFile, ButlerMessage, Event, EventStatus, ExtractionJob, ExtractionMethod, FreeModelConfig, ModelProfile, Source, SourceType, Tag, User, utc_now
 from app.schemas import (
     AdminFreeModelCreate,
     AdminFreeModelRead,
@@ -31,6 +31,7 @@ from app.schemas import (
     ButlerChatResponse,
     ButlerConversationCreate,
     ButlerConversationRead,
+    ButlerGeneratedFileRead,
     ButlerMessageCreate,
     ButlerMessageRead,
     ButlerSuggestionsRead,
@@ -58,7 +59,7 @@ from app.services.ai import extract_events_from_image_with_llm, extract_events_w
 from app.services.asr import transcribe_audio
 from app.services.backup import run_backup_once, start_backup_scheduler
 from app.services.documents import extract_text_from_file
-from app.services.event_butler import DEFAULT_SUGGESTED_QUESTIONS, EventButlerError, EventButlerModelError, EventButlerService, EventButlerUnavailableError
+from app.services.event_butler import DEFAULT_SUGGESTED_QUESTIONS, EventButlerError, EventButlerModelError, EventButlerService, EventButlerUnavailableError, GeneratedArtifact
 from app.services.ocr import extract_text_from_image
 from app.utils import dumps_json, ensure_aware, loads_json, urgency_for, hash_password, verify_password
 from app.config import get_settings
@@ -90,6 +91,7 @@ app.add_middleware(
 )
 
 UPLOAD_DIR = Path(settings.upload_dir)
+BUTLER_FILE_DIR = Path(settings.butler_file_dir)
 ADMIN_STATIC_DIR = Path(__file__).parent / "admin_static"
 WEB_STATIC_DIR = Path(__file__).parent / "web_static"
 APK_DOWNLOAD_PATH = Path(__file__).parent / "downloads" / "event-schedule.apk"
@@ -106,6 +108,7 @@ if WEB_STATIC_DIR.exists():
 def on_startup() -> None:
     init_db()
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    BUTLER_FILE_DIR.mkdir(parents=True, exist_ok=True)
     with next(get_session()) as session:
         seed_defaults(session)
     start_backup_scheduler()
@@ -523,6 +526,9 @@ def admin_delete_user(user_id: str, session: SessionDep, admin: CurrentAdmin) ->
     for source_id in source_ids:
         for job in session.exec(select(ExtractionJob).where(ExtractionJob.source_id == source_id)).all():
             session.delete(job)
+    for generated_file in session.exec(select(ButlerGeneratedFile).where(ButlerGeneratedFile.user_id == user.id)).all():
+        _delete_butler_file_from_disk(generated_file)
+        session.delete(generated_file)
     for model in (ButlerMessage, ButlerConversation, Event, Tag, Source, ModelProfile):
         for row in session.exec(select(model).where(model.user_id == user.id)).all():
             session.delete(row)
@@ -641,8 +647,25 @@ async def send_event_butler_message(
         role="assistant",
         content=reply.content,
         model_profile_id=profile.id,
-        metadata_json=dumps_json({"engine": reply.engine, "tool_calls": reply.tool_calls, "warnings": reply.warnings}),
         created_at=utc_now(),
+    )
+    generated_files = _store_butler_artifacts(
+        session=session,
+        user_id=user.id,
+        conversation_id=conversation.id,
+        message_id=assistant_message.id,
+        artifacts=reply.files,
+    )
+    assistant_message.metadata_json = dumps_json(
+        {
+            "engine": reply.engine,
+            "tool_calls": reply.tool_calls,
+            "warnings": reply.warnings,
+            "files": [
+                _read_butler_generated_file(item).model_dump(mode="json")
+                for item in generated_files
+            ],
+        }
     )
     if conversation.title == "新对话":
         conversation.title = question[:32]
@@ -678,10 +701,38 @@ def delete_event_butler_conversation(
     ).all()
     for message in messages:
         session.delete(message)
+    generated_files = session.exec(
+        select(ButlerGeneratedFile).where(
+            ButlerGeneratedFile.conversation_id == conversation.id,
+            ButlerGeneratedFile.user_id == user.id,
+        )
+    ).all()
+    for generated_file in generated_files:
+        _delete_butler_file_from_disk(generated_file)
+        session.delete(generated_file)
     session.flush()
     session.delete(conversation)
     session.commit()
     return {"status": "deleted"}
+
+
+@app.get("/event-butler/files/{file_id}/download", name="download_event_butler_file")
+def download_event_butler_file(
+    file_id: str,
+    session: SessionDep,
+    user: CurrentUser,
+) -> FileResponse:
+    generated_file = session.get(ButlerGeneratedFile, file_id)
+    if not generated_file or generated_file.user_id != user.id:
+        raise HTTPException(status_code=404, detail="文件不存在")
+    path = Path(generated_file.stored_path)
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="文件内容已丢失")
+    return FileResponse(
+        path,
+        media_type=generated_file.mime_type,
+        filename=generated_file.original_name,
+    )
 
 
 @app.get("/admin/api/users/{user_id}/events", response_model=list[EventRead])
@@ -1438,6 +1489,14 @@ def _read_butler_conversation(conversation: ButlerConversation) -> ButlerConvers
 
 
 def _read_butler_message(message: ButlerMessage) -> ButlerMessageRead:
+    metadata = loads_json(message.metadata_json, {})
+    raw_files = metadata.get("files", []) if isinstance(metadata, dict) else []
+    files: list[ButlerGeneratedFileRead] = []
+    for raw_file in raw_files if isinstance(raw_files, list) else []:
+        try:
+            files.append(ButlerGeneratedFileRead.model_validate(raw_file))
+        except Exception:
+            continue
     return ButlerMessageRead(
         id=message.id,
         conversation_id=message.conversation_id,
@@ -1445,7 +1504,74 @@ def _read_butler_message(message: ButlerMessage) -> ButlerMessageRead:
         content=message.content,
         model_profile_id=message.model_profile_id,
         created_at=message.created_at,
+        files=files,
     )
+
+
+def _read_butler_generated_file(generated_file: ButlerGeneratedFile) -> ButlerGeneratedFileRead:
+    return ButlerGeneratedFileRead(
+        id=generated_file.id,
+        name=generated_file.original_name,
+        mime_type=generated_file.mime_type,
+        size=generated_file.size_bytes,
+        modified_at=generated_file.modified_at,
+        download_url=f"/event-butler/files/{generated_file.id}/download",
+    )
+
+
+def _store_butler_artifacts(
+    *,
+    session: Session,
+    user_id: str,
+    conversation_id: str,
+    message_id: str,
+    artifacts: tuple[GeneratedArtifact, ...],
+) -> list[ButlerGeneratedFile]:
+    if not artifacts:
+        return []
+    safe_user_id = re.sub(r"[^A-Za-z0-9_-]", "_", user_id)[:80]
+    root = BUTLER_FILE_DIR.resolve()
+    user_directory = (root / safe_user_id).resolve()
+    if not user_directory.is_relative_to(root):
+        raise HTTPException(status_code=400, detail="无效文件目录")
+    user_directory.mkdir(parents=True, exist_ok=True)
+    stored: list[ButlerGeneratedFile] = []
+    written_paths: list[Path] = []
+    try:
+        for artifact in artifacts[:8]:
+            original_name = Path(artifact.name).name[:120]
+            suffix = Path(original_name).suffix.lower()[:12]
+            generated_file = ButlerGeneratedFile(
+                user_id=user_id,
+                conversation_id=conversation_id,
+                message_id=message_id,
+                original_name=original_name,
+                stored_path="",
+                mime_type=artifact.mime_type,
+                size_bytes=len(artifact.content),
+                modified_at=artifact.modified_at,
+            )
+            path = user_directory / f"{generated_file.id}{suffix}"
+            path.write_bytes(artifact.content)
+            written_paths.append(path)
+            generated_file.stored_path = str(path)
+            session.add(generated_file)
+            stored.append(generated_file)
+    except Exception:
+        for path in written_paths:
+            path.unlink(missing_ok=True)
+        raise
+    return stored
+
+
+def _delete_butler_file_from_disk(generated_file: ButlerGeneratedFile) -> None:
+    try:
+        root = BUTLER_FILE_DIR.resolve()
+        path = Path(generated_file.stored_path).resolve()
+        if path.is_relative_to(root):
+            path.unlink(missing_ok=True)
+    except OSError:
+        return
 
 
 def _require_butler_conversation(

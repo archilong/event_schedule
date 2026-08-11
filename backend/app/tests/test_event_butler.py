@@ -11,6 +11,7 @@ from app.services.event_butler import (
     EventAnalysisToolkit,
     EventButlerService,
     EventContextSecurityError,
+    GeneratedFileCollector,
     build_conversation_messages,
     build_event_context,
 )
@@ -160,7 +161,7 @@ def test_event_analysis_tools_are_read_only_and_bounded():
     upcoming = tools.execute("list_upcoming_events", {"days": 7})
     workload = tools.execute("summarize_workload", {"days": 30})
 
-    assert len(tools.schemas()) == 4
+    assert len(tools.schemas()) == 7
     assert search["count"] == 1
     assert search["events"][0]["id"] == "soon"
     assert upcoming["count"] == 1
@@ -276,8 +277,31 @@ def test_injected_deepagent_runner_is_used_without_network():
 
     assert reply.engine == "deepagents"
     assert captured["profile"] == "profile-a"
-    assert captured["tool_count"] == 4
+    assert captured["tool_count"] == 7
     assert reply.warnings == ()
+
+
+def test_generated_file_tools_create_real_downloadable_formats():
+    collector = GeneratedFileCollector()
+
+    markdown = collector.create_markdown("学习计划", "# 本周计划\n\n- 完成第一章")
+    word = collector.create_word("学习计划", "# 本周计划\n- 完成第一章")
+    excel = collector.create_spreadsheet(
+        "任务清单",
+        ["任务", "状态"],
+        [["完成第一章", "待处理"]],
+    )
+    collector.add_deepagent_state_files(
+        {"/reports/复盘.md": {"content": ["# 复盘", "完成目标"], "modified_at": ""}}
+    )
+
+    files = {item.name: item for item in collector.files}
+    assert markdown["filename"] == "学习计划.md"
+    assert word["filename"] == "学习计划.docx"
+    assert excel["filename"] == "任务清单.xlsx"
+    assert files["学习计划.docx"].content.startswith(b"PK")
+    assert files["任务清单.xlsx"].content.startswith(b"PK")
+    assert files["复盘.md"].content.decode("utf-8").startswith("# 复盘")
 
 
 def test_service_rejects_another_users_model_profile():

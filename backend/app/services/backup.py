@@ -18,7 +18,7 @@ from sqlmodel import Session, select
 
 from app.config import get_settings
 from app.db import engine
-from app.models import ButlerConversation, ButlerMessage, Event, ExtractionJob, FreeModelConfig, ModelProfile, Source, SourceType, Tag, User
+from app.models import ButlerConversation, ButlerGeneratedFile, ButlerMessage, Event, ExtractionJob, FreeModelConfig, ModelProfile, Source, SourceType, Tag, User
 
 
 logger = logging.getLogger(__name__)
@@ -123,6 +123,7 @@ def _run_backup_once() -> BackupResult:
 
     _copy_sqlite_database(backup_dir)
     _copy_uploads(backup_dir)
+    _copy_butler_files(backup_dir)
     _export_json(backup_dir)
     _write_backup_manifest(backup_dir, backup_date, timestamp)
     latest = backup_root / "latest"
@@ -188,6 +189,13 @@ def _copy_uploads(backup_dir: Path) -> None:
     shutil.copytree(upload_dir, target, dirs_exist_ok=True)
 
 
+def _copy_butler_files(backup_dir: Path) -> None:
+    file_dir = Path(get_settings().butler_file_dir)
+    if not file_dir.exists():
+        return
+    shutil.copytree(file_dir, backup_dir / "butler_files", dirs_exist_ok=True)
+
+
 def _export_json(backup_dir: Path) -> None:
     with Session(engine) as session:
         payload = {
@@ -209,6 +217,9 @@ def _export_json(backup_dir: Path) -> None:
             ],
             "butler_messages": [
                 item.model_dump(mode="json") for item in session.exec(select(ButlerMessage)).all()
+            ],
+            "butler_generated_files": [
+                item.model_dump(mode="json") for item in session.exec(select(ButlerGeneratedFile)).all()
             ],
         }
     (backup_dir / "export.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -412,7 +423,7 @@ def _render_daily_index_markdown(day_index: dict[str, object]) -> str:
 
 
 def _remove_legacy_server_data_entries(data_dir: Path) -> None:
-    for name in ("event_schedule.db", "export.json", "manifest.json", "MANIFEST.md", "uploads"):
+    for name in ("event_schedule.db", "export.json", "manifest.json", "MANIFEST.md", "uploads", "butler_files"):
         path = data_dir / name
         if path.is_dir():
             shutil.rmtree(path)

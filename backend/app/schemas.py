@@ -311,6 +311,15 @@ class ButlerMessageCreate(BaseModel):
     model_profile_id: Optional[str] = None
 
 
+class ButlerGeneratedFileRead(BaseModel):
+    id: str
+    name: str
+    mime_type: str
+    size: int
+    modified_at: datetime
+    download_url: str
+
+
 class ButlerMessageRead(BaseModel):
     id: str
     conversation_id: str
@@ -318,6 +327,7 @@ class ButlerMessageRead(BaseModel):
     content: str
     model_profile_id: Optional[str]
     created_at: datetime
+    files: list[ButlerGeneratedFileRead] = Field(default_factory=list)
 
 
 class ButlerChatResponse(BaseModel):

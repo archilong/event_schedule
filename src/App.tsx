@@ -11,6 +11,8 @@ import {
   Database,
   Eye,
   EyeOff,
+  File as FileIcon,
+  FileSpreadsheet,
   FileText,
   Filter,
   Gauge,
@@ -21,6 +23,8 @@ import {
   Download,
   MessageCircle,
   Mic,
+  MoreVertical,
+  FolderOpen,
   Pencil,
   Plus,
   RotateCcw,
@@ -42,9 +46,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { API_REQUEST_ACTIVITY_EVENT, api, getStoredAuthUser, hasApiToken, isAuthError, setApiToken } from "./api";
+import { API_BASE, API_REQUEST_ACTIVITY_EVENT, api, getApiToken, getStoredAuthUser, hasApiToken, isAuthError, setApiToken } from "./api";
 import { cacheSourceImageFile, loadSourceImageBlob } from "./sourceImageCache";
-import type { AppUpdateInfo, AuthUser, ButlerConversation, ButlerMessage, Draft, EventItem, ExtractResponse, ModelProfile, Priority, Source, Stats, Tag } from "./types";
+import type { AppUpdateInfo, AuthUser, ButlerConversation, ButlerGeneratedFile, ButlerMessage, Draft, EventItem, ExtractResponse, ModelProfile, Priority, Source, Stats, Tag } from "./types";
 
 type View = "inbox" | "events" | "calendar" | "gantt" | "butler" | "settings";
 type SettingsTab = "tags" | "archive" | "user" | "options" | "reminders";
@@ -254,11 +258,36 @@ type EventScheduleNativePlugin = {
   openMiuiPowerSettings: () => Promise<void>;
   openInstallPermissionSettings: () => Promise<void>;
   downloadAndInstallApk: (payload: { url: string }) => Promise<{ installerOpened: boolean }>;
+  downloadButlerFile: (payload: {
+    url: string;
+    token: string;
+    userId: string;
+    fileId: string;
+    name: string;
+    mimeType: string;
+    modifiedAt: string;
+  }) => Promise<CachedButlerFile>;
+  listButlerFiles: (payload: { userId: string }) => Promise<{ files: CachedButlerFile[] }>;
+  readButlerMarkdown: (payload: { userId: string; fileId: string }) => Promise<{ content: string; file: CachedButlerFile }>;
+  openButlerFile: (payload: { userId: string; fileId: string }) => Promise<void>;
+  deleteButlerFile: (payload: { userId: string; fileId: string }) => Promise<{ deleted: boolean }>;
   addListener: (
     eventName: "apkDownloadProgress",
     listener: (progress: ApkDownloadProgress) => void,
   ) => Promise<{ remove: () => Promise<void> }>;
 };
+
+type CachedButlerFile = {
+  id: string;
+  userId: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  modifiedAt: string;
+  localFileName: string;
+};
+
+type ButlerFileSort = "modified_desc" | "modified_asc" | "type_asc" | "type_desc";
 
 type ApkDownloadProgress = {
   downloadedBytes: number;
@@ -848,7 +877,7 @@ function App() {
         )}
         {view === "calendar" && <CalendarView events={events} tags={activeTags} tagMap={tagMap} onSelect={setSelectedEvent} refresh={refresh} onEventCreated={upsertEvent} onOpenGantt={() => setView("gantt")} />}
         {view === "gantt" && <GanttView events={events} tags={activeTags} tagMap={tagMap} onSelect={setSelectedEvent} refresh={refresh} onEventChanged={upsertEvent} onBackToCalendar={() => setView("calendar")} />}
-        {view === "butler" && <EventButlerView models={models} />}
+        {view === "butler" && <EventButlerView models={models} user={authUser} />}
         {view === "settings" && (
           <SettingsView
             activeSection={settingsSection}
@@ -1849,7 +1878,7 @@ function formatButlerConversationTime(value: string) {
   });
 }
 
-function EventButlerView({ models }: { models: ModelProfile[] }) {
+function EventButlerView({ models, user }: { models: ModelProfile[]; user: AuthUser }) {
   const [conversations, setConversations] = useState<ButlerConversation[]>([]);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ButlerMessage[]>([]);
@@ -1860,6 +1889,15 @@ function EventButlerView({ models }: { models: ModelProfile[] }) {
   const [creating, setCreating] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [fileManagerOpen, setFileManagerOpen] = useState(false);
+  const [cachedFiles, setCachedFiles] = useState<CachedButlerFile[]>([]);
+  const [fileSort, setFileSort] = useState<ButlerFileSort>("modified_desc");
+  const [filesLoading, setFilesLoading] = useState(false);
+  const [downloadingFileId, setDownloadingFileId] = useState<string | null>(null);
+  const [openingFileId, setOpeningFileId] = useState<string | null>(null);
+  const [deletingFileId, setDeletingFileId] = useState<string | null>(null);
+  const [previewFile, setPreviewFile] = useState<{ file: CachedButlerFile; content: string } | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const newlyCreatedConversationIdsRef = useRef(new Set<string>());
@@ -1869,6 +1907,28 @@ function EventButlerView({ models }: { models: ModelProfile[] }) {
     ?? models[0];
   const canChat = Boolean(defaultModel?.api_key_configured);
   const visibleSuggestions = useMemo(() => pickDailyButlerSuggestions(suggestions), [suggestions]);
+  const isNativeApp = Capacitor.isNativePlatform();
+  const sortedCachedFiles = useMemo(() => sortCachedButlerFiles(cachedFiles, fileSort), [cachedFiles, fileSort]);
+
+  const refreshCachedFiles = async () => {
+    if (!isNativeApp) {
+      setCachedFiles([]);
+      return;
+    }
+    setFilesLoading(true);
+    try {
+      const result = await EventScheduleNative.listButlerFiles({ userId: user.id });
+      setCachedFiles(result.files);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "本地文件读取失败");
+    } finally {
+      setFilesLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void refreshCachedFiles();
+  }, [user.id]);
 
   useEffect(() => {
     let active = true;
@@ -1926,12 +1986,89 @@ function EventButlerView({ models }: { models: ModelProfile[] }) {
       setActiveConversationId(created.id);
       setMessages([]);
       setHistoryOpen(false);
+      setMenuOpen(false);
       return created;
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "新建对话失败");
       return null;
     } finally {
       setCreating(false);
+    }
+  };
+
+  const openCachedFile = async (file: CachedButlerFile) => {
+    if (!isNativeApp) return;
+    if (openingFileId) return;
+    setOpeningFileId(file.id);
+    setMessage(null);
+    try {
+      if (isMarkdownFile(file.name, file.mimeType)) {
+        const result = await EventScheduleNative.readButlerMarkdown({ userId: user.id, fileId: file.id });
+        setPreviewFile({ file: result.file, content: result.content });
+      } else {
+        await EventScheduleNative.openButlerFile({ userId: user.id, fileId: file.id });
+      }
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "文件打开失败");
+    } finally {
+      setOpeningFileId(null);
+    }
+  };
+
+  const downloadGeneratedFile = async (file: ButlerGeneratedFile) => {
+    if (downloadingFileId) return;
+    const cached = cachedFiles.find((item) => item.id === file.id);
+    if (cached) {
+      await openCachedFile(cached);
+      return;
+    }
+    setDownloadingFileId(file.id);
+    setMessage(null);
+    try {
+      const url = file.download_url.startsWith("http") ? file.download_url : `${API_BASE}${file.download_url}`;
+      if (isNativeApp) {
+        const downloaded = await EventScheduleNative.downloadButlerFile({
+          url,
+          token: getApiToken(),
+          userId: user.id,
+          fileId: file.id,
+          name: file.name,
+          mimeType: file.mime_type,
+          modifiedAt: file.modified_at,
+        });
+        setCachedFiles((current) => [downloaded, ...current.filter((item) => item.id !== downloaded.id)]);
+      } else {
+        const response = await fetch(url, { headers: { Authorization: `Bearer ${getApiToken()}` } });
+        if (!response.ok) throw new Error(`文件下载失败（${response.status}）`);
+        const blob = await response.blob();
+        const objectUrl = URL.createObjectURL(blob);
+        const anchor = document.createElement("a");
+        anchor.href = objectUrl;
+        anchor.download = file.name;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1_000);
+      }
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "文件下载失败");
+    } finally {
+      setDownloadingFileId(null);
+    }
+  };
+
+  const deleteCachedFile = async (file: CachedButlerFile) => {
+    if (!isNativeApp || deletingFileId || !window.confirm(`确认删除本地文件「${file.name}」？`)) return;
+    setDeletingFileId(file.id);
+    setMessage(null);
+    try {
+      await EventScheduleNative.deleteButlerFile({ userId: user.id, fileId: file.id });
+      setCachedFiles((current) => current.filter((item) => item.id !== file.id));
+      if (previewFile?.file.id === file.id) setPreviewFile(null);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "本地文件删除失败");
+    } finally {
+      setDeletingFileId(null);
     }
   };
 
@@ -1958,6 +2095,7 @@ function EventButlerView({ models }: { models: ModelProfile[] }) {
       content,
       model_profile_id: defaultModel?.id ?? null,
       created_at: new Date().toISOString(),
+      files: [],
     };
     setMessages((current) => [...current, temporaryMessage]);
     try {
@@ -2006,19 +2144,32 @@ function EventButlerView({ models }: { models: ModelProfile[] }) {
         <header className="butler-chat-head">
           <div className="butler-chat-title">
             <BrainCircuit size={20} />
-            <div>
-              <strong>{conversations.find((item) => item.id === activeConversationId)?.title ?? "新对话"}</strong>
-              <span>{canChat && defaultModel ? `${defaultModel.name} · 可读取你的事件记录` : "需要先配置可用的对话模型"}</span>
-            </div>
+            <strong>{conversations.find((item) => item.id === activeConversationId)?.title ?? "新对话"}</strong>
           </div>
           <div className="butler-chat-actions">
-            <button className="secondary-button butler-history-trigger" title="历史会话" onClick={() => setHistoryOpen(true)}>
-              <Clock3 size={17} />
-              <span>历史会话</span>
-            </button>
             <button className="icon-button" title="新建对话" onClick={() => void startConversation()} disabled={creating}>
               {creating ? <Loader2 className="spin" size={18} /> : <Plus size={18} />}
             </button>
+            <div className="butler-more-wrap">
+              <button className="icon-button" title="更多" onClick={() => setMenuOpen((current) => !current)}>
+                <MoreVertical size={19} />
+              </button>
+              {menuOpen && (
+                <>
+                  <button className="butler-menu-backdrop" aria-label="关闭菜单" onClick={() => setMenuOpen(false)} />
+                  <div className="butler-more-menu">
+                    <button onClick={() => { setMenuOpen(false); setFileManagerOpen(true); void refreshCachedFiles(); }}>
+                      <FolderOpen size={17} />
+                      <span>文件管家</span>
+                    </button>
+                    <button onClick={() => { setMenuOpen(false); setHistoryOpen(true); }}>
+                      <Clock3 size={17} />
+                      <span>历史对话</span>
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
           </div>
         </header>
 
@@ -2041,8 +2192,28 @@ function EventButlerView({ models }: { models: ModelProfile[] }) {
             <article className={`butler-message ${item.role}`} key={item.id}>
               <span>{item.role === "assistant" ? <BrainCircuit size={17} /> : "我"}</span>
               {item.role === "assistant" ? (
-                <div className="butler-message-content markdown-body">
-                  <ReactMarkdown remarkPlugins={[remarkGfm]}>{item.content}</ReactMarkdown>
+                <div className="butler-assistant-stack">
+                  <div className="butler-message-content markdown-body">
+                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{item.content}</ReactMarkdown>
+                  </div>
+                  {(item.files ?? []).map((file) => {
+                    const cached = cachedFiles.some((cachedFile) => cachedFile.id === file.id);
+                    return (
+                      <button
+                        className="butler-generated-file"
+                        key={file.id}
+                        onClick={() => void downloadGeneratedFile(file)}
+                        disabled={Boolean(downloadingFileId || openingFileId)}
+                      >
+                        {butlerFileIcon(file.name, file.mime_type)}
+                        <span>
+                          <strong>{file.name}</strong>
+                          <small>{formatButlerFileSize(file.size)} · {cached ? "已下载" : "点击下载"}</small>
+                        </span>
+                        {downloadingFileId === file.id || openingFileId === file.id ? <Loader2 className="spin" size={17} /> : cached ? <Eye size={17} /> : <Download size={17} />}
+                      </button>
+                    );
+                  })}
                 </div>
               ) : (
                 <p>{item.content}</p>
@@ -2129,8 +2300,150 @@ function EventButlerView({ models }: { models: ModelProfile[] }) {
         </div>,
         document.body,
       )}
+      {fileManagerOpen && createPortal(
+        <div className="modal-layer butler-history-layer" onMouseDown={() => setFileManagerOpen(false)}>
+          <aside className="butler-history-drawer butler-file-drawer" onMouseDown={(event) => event.stopPropagation()}>
+            <div className="butler-history-drawer-head">
+              <div>
+                <FolderOpen size={19} />
+                <div>
+                  <strong>文件管家</strong>
+                  <span>{cachedFiles.length} 个本地文件</span>
+                </div>
+              </div>
+              <button className="icon-button" title="关闭文件管家" onClick={() => setFileManagerOpen(false)}>
+                <X size={18} />
+              </button>
+            </div>
+            <div className="butler-file-toolbar">
+              <select value={fileSort} onChange={(event) => setFileSort(event.target.value as ButlerFileSort)} aria-label="文件排序">
+                <option value="modified_desc">修改时间：最新优先</option>
+                <option value="modified_asc">修改时间：最早优先</option>
+                <option value="type_asc">文件类型：升序</option>
+                <option value="type_desc">文件类型：降序</option>
+              </select>
+            </div>
+            <div className="butler-file-list">
+              {sortedCachedFiles.map((file) => (
+                <div className="butler-file-row" key={file.id}>
+                  <button className="butler-file-open" onClick={() => void openCachedFile(file)} disabled={Boolean(openingFileId)}>
+                    {openingFileId === file.id ? <Loader2 className="spin" size={19} /> : butlerFileIcon(file.name, file.mimeType)}
+                    <span>
+                      <strong>{file.name}</strong>
+                      <small>{butlerFileTypeLabel(file.name)} · {formatButlerFileSize(file.size)} · {formatButlerFileTime(file.modifiedAt)}</small>
+                    </span>
+                  </button>
+                  <button
+                    className="icon-button"
+                    title="删除本地文件"
+                    onClick={() => void deleteCachedFile(file)}
+                    disabled={Boolean(deletingFileId)}
+                  >
+                    {deletingFileId === file.id ? <Loader2 className="spin" size={15} /> : <Trash2 size={15} />}
+                  </button>
+                </div>
+              ))}
+              {filesLoading && <span className="butler-file-empty"><Loader2 className="spin" size={18} /> 正在读取本地文件…</span>}
+              {!filesLoading && !cachedFiles.length && <span className="butler-file-empty">还没有下载到本机的文件</span>}
+            </div>
+          </aside>
+        </div>,
+        document.body,
+      )}
+      {previewFile && createPortal(
+        <div className="modal-layer butler-file-preview-layer" onMouseDown={() => setPreviewFile(null)}>
+          <section className="butler-file-preview" onMouseDown={(event) => event.stopPropagation()}>
+            <header>
+              <div>
+                <FileText size={19} />
+                <strong>{previewFile.file.name}</strong>
+              </div>
+              <button className="icon-button" title="关闭预览" onClick={() => setPreviewFile(null)}>
+                <X size={18} />
+              </button>
+            </header>
+            <div className="markdown-body">
+              <ReactMarkdown remarkPlugins={[remarkGfm]}>{previewFile.content}</ReactMarkdown>
+            </div>
+          </section>
+        </div>,
+        document.body,
+      )}
     </section>
   );
+}
+
+function butlerFileExtension(name: string) {
+  const match = name.toLowerCase().match(/\.([^.]+)$/);
+  return match?.[1] ?? "file";
+}
+
+function butlerFileTypeLabel(name: string) {
+  const extension = butlerFileExtension(name);
+  const labels: Record<string, string> = {
+    md: "Markdown",
+    markdown: "Markdown",
+    doc: "Word",
+    docx: "Word",
+    xls: "Excel",
+    xlsx: "Excel",
+    csv: "CSV",
+    pdf: "PDF",
+    txt: "文本",
+    json: "JSON",
+  };
+  return labels[extension] ?? extension.toUpperCase();
+}
+
+function butlerFileIcon(name: string, mimeType: string) {
+  const extension = butlerFileExtension(name);
+  if (["xls", "xlsx", "csv"].includes(extension) || mimeType.includes("spreadsheet")) {
+    return <FileSpreadsheet size={19} />;
+  }
+  if (["md", "markdown", "txt", "doc", "docx", "pdf"].includes(extension) || mimeType.startsWith("text/")) {
+    return <FileText size={19} />;
+  }
+  return <FileIcon size={19} />;
+}
+
+function isMarkdownFile(name: string, mimeType: string) {
+  return ["md", "markdown"].includes(butlerFileExtension(name)) || mimeType === "text/markdown";
+}
+
+function formatButlerFileSize(bytes: number) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes >= 100 * 1024 ? 0 : 1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function butlerFileTimestamp(value: string) {
+  if (/^\d+$/.test(value)) return Number(value);
+  const normalized = /(?:Z|[+-]\d{2}:\d{2})$/i.test(value) ? value : `${value}Z`;
+  const timestamp = Date.parse(normalized);
+  return Number.isFinite(timestamp) ? timestamp : 0;
+}
+
+function formatButlerFileTime(value: string) {
+  const timestamp = butlerFileTimestamp(value);
+  if (!timestamp) return "未知时间";
+  return new Date(timestamp).toLocaleString("zh-CN", {
+    timeZone: "Asia/Shanghai",
+    month: "numeric",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function sortCachedButlerFiles(files: CachedButlerFile[], sort: ButlerFileSort) {
+  return [...files].sort((left, right) => {
+    if (sort === "modified_asc") return butlerFileTimestamp(left.modifiedAt) - butlerFileTimestamp(right.modifiedAt);
+    if (sort === "modified_desc") return butlerFileTimestamp(right.modifiedAt) - butlerFileTimestamp(left.modifiedAt);
+    const typeComparison = butlerFileExtension(left.name).localeCompare(butlerFileExtension(right.name), "zh-CN");
+    if (typeComparison !== 0) return sort === "type_desc" ? -typeComparison : typeComparison;
+    return left.name.localeCompare(right.name, "zh-CN");
+  });
 }
 
 function pickDailyButlerSuggestions(questions: string[]) {
