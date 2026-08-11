@@ -34,14 +34,15 @@ class Settings(BaseSettings):
     backup_git_repo: str = "https://github.com/archilong/event_schedule_basement.git"
     backup_git_branch: str = "data-backup"
     backup_git_token: str = ""
+    backup_git_work_dir: str = ""
     sqlite_busy_timeout_seconds: int = 5
     asr_model_path: str = "models/vosk-model-small-cn-0.22"
     admin_username: str = "admin"
     admin_password: str = ""
-    app_update_version: str = "1.6.1"
-    app_update_version_code: int = 8
+    app_update_version: str = "1.6.2"
+    app_update_version_code: int = 9
     app_update_apk_url: str = ""
-    app_update_notes: str = "修复事件完成和删除失败、事件管家网络错误；优化已完成事件、日历月份导航和甘特图返回按钮。"
+    app_update_notes: str = "优化事件管家 Markdown 预览和历史会话；规整模型设置；修复 APP 更新页面横向溢出。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

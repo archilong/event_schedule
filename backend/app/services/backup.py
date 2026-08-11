@@ -5,6 +5,7 @@ import logging
 import os
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from dataclasses import dataclass
@@ -508,7 +509,8 @@ def _push_backup_to_git(backup_root: Path) -> GitBackupResult:
     if not shutil.which("git"):
         return GitBackupResult(status="skipped", message="运行环境未安装 git，已完成本地备份但未推送 GitHub", **base)
 
-    repo_dir = backup_root / "_git"
+    configured_work_dir = settings.backup_git_work_dir.strip()
+    repo_dir = Path(configured_work_dir).expanduser() if configured_work_dir else Path(tempfile.gettempdir()) / "event-schedule-backup-git"
     remote = _repo_with_token(repo, token)
     try:
         if repo_dir.exists():

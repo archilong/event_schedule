@@ -14,7 +14,6 @@ import {
   FileText,
   Filter,
   Gauge,
-  GripVertical,
   Image as ImageIcon,
   KeyRound,
   ListChecks,
@@ -34,12 +33,15 @@ import {
   Trash2,
   Upload,
   Volume2,
+  X,
 } from "lucide-react";
 import { App as CapacitorApp } from "@capacitor/app";
 import { Capacitor, registerPlugin } from "@capacitor/core";
 import type { ComponentType, PointerEvent as ReactPointerEvent } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { API_REQUEST_ACTIVITY_EVENT, api, getStoredAuthUser, hasApiToken, isAuthError, setApiToken } from "./api";
 import { cacheSourceImageFile, loadSourceImageBlob } from "./sourceImageCache";
 import type { AppUpdateInfo, AuthUser, ButlerConversation, ButlerMessage, Draft, EventItem, ExtractResponse, ModelProfile, Priority, Source, Stats, Tag } from "./types";
@@ -1834,6 +1836,19 @@ const butlerSuggestionFallback = [
   "如何减少拖延并按时完成这些事件？",
 ];
 
+function formatButlerConversationTime(value: string) {
+  const normalized = /(?:Z|[+-]\d{2}:\d{2})$/i.test(value) ? value : `${value}Z`;
+  const date = new Date(normalized);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleString("zh-CN", {
+    timeZone: "Asia/Shanghai",
+    month: "numeric",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
 function EventButlerView({ models }: { models: ModelProfile[] }) {
   const [conversations, setConversations] = useState<ButlerConversation[]>([]);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
@@ -1844,6 +1859,7 @@ function EventButlerView({ models }: { models: ModelProfile[] }) {
   const [sending, setSending] = useState(false);
   const [creating, setCreating] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const defaultModel = models.find((model) => model.is_default && model.api_key_configured)
@@ -1903,6 +1919,7 @@ function EventButlerView({ models }: { models: ModelProfile[] }) {
       setConversations((current) => [created, ...current]);
       setActiveConversationId(created.id);
       setMessages([]);
+      setHistoryOpen(false);
       return created;
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "新建对话失败");
@@ -1979,47 +1996,23 @@ function EventButlerView({ models }: { models: ModelProfile[] }) {
 
   return (
     <section className="butler-panel glass">
-      <aside className="butler-history">
-        <div className="butler-history-head">
-          <div>
-            <MessageCircle size={19} />
-            <strong>事件管家</strong>
-          </div>
-          <button className="icon-button" title="新建对话" onClick={() => void startConversation()} disabled={creating}>
-            {creating ? <Loader2 className="spin" size={18} /> : <Plus size={18} />}
-          </button>
-        </div>
-        <div className="butler-conversation-list">
-          {conversations.map((conversation) => (
-            <div className="butler-conversation-row" key={conversation.id}>
-              <button
-                className={activeConversationId === conversation.id ? "butler-conversation active" : "butler-conversation"}
-                onClick={() => setActiveConversationId(conversation.id)}
-              >
-                <span>{conversation.title}</span>
-                <small>{new Date(conversation.updated_at).toLocaleDateString("zh-CN")}</small>
-              </button>
-              <button
-                className="icon-button butler-conversation-delete"
-                title="删除对话"
-                onClick={() => void deleteConversation(conversation)}
-              >
-                {deletingId === conversation.id ? <Loader2 className="spin" size={14} /> : <Trash2 size={14} />}
-              </button>
-            </div>
-          ))}
-          {!conversations.length && !loading && <span className="butler-history-empty">还没有历史对话</span>}
-        </div>
-      </aside>
-
       <div className="butler-chat">
         <header className="butler-chat-head">
-          <div>
+          <div className="butler-chat-title">
             <BrainCircuit size={20} />
             <div>
               <strong>{conversations.find((item) => item.id === activeConversationId)?.title ?? "新对话"}</strong>
               <span>{canChat && defaultModel ? `${defaultModel.name} · 可读取你的事件记录` : "需要先配置可用的对话模型"}</span>
             </div>
+          </div>
+          <div className="butler-chat-actions">
+            <button className="secondary-button butler-history-trigger" title="历史会话" onClick={() => setHistoryOpen(true)}>
+              <Clock3 size={17} />
+              <span>历史会话</span>
+            </button>
+            <button className="icon-button" title="新建对话" onClick={() => void startConversation()} disabled={creating}>
+              {creating ? <Loader2 className="spin" size={18} /> : <Plus size={18} />}
+            </button>
           </div>
         </header>
 
@@ -2040,7 +2033,13 @@ function EventButlerView({ models }: { models: ModelProfile[] }) {
           {messages.map((item) => (
             <article className={`butler-message ${item.role}`} key={item.id}>
               <span>{item.role === "assistant" ? <BrainCircuit size={17} /> : "我"}</span>
-              <p>{item.content}</p>
+              {item.role === "assistant" ? (
+                <div className="butler-message-content markdown-body">
+                  <ReactMarkdown remarkPlugins={[remarkGfm]}>{item.content}</ReactMarkdown>
+                </div>
+              ) : (
+                <p>{item.content}</p>
+              )}
             </article>
           ))}
           {(loading || sending) && (
@@ -2072,6 +2071,51 @@ function EventButlerView({ models }: { models: ModelProfile[] }) {
           </button>
         </form>
       </div>
+
+      {historyOpen && createPortal(
+        <div className="modal-layer butler-history-layer" onMouseDown={() => setHistoryOpen(false)}>
+          <aside className="butler-history-drawer" onMouseDown={(event) => event.stopPropagation()}>
+            <div className="butler-history-drawer-head">
+              <div>
+                <Clock3 size={19} />
+                <div>
+                  <strong>历史会话</strong>
+                  <span>{conversations.length} 个会话</span>
+                </div>
+              </div>
+              <button className="icon-button" title="关闭历史会话" onClick={() => setHistoryOpen(false)}>
+                <X size={18} />
+              </button>
+            </div>
+            <div className="butler-conversation-list">
+              {conversations.map((conversation) => (
+                <div className="butler-conversation-row" key={conversation.id}>
+                  <button
+                    className={activeConversationId === conversation.id ? "butler-conversation active" : "butler-conversation"}
+                    onClick={() => {
+                      setActiveConversationId(conversation.id);
+                      setHistoryOpen(false);
+                    }}
+                  >
+                    <span>{conversation.title}</span>
+                    <small>{formatButlerConversationTime(conversation.updated_at)}</small>
+                  </button>
+                  <button
+                    className="icon-button butler-conversation-delete"
+                    title="删除对话"
+                    onClick={() => void deleteConversation(conversation)}
+                    disabled={Boolean(deletingId)}
+                  >
+                    {deletingId === conversation.id ? <Loader2 className="spin" size={14} /> : <Trash2 size={14} />}
+                  </button>
+                </div>
+              ))}
+              {!conversations.length && !loading && <span className="butler-history-empty">还没有历史对话</span>}
+            </div>
+          </aside>
+        </div>,
+        document.body,
+      )}
     </section>
   );
 }
@@ -4116,9 +4160,6 @@ function ModelsView({ models, refresh, embedded = false }: { models: ModelProfil
             key={model.id}
             onClick={() => openEdit(model)}
           >
-            <span className="provider-handle" aria-hidden="true">
-              <GripVertical size={18} />
-            </span>
             <span
               className="provider-avatar"
               style={{ "--provider-color": providerColor(model.provider) } as React.CSSProperties}

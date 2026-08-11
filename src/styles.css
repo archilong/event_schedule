@@ -437,8 +437,8 @@ button {
 }
 
 .butler-panel {
-  display: grid;
-  grid-template-columns: 230px minmax(0, 1fr);
+  position: relative;
+  display: block;
   height: var(--module-height);
   min-height: 0;
   padding: 0;
@@ -447,16 +447,6 @@ button {
   overflow: hidden;
 }
 
-.butler-history {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  border-right: 1px solid var(--line);
-  background: var(--sidebar);
-}
-
-.butler-history-head,
 .butler-chat-head {
   display: flex;
   align-items: center;
@@ -466,15 +456,16 @@ button {
   border-bottom: 1px solid var(--line);
 }
 
-.butler-history-head > div,
-.butler-chat-head > div {
+.butler-chat-title,
+.butler-history-drawer-head > div {
   display: flex;
   align-items: center;
   gap: 9px;
   min-width: 0;
 }
 
-.butler-chat-head > div > div {
+.butler-chat-title > div,
+.butler-history-drawer-head > div > div {
   display: grid;
   gap: 2px;
   min-width: 0;
@@ -488,13 +479,64 @@ button {
   white-space: nowrap;
 }
 
+.butler-chat-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.butler-history-trigger {
+  min-height: 36px;
+  padding: 0 11px;
+}
+
+.butler-history-layer {
+  align-items: center;
+  justify-items: end;
+  padding: 12px;
+  background: rgba(17, 24, 39, 0.18);
+  backdrop-filter: blur(7px);
+}
+
+.butler-history-drawer {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  width: min(390px, calc(100vw - 24px));
+  height: min(680px, calc(100dvh - 24px));
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+
+.butler-history-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 62px;
+  padding: 10px 12px 10px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.butler-history-drawer-head strong,
+.butler-history-drawer-head span {
+  display: block;
+}
+
+.butler-history-drawer-head span {
+  color: var(--muted);
+  font-size: 11px;
+}
+
 .butler-conversation-list {
   display: flex;
   flex: 1;
   flex-direction: column;
   gap: 4px;
   min-height: 0;
-  padding: 8px;
+  padding: 10px;
   overflow: auto;
 }
 
@@ -537,7 +579,7 @@ button {
 }
 
 .butler-conversation-delete {
-  opacity: 0;
+  opacity: 0.55;
 }
 
 .butler-conversation-row:hover .butler-conversation-delete,
@@ -552,6 +594,8 @@ button {
 .butler-chat {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto auto;
+  width: 100%;
+  height: 100%;
   min-width: 0;
   min-height: 0;
   background: var(--panel);
@@ -638,7 +682,8 @@ button {
   font-size: 11px;
 }
 
-.butler-message p {
+.butler-message > p,
+.butler-message-content {
   margin: 0;
   padding: 10px 12px;
   border: 1px solid var(--line);
@@ -646,6 +691,88 @@ button {
   line-height: 1.65;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.butler-message-content {
+  min-width: 0;
+  white-space: normal;
+}
+
+.markdown-body > :first-child {
+  margin-top: 0;
+}
+
+.markdown-body > :last-child {
+  margin-bottom: 0;
+}
+
+.markdown-body p,
+.markdown-body ul,
+.markdown-body ol,
+.markdown-body blockquote,
+.markdown-body pre,
+.markdown-body table {
+  margin: 0 0 10px;
+}
+
+.markdown-body ul,
+.markdown-body ol {
+  padding-left: 22px;
+}
+
+.markdown-body li + li {
+  margin-top: 4px;
+}
+
+.markdown-body h1,
+.markdown-body h2,
+.markdown-body h3,
+.markdown-body h4 {
+  margin: 14px 0 7px;
+  font-size: 15px;
+  line-height: 1.4;
+  letter-spacing: 0;
+}
+
+.markdown-body code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--hover);
+  font-size: 0.92em;
+}
+
+.markdown-body pre {
+  max-width: 100%;
+  padding: 10px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--sidebar);
+}
+
+.markdown-body pre code {
+  padding: 0;
+  background: transparent;
+}
+
+.markdown-body blockquote {
+  padding-left: 10px;
+  border-left: 3px solid var(--line-strong);
+  color: var(--muted);
+}
+
+.markdown-body table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+
+.markdown-body th,
+.markdown-body td {
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  text-align: left;
 }
 
 .butler-message.user p {
@@ -699,34 +826,39 @@ button {
 }
 
 @media (max-width: 760px) {
-  .butler-panel {
-    grid-template-columns: 1fr;
-    grid-template-rows: auto minmax(0, 1fr);
-  }
-
-  .butler-history {
-    border-right: 0;
-    border-bottom: 1px solid var(--line);
-  }
-
-  .butler-history-head {
-    min-height: 48px;
-  }
-
-  .butler-conversation-list {
-    flex-direction: row;
-    flex: 0 0 auto;
-    padding: 6px 8px;
-    overflow-x: auto;
-  }
-
-  .butler-conversation-row {
-    flex: 0 0 150px;
-    grid-template-columns: minmax(0, 1fr) 28px;
-  }
-
   .butler-conversation-delete {
     opacity: 1;
+  }
+
+  .butler-chat-head {
+    gap: 8px;
+    padding: 8px 9px;
+  }
+
+  .butler-chat-title > svg {
+    display: none;
+  }
+
+  .butler-chat-title {
+    min-width: 0;
+  }
+
+  .butler-history-trigger {
+    width: auto;
+    min-width: 88px;
+    padding: 0 9px;
+  }
+
+  .butler-history-layer {
+    align-items: flex-end;
+    justify-items: stretch;
+    padding: 0;
+  }
+
+  .butler-history-drawer {
+    width: 100%;
+    height: min(72dvh, 620px);
+    border-radius: 8px 8px 0 0;
   }
 
   .butler-messages {
@@ -1974,7 +2106,10 @@ select {
   display: grid;
   align-content: start;
   gap: 12px;
-  max-width: 560px;
+  width: min(560px, 100%);
+  max-width: 100%;
+  min-width: 0;
+  margin-inline: auto;
 }
 
 .app-version-card,
@@ -1983,6 +2118,9 @@ select {
   display: grid;
   gap: 8px;
   padding: 14px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--panel);
@@ -2014,8 +2152,24 @@ select {
 
 .app-update-result p {
   margin: 0;
+  max-width: 100%;
   color: var(--muted);
   line-height: 1.6;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.app-update-result > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 6px;
+  min-width: 0;
+}
+
+.app-update-result > .primary-button {
+  max-width: 100%;
+  justify-self: stretch;
 }
 
 .app-update-progress {
@@ -2040,6 +2194,17 @@ select {
 
 .app-update-progress small {
   color: var(--muted);
+}
+
+@media (max-width: 760px) {
+  .app-update-panel {
+    justify-items: stretch;
+  }
+
+  .app-update-check {
+    width: min(220px, 100%);
+    justify-self: center;
+  }
 }
 
 .event-cancel-button {
@@ -3637,7 +3802,9 @@ button.nav-item.active.async-button-pending::after {
 
 .model-provider-list {
   display: grid;
+  grid-auto-rows: max-content;
   gap: 14px;
+  align-items: start;
   align-content: start;
   min-height: 0;
   padding: 2px 4px 2px 2px;
@@ -3646,14 +3813,16 @@ button.nav-item.active.async-button-pending::after {
 
 .model-provider-card {
   display: grid;
-  grid-template-columns: 22px 46px minmax(0, 1fr) auto;
+  grid-template-columns: 46px minmax(0, 1fr);
   gap: 12px;
-  align-items: center;
-  min-height: 106px;
+  align-items: start;
+  min-width: 0;
+  min-height: 0;
   padding: 16px 18px;
   border: 1px solid var(--line);
   border-radius: 14px;
   outline: 0;
+  overflow: hidden;
   background: #fff;
   transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
 }
@@ -3680,12 +3849,6 @@ button.nav-item.active.async-button-pending::after {
 
 .system-chip {
   white-space: nowrap;
-}
-
-.provider-handle {
-  display: grid;
-  place-items: center;
-  color: #b8b8b8;
 }
 
 .provider-avatar {
@@ -3738,9 +3901,18 @@ button.nav-item.active.async-button-pending::after {
 
 .provider-actions {
   display: flex;
+  grid-column: 1 / -1;
   gap: 8px;
   align-items: center;
   justify-content: flex-end;
+  min-width: 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+
+.provider-actions .secondary-button {
+  min-width: 0;
 }
 
 .model-empty {
