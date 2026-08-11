@@ -1862,6 +1862,7 @@ function EventButlerView({ models }: { models: ModelProfile[] }) {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const newlyCreatedConversationIdsRef = useRef(new Set<string>());
   const defaultModel = models.find((model) => model.is_default && model.api_key_configured)
     ?? models.find((model) => model.api_key_configured)
     ?? models.find((model) => model.is_default)
@@ -1898,6 +1899,10 @@ function EventButlerView({ models }: { models: ModelProfile[] }) {
       setMessages([]);
       return () => { active = false; };
     }
+    if (newlyCreatedConversationIdsRef.current.delete(activeConversationId)) {
+      setLoading(false);
+      return () => { active = false; };
+    }
     setLoading(true);
     void api.butlerMessages(activeConversationId)
       .then((items) => { if (active) setMessages(items); })
@@ -1916,6 +1921,7 @@ function EventButlerView({ models }: { models: ModelProfile[] }) {
     setMessage(null);
     try {
       const created = await api.createButlerConversation();
+      newlyCreatedConversationIdsRef.current.add(created.id);
       setConversations((current) => [created, ...current]);
       setActiveConversationId(created.id);
       setMessages([]);
@@ -2017,7 +2023,7 @@ function EventButlerView({ models }: { models: ModelProfile[] }) {
         </header>
 
         <div className="butler-messages">
-          {!messages.length && !loading && (
+          {!messages.length && !loading && !sending && (
             <div className="butler-welcome">
               <BrainCircuit size={34} />
               <h2>今天想先处理什么？</h2>
@@ -2030,6 +2036,7 @@ function EventButlerView({ models }: { models: ModelProfile[] }) {
               </div>
             </div>
           )}
+          {(messages.length > 0 || sending) && <div className="butler-message-spacer" aria-hidden="true" />}
           {messages.map((item) => (
             <article className={`butler-message ${item.role}`} key={item.id}>
               <span>{item.role === "assistant" ? <BrainCircuit size={17} /> : "我"}</span>
@@ -2042,7 +2049,13 @@ function EventButlerView({ models }: { models: ModelProfile[] }) {
               )}
             </article>
           ))}
-          {(loading || sending) && (
+          {loading && !sending && (
+            <div className="butler-messages-loading">
+              <Loader2 className="spin" size={17} />
+              <span>正在加载会话…</span>
+            </div>
+          )}
+          {sending && (
             <article className="butler-message assistant pending">
               <span><BrainCircuit size={17} /></span>
               <p><Loader2 className="spin" size={17} /> 正在分析事件和问题…</p>

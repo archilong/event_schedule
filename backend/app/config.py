@@ -39,10 +39,10 @@ class Settings(BaseSettings):
     asr_model_path: str = "models/vosk-model-small-cn-0.22"
     admin_username: str = "admin"
     admin_password: str = ""
-    app_update_version: str = "1.6.2"
-    app_update_version_code: int = 9
+    app_update_version: str = "1.6.3"
+    app_update_version_code: int = 10
     app_update_apk_url: str = ""
-    app_update_notes: str = "优化事件管家 Markdown 预览和历史会话；规整模型设置；修复 APP 更新页面横向溢出。"
+    app_update_notes: str = "修复事件管家首次提问等待期间消息跳动、提问消失和预设问题重新出现。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

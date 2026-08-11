@@ -621,6 +621,20 @@ button {
   text-align: center;
 }
 
+.butler-message-spacer {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.butler-messages-loading {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--muted);
+}
+
 .butler-welcome h2 {
   margin: 0;
   font-size: 22px;
