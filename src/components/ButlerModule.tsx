@@ -42,6 +42,14 @@ import type {
   Tag,
 } from "../types";
 import { resolveDefaultModel } from "../utils/appHelpers";
+import {
+  areButlerConversationsEqual,
+  areButlerMessagesEqual,
+  mergeLocalMessagePreviews,
+  readButlerCache,
+  writeButlerCache,
+  type ButlerLocalCache,
+} from "../utils/butlerCache";
 import { AppleSelect, type ApplePickerOption } from "./ApplePicker";
 import { ButlerAvatarOrb, ButlerIcon } from "./ButlerIcon";
 
@@ -80,6 +88,7 @@ interface PendingAttachment {
 }
 
 interface ButlerModuleProps {
+  isActive?: boolean;
   models: ModelProfile[];
   user: AuthUser;
   tags: Tag[];
@@ -170,6 +179,7 @@ function isImageFile(file: File) {
 }
 
 export function ButlerModule({
+  isActive = true,
   models,
   user,
   tagMap,
@@ -180,12 +190,28 @@ export function ButlerModule({
   formatDateTime,
   formatTagName,
 }: ButlerModuleProps) {
-  const [conversations, setConversations] = useState<ButlerConversation[]>([]);
-  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
-  const [messages, setMessages] = useState<ButlerMessage[]>([]);
+  const initialCacheRef = useRef<ButlerLocalCache | null | undefined>(undefined);
+  if (initialCacheRef.current === undefined) {
+    initialCacheRef.current = readButlerCache(user.id);
+  }
+  const initialCache = initialCacheRef.current;
+  const initialConversations = initialCache?.conversations ?? [];
+  const initialActiveId =
+    initialCache?.activeConversationId
+    && initialConversations.some((item) => item.id === initialCache.activeConversationId)
+      ? initialCache.activeConversationId
+      : initialConversations[0]?.id ?? null;
+  const initialMessages =
+    initialActiveId && initialCache?.messagesByConversation?.[initialActiveId]
+      ? initialCache.messagesByConversation[initialActiveId]
+      : [];
+
+  const [conversations, setConversations] = useState<ButlerConversation[]>(initialConversations);
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(initialActiveId);
+  const [messages, setMessages] = useState<ButlerMessage[]>(initialMessages);
   const [input, setInput] = useState("");
   const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!initialCache);
   const [sending, setSending] = useState(false);
   const [creating, setCreating] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -207,8 +233,43 @@ export function ButlerModule({
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const autoSendCameraRef = useRef(false);
-  const scrollBehaviorRef = useRef<"instant" | "smooth">("instant");
-  const newlyCreatedConversationIdsRef = useRef(new Set<string>());
+  const scrollBehaviorRef = useRef<"instant" | "smooth" | "none">("instant");
+  const isAtBottomRef = useRef(true);
+  const savedScrollTopRef = useRef(0);
+  const mountedRef = useRef(true);
+  const hasLocalCacheRef = useRef(Boolean(initialCache));
+  const conversationsRef = useRef<ButlerConversation[]>(initialConversations);
+  const activeConversationIdRef = useRef<string | null>(initialActiveId);
+  const messagesRef = useRef<ButlerMessage[]>(initialMessages);
+  const messagesCacheRef = useRef<Record<string, ButlerMessage[]>>({
+    ...(initialCache?.messagesByConversation ?? {}),
+  });
+  const sendingRef = useRef(false);
+  const syncEpochRef = useRef(0);
+
+  conversationsRef.current = conversations;
+  activeConversationIdRef.current = activeConversationId;
+  messagesRef.current = messages;
+  sendingRef.current = sending;
+
+  const persistLocalCache = (overrides?: {
+    conversations?: ButlerConversation[];
+    activeConversationId?: string | null;
+  }) => {
+    const nextConversations = overrides?.conversations ?? conversationsRef.current;
+    const nextActiveId =
+      overrides?.activeConversationId !== undefined
+        ? overrides.activeConversationId
+        : activeConversationIdRef.current;
+    hasLocalCacheRef.current = true;
+    writeButlerCache(user.id, {
+      version: 1,
+      updatedAt: Date.now(),
+      activeConversationId: nextActiveId,
+      conversations: nextConversations,
+      messagesByConversation: messagesCacheRef.current,
+    });
+  };
 
   const defaultModel = useMemo(() => resolveDefaultModel(models), [models]);
   const canChat = Boolean(defaultModel?.api_key_configured || defaultModel?.is_system);
@@ -232,84 +293,146 @@ export function ButlerModule({
   };
 
   useEffect(() => {
-    void refreshCachedFiles();
-  }, [user.id]);
-
-  // Load conversations on mount; default to existing latest or welcome screen
-  useEffect(() => {
-    let active = true;
-    const load = async () => {
-      setLoading(true);
-      try {
-        const items = await api.butlerConversations();
-        if (!active) return;
-        setConversations(items);
-        setActiveConversationId((current) =>
-          current && items.some((item) => item.id === current) ? current : items[0]?.id ?? null,
-        );
-      } catch (error) {
-        if (active) setMessage(error instanceof Error ? error.message : "事件管家加载失败");
-      } finally {
-        if (active) setLoading(false);
-      }
-    };
-    void load();
+    mountedRef.current = true;
     return () => {
-      active = false;
+      mountedRef.current = false;
     };
   }, []);
 
-  // Load messages when conversation switches -> snap instantaneously (no downward slide jump!)
   useEffect(() => {
-    let active = true;
-    scrollBehaviorRef.current = "instant";
-    if (!activeConversationId) {
-      setMessages([]);
-      setLoading(false);
-      return () => {
-        active = false;
-      };
+    void refreshCachedFiles();
+  }, [user.id]);
+
+  // Background diff-sync: fetch from server without disturbing UI if content is identical
+  const syncFromServer = async () => {
+    if (sendingRef.current) return;
+    const epoch = syncEpochRef.current;
+    const hadCache = hasLocalCacheRef.current;
+    if (!hadCache) {
+      setLoading(true);
     }
-    if (newlyCreatedConversationIdsRef.current.delete(activeConversationId)) {
-      setLoading(false);
-      return () => {
-        active = false;
-      };
-    }
-    setLoading(true);
-    void api
-      .butlerMessages(activeConversationId)
-      .then((items) => {
-        if (active) {
-          scrollBehaviorRef.current = "instant";
-          setMessages(items);
+    try {
+      const remoteConversations = await api.butlerConversations();
+      if (!mountedRef.current || epoch !== syncEpochRef.current || sendingRef.current) return;
+
+      const currentConversations = conversationsRef.current;
+      const conversationsChanged = !areButlerConversationsEqual(currentConversations, remoteConversations);
+
+      const currentActiveId = activeConversationIdRef.current;
+      const resolvedActiveId =
+        currentActiveId && remoteConversations.some((item) => item.id === currentActiveId)
+          ? currentActiveId
+          : remoteConversations[0]?.id ?? null;
+      const activeChanged = resolvedActiveId !== currentActiveId;
+
+      const validIds = new Set(remoteConversations.map((item) => item.id));
+      let cachePruned = false;
+      for (const cachedId of Object.keys(messagesCacheRef.current)) {
+        if (!validIds.has(cachedId)) {
+          delete messagesCacheRef.current[cachedId];
+          cachePruned = true;
         }
-      })
-      .catch((error) => {
-        if (active) setMessage(error instanceof Error ? error.message : "对话记录加载失败");
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [activeConversationId]);
+      }
+
+      if (conversationsChanged) {
+        conversationsRef.current = remoteConversations;
+        setConversations(remoteConversations);
+      }
+      if (activeChanged) {
+        activeConversationIdRef.current = resolvedActiveId;
+        setActiveConversationId(resolvedActiveId);
+      }
+
+      if (!resolvedActiveId) {
+        if (messagesRef.current.length > 0) {
+          scrollBehaviorRef.current = "instant";
+          messagesRef.current = [];
+          setMessages([]);
+        }
+        if (conversationsChanged || activeChanged || cachePruned || !hadCache) {
+          persistLocalCache({ conversations: remoteConversations, activeConversationId: null });
+        }
+        return;
+      }
+
+      const remoteMessages = await api.butlerMessages(resolvedActiveId);
+      if (!mountedRef.current || epoch !== syncEpochRef.current || sendingRef.current) return;
+
+      const baselineMessages = activeChanged
+        ? (messagesCacheRef.current[resolvedActiveId] ?? [])
+        : messagesRef.current;
+      const messagesChanged = activeChanged || !areButlerMessagesEqual(baselineMessages, remoteMessages);
+
+      if (messagesChanged) {
+        const merged = mergeLocalMessagePreviews(baselineMessages, remoteMessages);
+        scrollBehaviorRef.current =
+          activeChanged || !hadCache || isAtBottomRef.current ? "instant" : "none";
+        messagesRef.current = merged;
+        messagesCacheRef.current[resolvedActiveId] = merged;
+        setMessages(merged);
+      } else if (!Object.prototype.hasOwnProperty.call(messagesCacheRef.current, resolvedActiveId)) {
+        messagesCacheRef.current[resolvedActiveId] = remoteMessages;
+      }
+
+      if (conversationsChanged || activeChanged || messagesChanged || cachePruned || !hadCache) {
+        persistLocalCache({
+          conversations: remoteConversations,
+          activeConversationId: resolvedActiveId,
+        });
+      }
+    } catch (error) {
+      if (mountedRef.current && !hadCache) {
+        setMessage(error instanceof Error ? error.message : "事件管家加载失败");
+      }
+    } finally {
+      if (mountedRef.current && epoch === syncEpochRef.current) {
+        setLoading(false);
+      }
+    }
+  };
+
+  // Trigger one silent sync whenever the user enters the Event Butler screen
+  useEffect(() => {
+    if (!isActive) {
+      setMenuOpen(false);
+      return;
+    }
+    void syncFromServer();
+  }, [isActive]);
 
   // Synchronously position container before paint on load/switch; smooth scroll ONLY when user sends/receives
   useLayoutEffect(() => {
+    if (!isActive) return;
     const container = messagesContainerRef.current;
     if (!container) return;
     if (!messages.length && !sending) {
       container.scrollTop = 0;
+      savedScrollTopRef.current = 0;
+      isAtBottomRef.current = true;
       return;
     }
+    if (scrollBehaviorRef.current === "none") return;
     if (scrollBehaviorRef.current === "smooth") {
       container.scrollTo({ top: container.scrollHeight, behavior: "smooth" });
+      isAtBottomRef.current = true;
     } else {
       container.scrollTop = container.scrollHeight;
+      savedScrollTopRef.current = container.scrollTop;
+      isAtBottomRef.current = true;
     }
   }, [messages, sending]);
+
+  // Restore scroll position synchronously when returning to this tab from another view
+  useLayoutEffect(() => {
+    if (!isActive) return;
+    const container = messagesContainerRef.current;
+    if (!container) return;
+    if (!messagesRef.current.length && !sendingRef.current) {
+      container.scrollTop = 0;
+      return;
+    }
+    container.scrollTop = isAtBottomRef.current ? container.scrollHeight : savedScrollTopRef.current;
+  }, [isActive]);
 
   // Clean up object URLs on unmount
   useEffect(() => {
@@ -320,19 +443,75 @@ export function ButlerModule({
     };
   }, []);
 
+  const selectConversation = async (conversationId: string) => {
+    setHistoryOpen(false);
+    if (conversationId === activeConversationIdRef.current) return;
+
+    syncEpochRef.current += 1;
+    const epoch = syncEpochRef.current;
+    activeConversationIdRef.current = conversationId;
+    setActiveConversationId(conversationId);
+
+    const hasCachedMessages = Object.prototype.hasOwnProperty.call(messagesCacheRef.current, conversationId);
+    if (hasCachedMessages) {
+      const cached = messagesCacheRef.current[conversationId];
+      scrollBehaviorRef.current = "instant";
+      messagesRef.current = cached;
+      setMessages(cached);
+      setLoading(false);
+    } else {
+      scrollBehaviorRef.current = "instant";
+      messagesRef.current = [];
+      setMessages([]);
+      setLoading(true);
+    }
+    persistLocalCache({ activeConversationId: conversationId });
+
+    try {
+      const remoteMessages = await api.butlerMessages(conversationId);
+      if (!mountedRef.current || epoch !== syncEpochRef.current || sendingRef.current) return;
+      const currentDisplayed = messagesRef.current;
+      if (!hasCachedMessages || !areButlerMessagesEqual(currentDisplayed, remoteMessages)) {
+        const merged = mergeLocalMessagePreviews(currentDisplayed, remoteMessages);
+        scrollBehaviorRef.current = "instant";
+        messagesRef.current = merged;
+        messagesCacheRef.current[conversationId] = merged;
+        setMessages(merged);
+        persistLocalCache({ activeConversationId: conversationId });
+      }
+    } catch (error) {
+      if (mountedRef.current && !hasCachedMessages) {
+        setMessage(error instanceof Error ? error.message : "对话记录加载失败");
+      }
+    } finally {
+      if (mountedRef.current && epoch === syncEpochRef.current) {
+        setLoading(false);
+      }
+    }
+  };
+
   const startConversation = async (resetToEmpty = true) => {
     if (creating) return null;
     setCreating(true);
     setMessage(null);
+    syncEpochRef.current += 1;
     try {
       const created = await api.createButlerConversation();
-      newlyCreatedConversationIdsRef.current.add(created.id);
-      setConversations((current) => [created, ...current]);
+      const nextConversations = [created, ...conversationsRef.current.filter((item) => item.id !== created.id)];
+      conversationsRef.current = nextConversations;
+      activeConversationIdRef.current = created.id;
+      messagesCacheRef.current[created.id] = [];
+      setConversations(nextConversations);
       setActiveConversationId(created.id);
       if (resetToEmpty) {
         scrollBehaviorRef.current = "instant";
+        messagesRef.current = [];
         setMessages([]);
       }
+      persistLocalCache({
+        conversations: nextConversations,
+        activeConversationId: created.id,
+      });
       setHistoryOpen(false);
       setMenuOpen(false);
       return created;
@@ -399,6 +578,8 @@ export function ButlerModule({
     }
 
     setSending(true);
+    sendingRef.current = true;
+    syncEpochRef.current += 1;
     setMessage(null);
     scrollBehaviorRef.current = "smooth";
 
@@ -415,12 +596,13 @@ export function ButlerModule({
     if (options?.textOverride === undefined) setInput("");
     if (!options?.filesOverride) setPendingAttachments([]);
 
-    let conversationId = activeConversationId;
+    let conversationId = activeConversationIdRef.current;
     if (!conversationId) {
       const created = await startConversation(false);
       conversationId = created?.id ?? null;
     }
     if (!conversationId) {
+      sendingRef.current = false;
       setSending(false);
       return;
     }
@@ -442,7 +624,9 @@ export function ButlerModule({
       files: [],
       attachments: localPreviews,
     };
-    setMessages((current) => [...current, temporaryMessage]);
+    const optimisticMessages = [...messagesRef.current, temporaryMessage];
+    messagesRef.current = optimisticMessages;
+    setMessages(optimisticMessages);
 
     try {
       const result = attachedFiles.length
@@ -470,15 +654,24 @@ export function ButlerModule({
       };
 
       scrollBehaviorRef.current = "smooth";
-      setMessages((current) => [
-        ...current.filter((item) => item.id !== temporaryId),
+      const nextMessages = [
+        ...messagesRef.current.filter((item) => item.id !== temporaryId),
         hydratedUserMessage,
         result.assistant_message,
-      ]);
-      setConversations((current) => [
+      ];
+      const nextConversations = [
         result.conversation,
-        ...current.filter((item) => item.id !== result.conversation.id),
-      ]);
+        ...conversationsRef.current.filter((item) => item.id !== result.conversation.id),
+      ];
+      messagesRef.current = nextMessages;
+      conversationsRef.current = nextConversations;
+      messagesCacheRef.current[result.conversation.id] = nextMessages;
+      setMessages(nextMessages);
+      setConversations(nextConversations);
+      persistLocalCache({
+        conversations: nextConversations,
+        activeConversationId: result.conversation.id,
+      });
 
       const created = result.created_events ?? result.assistant_message.created_events ?? [];
       if (created.length > 0) {
@@ -488,10 +681,13 @@ export function ButlerModule({
         setMessage(result.warnings.join("；"));
       }
     } catch (error) {
-      setMessages((current) => current.filter((item) => item.id !== temporaryId));
+      const reverted = messagesRef.current.filter((item) => item.id !== temporaryId);
+      messagesRef.current = reverted;
+      setMessages(reverted);
       setMessage(error instanceof Error ? error.message : "事件管家暂时无法回答");
       if (options?.textOverride === undefined) setInput(text);
     } finally {
+      sendingRef.current = false;
       setSending(false);
     }
   };
@@ -575,14 +771,37 @@ export function ButlerModule({
     if (deletingId || !window.confirm(`确认删除对话「${conversation.title}」？`)) return;
     setDeletingId(conversation.id);
     setMessage(null);
+    syncEpochRef.current += 1;
     try {
       await api.deleteButlerConversation(conversation.id);
-      const remaining = conversations.filter((item) => item.id !== conversation.id);
+      const remaining = conversationsRef.current.filter((item) => item.id !== conversation.id);
+      conversationsRef.current = remaining;
+      delete messagesCacheRef.current[conversation.id];
       setConversations(remaining);
-      if (activeConversationId === conversation.id) {
+
+      if (activeConversationIdRef.current === conversation.id) {
+        const nextActiveId = remaining[0]?.id ?? null;
+        activeConversationIdRef.current = nextActiveId;
         scrollBehaviorRef.current = "instant";
-        setActiveConversationId(remaining[0]?.id ?? null);
-        setMessages([]);
+        setActiveConversationId(nextActiveId);
+        if (nextActiveId && Object.prototype.hasOwnProperty.call(messagesCacheRef.current, nextActiveId)) {
+          const cached = messagesCacheRef.current[nextActiveId];
+          messagesRef.current = cached;
+          setMessages(cached);
+          persistLocalCache({ conversations: remaining, activeConversationId: nextActiveId });
+          void syncFromServer();
+        } else if (nextActiveId) {
+          messagesRef.current = [];
+          setMessages([]);
+          persistLocalCache({ conversations: remaining, activeConversationId: nextActiveId });
+          void syncFromServer();
+        } else {
+          messagesRef.current = [];
+          setMessages([]);
+          persistLocalCache({ conversations: remaining, activeConversationId: null });
+        }
+      } else {
+        persistLocalCache({ conversations: remaining });
       }
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "删除对话失败");
@@ -664,7 +883,10 @@ export function ButlerModule({
   ] as const;
 
   return (
-    <section className="apple-butler-shell">
+    <section
+      className={isActive ? "apple-butler-shell" : "apple-butler-shell is-hidden"}
+      aria-hidden={!isActive}
+    >
       {/* Hidden native file & camera inputs */}
       <input
         ref={cameraInputRef}
@@ -766,7 +988,15 @@ export function ButlerModule({
       </header>
 
       {/* Main Scrollable Chat / Welcome Area (instant snap on load, zero scroll-down jump) */}
-      <div className="apple-butler-messages" ref={messagesContainerRef}>
+      <div
+        className="apple-butler-messages"
+        ref={messagesContainerRef}
+        onScroll={(event) => {
+          const el = event.currentTarget;
+          savedScrollTopRef.current = el.scrollTop;
+          isAtBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
+        }}
+      >
         {!messages.length && !loading && !sending && (
           <div className="apple-butler-welcome">
             <div className="apple-butler-hero">
@@ -1010,11 +1240,8 @@ export function ButlerModule({
                 void sendMessage();
               }
             }}
-            placeholder={
-              pendingAttachments.length
-                ? "补充说明，或直接点发送让管家识别…"
-                : "发消息、粘贴截图，或直接说创建待办…"
-            }
+            placeholder=""
+            aria-label="输入消息"
             rows={1}
             maxLength={4000}
           />
@@ -1073,11 +1300,7 @@ export function ButlerModule({
                           ? "butler-conversation active"
                           : "butler-conversation"
                       }
-                      onClick={() => {
-                        scrollBehaviorRef.current = "instant";
-                        setActiveConversationId(conversation.id);
-                        setHistoryOpen(false);
-                      }}
+                      onClick={() => void selectConversation(conversation.id)}
                     >
                       <span>{conversation.title}</span>
                       <small>{formatButlerConversationTime(conversation.updated_at)}</small>

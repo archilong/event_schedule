@@ -40,10 +40,10 @@ class Settings(BaseSettings):
     asr_model_path: str = "models/vosk-model-small-cn-0.22"
     admin_username: str = "admin"
     admin_password: str = ""
-    app_update_version: str = "1.6.6"
-    app_update_version_code: int = 13
+    app_update_version: str = "1.6.7"
+    app_update_version_code: int = 14
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家升级为主界面并换新图标，集成拍照/图片/文档识别与普通创建；新增2×3矩阵快捷卡片与对话直接创建待办；顶部同步4栏统计；修复进入会话自动下滑跳动问题。"
+    app_update_notes: str = "事件管家支持本地持久化缓存与静默差异同步，进入不再重复刷新；清空输入框占位提示；修复事件总览堆叠卡片遮挡新建与详情编辑弹窗的层级问题。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

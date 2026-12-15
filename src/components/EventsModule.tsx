@@ -636,7 +636,7 @@ export function EventsModule({
                   const ty = Math.min(14, Math.abs(dragX) * 0.04);
                   cardStyle = {
                     "--stack-accent": accentColor,
-                    zIndex: 30,
+                    zIndex: 3,
                     transform: `translate3d(${tx}px, ${ty}px, 0) rotate(${rot}deg)`,
                     opacity: flyDirection ? 0 : 1,
                     transition: isDragging
@@ -657,7 +657,7 @@ export function EventsModule({
                   const currentOpacity = Math.min(1, baseOpacity + dragProgress * 0.14);
                   cardStyle = {
                     "--stack-accent": accentColor,
-                    zIndex: 30 - layer * 10,
+                    zIndex: Math.max(1, 3 - layer),
                     transform: `translate3d(${currentX}px, ${currentY}px, 0) scale(${currentScale})`,
                     opacity: currentOpacity,
                     transition: isDragging

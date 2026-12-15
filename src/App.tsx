@@ -875,28 +875,28 @@ function App() {
           />
         )}
 
-        {view === "butler" && (
-          <ButlerModule
-            models={models}
-            user={authUser}
-            tags={activeTags}
-            tagMap={tagMap}
-            onEventsCreated={upsertEvents}
-            onSelectEvent={setSelectedEvent}
-            renderCreateModal={({ onClose, onCreated }) => (
-              <CreateEventModal
-                tags={activeTags}
-                onClose={onClose}
-                onCreated={async (createdEvent) => {
-                  onCreated(createdEvent);
-                }}
-              />
-            )}
-            nativeBridge={EventScheduleNative}
-            formatDateTime={formatDateTime}
-            formatTagName={formatTagName}
-          />
-        )}
+        <ButlerModule
+          key={authUser.id}
+          isActive={view === "butler"}
+          models={models}
+          user={authUser}
+          tags={activeTags}
+          tagMap={tagMap}
+          onEventsCreated={upsertEvents}
+          onSelectEvent={setSelectedEvent}
+          renderCreateModal={({ onClose, onCreated }) => (
+            <CreateEventModal
+              tags={activeTags}
+              onClose={onClose}
+              onCreated={async (createdEvent) => {
+                onCreated(createdEvent);
+              }}
+            />
+          )}
+          nativeBridge={EventScheduleNative}
+          formatDateTime={formatDateTime}
+          formatTagName={formatTagName}
+        />
         {view === "events" && (
           <EventsModule
             events={events}
