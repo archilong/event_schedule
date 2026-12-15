@@ -775,6 +775,8 @@ def admin_create_user_event(
         issued_at=payload.issued_at,
         deadline_at=payload.deadline_at,
         start_at=payload.start_at or payload.issued_at,
+        reminder_enabled=payload.reminder_enabled,
+        reminder_at=payload.reminder_at if payload.reminder_enabled else None,
         status=payload.status,
         priority=payload.priority,
         tag_id=payload.tag_id,
@@ -815,6 +817,8 @@ def admin_update_user_event(
     warnings = data.pop("warnings", None)
     for key, value in data.items():
         setattr(event, key, value)
+    if not event.reminder_enabled:
+        event.reminder_at = None
     if participants is not None:
         event.participants_json = dumps_json(participants)
     if warnings is not None:
@@ -964,6 +968,8 @@ def create_event(payload: EventCreate, session: SessionDep, user: CurrentUser) -
         issued_at=issued_at,
         deadline_at=payload.deadline_at,
         start_at=payload.start_at or issued_at,
+        reminder_enabled=payload.reminder_enabled,
+        reminder_at=payload.reminder_at if payload.reminder_enabled else None,
         status=payload.status,
         priority=payload.priority,
         tag_id=payload.tag_id,
@@ -1007,6 +1013,8 @@ def create_events_from_drafts(payload: DraftCreateRequest, session: SessionDep, 
             issued_at=issued_at,
             deadline_at=draft.deadline_at,
             start_at=draft.start_at or issued_at,
+            reminder_enabled=draft.reminder_enabled,
+            reminder_at=draft.reminder_at if draft.reminder_enabled else None,
             priority=draft.priority,
             tag_id=draft.matched_tag_id,
             source_id=source.id if source else None,
@@ -1040,6 +1048,8 @@ def update_event(event_id: str, payload: EventUpdate, session: SessionDep, user:
     warnings = data.pop("warnings", None)
     for key, value in data.items():
         setattr(event, key, value)
+    if not event.reminder_enabled:
+        event.reminder_at = None
     if participants is not None:
         event.participants_json = dumps_json(participants)
     if warnings is not None:

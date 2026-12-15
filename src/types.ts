@@ -17,6 +17,8 @@ export interface EventItem {
   issued_at: string;
   deadline_at: string;
   start_at: string | null;
+  reminder_enabled?: boolean;
+  reminder_at?: string | null;
   status: EventStatus;
   priority: Priority;
   tag_id: string | null;
@@ -110,6 +112,8 @@ export interface Draft {
   issued_at: string | null;
   deadline_at: string | null;
   start_at: string | null;
+  reminder_enabled?: boolean;
+  reminder_at?: string | null;
   tag_suggestion: { parent?: string | null; child?: string | null } | null;
   priority: Priority;
   location: string | null;

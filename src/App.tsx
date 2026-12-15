@@ -47,17 +47,28 @@ import { createPortal } from "react-dom";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { API_BASE, API_REQUEST_ACTIVITY_EVENT, api, getApiToken, getStoredAuthUser, hasApiToken, isAuthError, setApiToken } from "./api";
+import { AppleSegmentSelect, AppleSelect, type ApplePickerOption } from "./components/ApplePicker";
+import { EventsModule } from "./components/EventsModule";
+import { SettingsModule, type SettingsSection } from "./components/SettingsModule";
 import { cacheSourceImageFile, loadSourceImageBlob } from "./sourceImageCache";
 import type { AppUpdateInfo, AuthUser, ButlerConversation, ButlerGeneratedFile, ButlerMessage, Draft, EventItem, ExtractResponse, ModelProfile, Priority, Source, Stats, Tag } from "./types";
+import {
+  dismissPermissionPromptForToday,
+  hydrateEventReminder,
+  hydrateEventsReminders,
+  isPermissionPromptDismissedToday,
+  resolveDefaultModel,
+  resolveEventReminderDate,
+  saveLocalEventReminder,
+} from "./utils/appHelpers";
 
 type View = "inbox" | "events" | "calendar" | "gantt" | "butler" | "settings";
-type SettingsTab = "tags" | "archive" | "user" | "options" | "reminders";
-type SettingsSection = SettingsTab | null;
 type ThemeMode = "light" | "deep";
 type StatusFilter = "all" | "active" | "done" | "overdue";
 type EventQuickFilter = StatusFilter;
 type EventSortMode = "urgency" | "deadline" | "remaining" | "created";
-type ReminderRuleKey = "dueToday" | "beforeOneDay" | "beforeOneWeek" | "beforeCustom" | "overdueDaily" | "todayAgendaDaily";
+type ReminderRuleKey = "overdueDaily" | "todayAgendaDaily";
+type ScheduledReminderKind = "eventReminder" | ReminderRuleKey;
 type ReminderRule = { enabled: boolean; days: number; time: string };
 type AlarmSettings = { enabled: boolean; sound: boolean; vibration: boolean };
 type ReminderSettings = Record<ReminderRuleKey, ReminderRule> & { alarm: AlarmSettings };
@@ -107,11 +118,7 @@ const defaultFeatureVisibility: FeatureVisibility = {
 };
 
 const defaultReminderSettings: ReminderSettings = {
-  dueToday: { enabled: true, days: 0, time: "09:00" },
-  beforeOneDay: { enabled: true, days: 1, time: "09:00" },
-  beforeOneWeek: { enabled: false, days: 7, time: "09:00" },
-  beforeCustom: { enabled: false, days: 3, time: "09:00" },
-  overdueDaily: { enabled: true, days: 1, time: "09:00" },
+  overdueDaily: { enabled: false, days: 1, time: "09:00" },
   todayAgendaDaily: { enabled: false, days: 0, time: "08:30" },
   alarm: { enabled: false, sound: true, vibration: true },
 };
@@ -126,6 +133,44 @@ const priorityLabel: Record<string, string> = {
   high: "高",
   urgent: "紧急",
 };
+
+const prioritySegmentOptions: Array<{ value: Priority; label: string; tone?: "default" | "warn" | "danger" | "ok" }> = [
+  { value: "low", label: "低" },
+  { value: "normal", label: "普通" },
+  { value: "high", label: "高", tone: "warn" },
+  { value: "urgent", label: "紧急", tone: "danger" },
+];
+
+const editableStatusSegmentOptions: Array<{ value: EventItem["status"]; label: string; tone?: "default" | "warn" | "danger" | "ok" }> = [
+  { value: "pending", label: "待处理" },
+  { value: "in_progress", label: "进行中" },
+  { value: "done", label: "已完成", tone: "ok" },
+];
+
+const filterStatusPickerOptions: ApplePickerOption[] = [
+  { value: "all", label: "全部状态" },
+  { value: "active", label: "进行中" },
+  { value: "done", label: "已完成" },
+  { value: "overdue", label: "已逾期" },
+];
+
+const butlerFileSortOptions: ApplePickerOption[] = [
+  { value: "modified_desc", label: "修改时间：最新优先" },
+  { value: "modified_asc", label: "修改时间：最早优先" },
+  { value: "type_asc", label: "文件类型：升序" },
+  { value: "type_desc", label: "文件类型：降序" },
+];
+
+function buildTagPickerOptions(tags: Tag[], tagMap: Map<string, Tag>, emptyLabel = "未分类"): ApplePickerOption[] {
+  return [
+    { value: "", label: emptyLabel, color: "#8e8e93" },
+    ...buildTagOptions(tags, tagMap).map((tag) => ({
+      value: tag.id,
+      label: formatTagName(tag, tagMap),
+      color: tag.color || "#8e8e93",
+    })),
+  ];
+}
 
 const statusLabel: Record<string, string> = {
   pending: "待处理",
@@ -153,10 +198,6 @@ function readStoredReminderSettings(): ReminderSettings {
   try {
     const stored = JSON.parse(window.localStorage.getItem("event_schedule_reminders") ?? "{}") as Partial<ReminderSettings>;
     return {
-      dueToday: { ...defaultReminderSettings.dueToday, ...stored.dueToday },
-      beforeOneDay: { ...defaultReminderSettings.beforeOneDay, ...stored.beforeOneDay },
-      beforeOneWeek: { ...defaultReminderSettings.beforeOneWeek, ...stored.beforeOneWeek },
-      beforeCustom: { ...defaultReminderSettings.beforeCustom, ...stored.beforeCustom },
       overdueDaily: { ...defaultReminderSettings.overdueDaily, ...stored.overdueDaily },
       todayAgendaDaily: { ...defaultReminderSettings.todayAgendaDaily, ...stored.todayAgendaDaily },
       alarm: { ...defaultReminderSettings.alarm, ...stored.alarm },
@@ -308,8 +349,8 @@ type SystemAlarmPayload = {
 
 const EventScheduleNative = registerPlugin<EventScheduleNativePlugin>("EventScheduleNative");
 const appBackEventName = "event-schedule-back";
-const appVersion = "1.6";
-const appVersionCode = 7;
+const appVersion = __APP_VERSION__;
+const appVersionCode = __APP_VERSION_CODE__;
 const isAndroidBuild = import.meta.env.MODE === "android";
 
 function CloudRefreshButton({ refresh, className = "" }: { refresh: () => Promise<void>; className?: string }) {
@@ -415,6 +456,7 @@ function App() {
   const initialBootstrapCache = useMemo(() => readBootstrapCache(bootstrapCacheUserId), [bootstrapCacheUserId]);
   const [view, setView] = useState<View>("inbox");
   const [settingsSection, setSettingsSection] = useState<SettingsSection>(null);
+  const [focusPermissionsToken, setFocusPermissionsToken] = useState(0);
   const [events, setEvents] = useState<EventItem[]>(() => initialBootstrapCache?.events ?? []);
   const [tags, setTags] = useState<Tag[]>(() => initialBootstrapCache?.tags ?? []);
   const [models, setModels] = useState<ModelProfile[]>(() => initialBootstrapCache?.models ?? []);
@@ -482,14 +524,15 @@ function App() {
     try {
       try {
         const bootstrap = await api.bootstrap();
-        setEvents(bootstrap.events);
+        const hydratedEvents = hydrateEventsReminders(bootstrap.events);
+        setEvents(hydratedEvents);
         setTags(bootstrap.tags);
         setModels(bootstrap.models);
         setStats(bootstrap.stats);
         if (selectedEvent) {
-          setSelectedEvent(bootstrap.events.find((event) => event.id === selectedEvent.id) ?? null);
+          setSelectedEvent(hydratedEvents.find((event) => event.id === selectedEvent.id) ?? null);
         }
-        writeBootstrapCache(authUser.id, bootstrap);
+        writeBootstrapCache(authUser.id, { ...bootstrap, events: hydratedEvents });
         clearRefreshRetry();
         refreshRetryDelayRef.current = 4_000;
         return;
@@ -512,7 +555,7 @@ function App() {
         return;
       }
       if (eventResult.status === "fulfilled") {
-        const eventData = eventResult.value;
+        const eventData = hydrateEventsReminders(eventResult.value);
         setEvents(eventData);
         if (selectedEvent) {
           setSelectedEvent(eventData.find((event) => event.id === selectedEvent.id) ?? null);
@@ -529,7 +572,7 @@ function App() {
       }
       const hadCriticalSuccess = eventResult.status === "fulfilled" || tagResult.status === "fulfilled" || statResult.status === "fulfilled";
       if (hadCriticalSuccess) {
-        const nextEvents = eventResult.status === "fulfilled" ? eventResult.value : events;
+        const nextEvents = eventResult.status === "fulfilled" ? hydrateEventsReminders(eventResult.value) : events;
         const nextTags = tagResult.status === "fulfilled" ? tagResult.value : tags;
         const nextStats = statResult.status === "fulfilled" ? statResult.value : stats;
         const nextModels = modelResult.status === "fulfilled" ? modelResult.value : models;
@@ -549,13 +592,14 @@ function App() {
 
   const upsertEvents = (updatedEvents: EventItem[]) => {
     if (!updatedEvents.length) return;
+    const hydrated = hydrateEventsReminders(updatedEvents);
     setEvents((current) => {
-      const updatedIds = new Set(updatedEvents.map((event) => event.id));
-      const nextEvents = [...updatedEvents, ...current.filter((event) => !updatedIds.has(event.id))];
+      const updatedIds = new Set(hydrated.map((event) => event.id));
+      const nextEvents = [...hydrated, ...current.filter((event) => !updatedIds.has(event.id))];
       setStats(buildLocalStats(nextEvents));
       return nextEvents;
     });
-    setSelectedEvent((current) => updatedEvents.find((event) => event.id === current?.id) ?? current);
+    setSelectedEvent((current) => hydrated.find((event) => event.id === current?.id) ?? current);
   };
 
   const upsertEvent = (updatedEvent: EventItem) => upsertEvents([updatedEvent]);
@@ -621,7 +665,7 @@ function App() {
     setBootstrapCacheUserId(authUser.id);
     const cache = readBootstrapCache(authUser.id);
     if (!cache) return;
-    setEvents((current) => current.length ? current : cache.events);
+    setEvents((current) => current.length ? current : hydrateEventsReminders(cache.events));
     setTags((current) => current.length ? current : cache.tags);
     setModels((current) => current.length ? current : cache.models);
     setStats((current) => current ?? cache.stats);
@@ -648,7 +692,15 @@ function App() {
     reminderSettingsRef.current = reminderSettings;
     const scheduleKey = JSON.stringify({
       settings: reminderSettings,
-      events: events.map((event) => [event.id, event.status, event.start_at, event.deadline_at, event.title]),
+      events: events.map((event) => [
+        event.id,
+        event.status,
+        event.start_at,
+        event.deadline_at,
+        event.reminder_enabled ?? false,
+        event.reminder_at ?? null,
+        event.title,
+      ]),
     });
     if (reminderScheduleKeyRef.current === scheduleKey) return;
     reminderScheduleKeyRef.current = scheduleKey;
@@ -661,7 +713,11 @@ function App() {
     const updateStatus = (status: NativePermissionStatus | null) => {
       if (!active || !status) return;
       setPermissionStatus(status);
-      setShowPermissionPrompt(!requiredNativePermissionsReady(status));
+      if (requiredNativePermissionsReady(status)) {
+        setShowPermissionPrompt(false);
+      } else if (!isPermissionPromptDismissedToday()) {
+        setShowPermissionPrompt(true);
+      }
     };
     void refreshNativePermissions().then(updateStatus);
     void EventScheduleNative.requestStartupPermissions()
@@ -744,8 +800,9 @@ function App() {
         setSettingsSection(null);
         return;
       }
-      if (view !== "inbox") {
-        setView("inbox");
+      const fallbackView = primaryViews.find((id) => featureVisibility[id]) ?? "settings";
+      if (view !== fallbackView) {
+        setView(fallbackView);
         return;
       }
       void CapacitorApp.exitApp();
@@ -760,14 +817,11 @@ function App() {
       active = false;
       removeListener?.();
     };
-  }, [confirmAction, selectedEvent, settingsSection, view]);
+  }, [confirmAction, featureVisibility, selectedEvent, settingsSection, view]);
 
   const tagMap = useMemo(() => new Map(tags.map((tag) => [tag.id, tag])), [tags]);
   const activeTags = useMemo(() => tags.filter((tag) => !tag.deleted_at), [tags]);
-  const defaultModel = models.find((model) => model.is_default && model.api_key_configured)
-    ?? models.find((model) => model.api_key_configured)
-    ?? models.find((model) => model.is_default)
-    ?? models[0];
+  const defaultModel = useMemo(() => resolveDefaultModel(models), [models]);
   const showStats = view !== "calendar" && view !== "gantt" && view !== "butler" && view !== "settings";
   const visibleNavItems = useMemo(
     () => navItems.filter((item) => item.id === "settings" || (item.id !== "gantt" && featureVisibility[item.id])),
@@ -863,45 +917,118 @@ function App() {
           />
         )}
         {view === "events" && (
-          <EventsView
+          <EventsModule
             events={events}
             tags={activeTags}
             tagMap={tagMap}
-            refresh={refresh}
             onEventCreated={upsertEvent}
             onEventChanged={upsertEvent}
             onSelect={setSelectedEvent}
             onAiCreate={() => setView("inbox")}
             requestConfirm={setConfirmAction}
+            renderCloudRefresh={() => <CloudRefreshButton refresh={refresh} />}
+            renderCreateModal={({ onClose, onCreated }) => (
+              <CreateEventModal
+                tags={activeTags}
+                onClose={onClose}
+                onCreated={async (createdEvent) => {
+                  onCreated(createdEvent);
+                }}
+              />
+            )}
+            buildTagOptions={buildTagOptions}
+            formatTagName={formatTagName}
+            matchesQuickFilter={matchesQuickFilter}
+            compareEvents={compareEvents}
+            formatDateRange={formatDateRange}
+            formatDateTime={formatDateTime}
+            formatRemaining={formatRemaining}
+            remainingSeconds={remainingSeconds}
+            priorityLabel={priorityLabel}
+            statusLabel={statusLabel}
           />
         )}
         {view === "calendar" && <CalendarView events={events} tags={activeTags} tagMap={tagMap} onSelect={setSelectedEvent} refresh={refresh} onEventCreated={upsertEvent} onOpenGantt={() => setView("gantt")} />}
         {view === "gantt" && <GanttView events={events} tags={activeTags} tagMap={tagMap} onSelect={setSelectedEvent} refresh={refresh} onEventChanged={upsertEvent} onBackToCalendar={() => setView("calendar")} />}
         {view === "butler" && <EventButlerView models={models} user={authUser} />}
         {view === "settings" && (
-          <SettingsView
+          <SettingsModule
             activeSection={settingsSection}
             onSectionChange={setSettingsSection}
+            focusPermissionsToken={focusPermissionsToken}
+            isAndroidBuild={isAndroidBuild}
+            appBackEventName={appBackEventName}
             user={authUser}
             stats={stats}
             themeMode={themeMode}
             onThemeModeChange={setThemeMode}
+            featureItems={featureItems}
             featureVisibility={featureVisibility}
             onFeatureVisibilityChange={setFeatureVisibility}
             reminderSettings={reminderSettings}
             onReminderSettingsChange={setReminderSettings}
             permissionStatus={permissionStatus}
             refreshNativePermissions={refreshNativePermissions}
+            openNativePermission={async (method) => {
+              if (!isAndroidBuild || !Capacitor.isNativePlatform()) return;
+              const fn = EventScheduleNative[method as keyof EventScheduleNativePlugin];
+              if (typeof fn === "function") {
+                await (fn as () => Promise<void>)().catch(() => undefined);
+              }
+            }}
+            requestNativeStartupPermissions={async () => {
+              if (!isAndroidBuild || !Capacitor.isNativePlatform()) return;
+              await EventScheduleNative.requestStartupPermissions().catch(() => undefined);
+              await refreshNativePermissions();
+            }}
+            downloadAndInstallApk={async (url, onProgress) => {
+              const handle = await EventScheduleNative.addListener("apkDownloadProgress", onProgress);
+              try {
+                return await EventScheduleNative.downloadAndInstallApk({ url });
+              } finally {
+                await handle.remove().catch(() => undefined);
+              }
+            }}
             events={events}
             tags={activeTags}
             tagMap={tagMap}
             models={models}
             refresh={refresh}
-            onSelect={setSelectedEvent}
-            onEventChanged={upsertEvent}
-            onEventRemoved={removeEventLocally}
+            onSelectEvent={setSelectedEvent}
             requestConfirm={setConfirmAction}
             logout={logout}
+            renderModelsView={() => <ModelsView models={models} refresh={refresh} embedded />}
+            renderImageGallery={(imgEvents) => (
+              <ImageEventGallery events={imgEvents} tagMap={tagMap} onSelect={setSelectedEvent} />
+            )}
+            renderArchiveView={() => (
+              <CompletedRecycleView
+                events={events}
+                tags={activeTags}
+                tagMap={tagMap}
+                onSelect={setSelectedEvent}
+                onEventChanged={upsertEvent}
+                onEventRemoved={removeEventLocally}
+                requestConfirm={setConfirmAction}
+              />
+            )}
+            renderTagEventCard={(event) => (
+              <EventOverviewCard
+                key={event.id}
+                event={event}
+                tagMap={tagMap}
+                onSelect={setSelectedEvent}
+                readOnly
+              />
+            )}
+            renderPermissionChecklist={(compact) => (
+              <NativePermissionChecklist
+                status={permissionStatus}
+                onRefresh={refreshNativePermissions}
+                compact={compact}
+              />
+            )}
+            compareEventsByDeadline={(left, right) => compareEvents(left, right, "deadline")}
           />
         )}
       </main>
@@ -941,10 +1068,14 @@ function App() {
         <NativePermissionPrompt
           status={permissionStatus}
           onRefresh={refreshNativePermissions}
-          onClose={() => setShowPermissionPrompt(false)}
+          onClose={() => {
+            dismissPermissionPromptForToday();
+            setShowPermissionPrompt(false);
+          }}
           onOpenReminders={() => {
             setView("settings");
             setSettingsSection("reminders");
+            setFocusPermissionsToken((token) => token + 1);
             setShowPermissionPrompt(false);
           }}
         />
@@ -969,7 +1100,6 @@ function StatsStrip({
     { label: "待处理", value: stats.pending, Icon: Clock3, onClick: () => onOpenList("待处理事件", getStatEvents(events, "pending")) },
     { label: "已逾期", value: stats.overdue, Icon: AlertCircle, onClick: () => onOpenList("已逾期事件", getStatEvents(events, "overdue")) },
     { label: "3 天内", value: stats.due_soon, Icon: Gauge, onClick: () => onOpenList("三天内到期事件", getStatEvents(events, "dueSoon")) },
-    { label: "低置信度", value: stats.low_confidence, Icon: BrainCircuit, onClick: () => onOpenList("低置信度事件", getStatEvents(events, "lowConfidence")) },
   ] as const;
   return (
     <section className="stats-grid">
@@ -1094,297 +1224,6 @@ function LoginView({ onLoggedIn }: { onLoggedIn: (user: AuthUser) => void }) {
   );
 }
 
-function SettingsView({
-  activeSection,
-  onSectionChange,
-  user,
-  stats,
-  themeMode,
-  onThemeModeChange,
-  featureVisibility,
-  onFeatureVisibilityChange,
-  reminderSettings,
-  onReminderSettingsChange,
-  permissionStatus,
-  refreshNativePermissions,
-  events,
-  tags,
-  tagMap,
-  models,
-  refresh,
-  onSelect,
-  onEventChanged,
-  onEventRemoved,
-  requestConfirm,
-  logout,
-}: {
-  activeSection: SettingsSection;
-  onSectionChange: (section: SettingsSection) => void;
-  user: AuthUser;
-  stats: Stats | null;
-  themeMode: ThemeMode;
-  onThemeModeChange: (mode: ThemeMode) => void;
-  featureVisibility: FeatureVisibility;
-  onFeatureVisibilityChange: (visibility: FeatureVisibility) => void;
-  reminderSettings: ReminderSettings;
-  onReminderSettingsChange: (settings: ReminderSettings) => void;
-  permissionStatus: NativePermissionStatus | null;
-  refreshNativePermissions: () => Promise<NativePermissionStatus | null>;
-  events: EventItem[];
-  tags: Tag[];
-  tagMap: Map<string, Tag>;
-  models: ModelProfile[];
-  refresh: () => Promise<void>;
-  onSelect: (event: EventItem) => void;
-  onEventChanged: (event: EventItem) => void;
-  onEventRemoved: (eventId: string) => void;
-  requestConfirm: (action: ConfirmAction) => void;
-  logout: () => void;
-}) {
-  const showNativeSettings = isAndroidBuild;
-  useEffect(() => {
-    if (showNativeSettings) return;
-    if (activeSection === "reminders") {
-      onSectionChange(null);
-    }
-  }, [activeSection, onSectionChange, showNativeSettings]);
-
-  const sectionTitle = activeSection === "tags"
-    ? "标签管理"
-    : activeSection === "archive"
-        ? "已完成/回收"
-        : activeSection === "user"
-          ? "用户"
-          : activeSection === "options"
-            ? "选项"
-            : activeSection === "reminders" && showNativeSettings
-              ? "事件提醒"
-              : "设置";
-
-  return (
-    <section className="settings-shell glass">
-      {!activeSection ? (
-        <div className="settings-menu">
-          <button className="settings-menu-item" onClick={() => onSectionChange("user")}>
-            <KeyRound size={19} />
-            <span>用户</span>
-          </button>
-          <button className="settings-menu-item" onClick={() => onSectionChange("options")}>
-            <Settings size={19} />
-            <span>选项</span>
-          </button>
-          {showNativeSettings && (
-            <button className="settings-menu-item" onClick={() => onSectionChange("reminders")}>
-              <Clock3 size={19} />
-              <span>事件提醒</span>
-            </button>
-          )}
-          <button className="settings-menu-item" onClick={() => onSectionChange("tags")}>
-            <TagIcon size={19} />
-            <span>标签管理</span>
-          </button>
-          <button className="settings-menu-item" onClick={() => onSectionChange("archive")}>
-            <Check size={19} />
-            <span>已完成/回收</span>
-          </button>
-        </div>
-      ) : (
-        <>
-          <div className="settings-subhead">
-            <button className="secondary-button" onClick={() => onSectionChange(null)}>返回设置</button>
-            <h2>{sectionTitle}</h2>
-          </div>
-          <div className="settings-content">
-            {activeSection === "user" && (
-              <UserSettingsView
-                user={user}
-                stats={stats}
-                events={events}
-                tagMap={tagMap}
-                onSelect={onSelect}
-                logout={logout}
-              />
-            )}
-            {activeSection === "options" && (
-              <OptionsSettingsView
-                themeMode={themeMode}
-                onThemeModeChange={onThemeModeChange}
-                featureVisibility={featureVisibility}
-                onFeatureVisibilityChange={onFeatureVisibilityChange}
-                models={models}
-                refresh={refresh}
-                showAppUpdate={showNativeSettings}
-              />
-            )}
-            {activeSection === "reminders" && showNativeSettings && (
-              <ReminderSettingsView
-                settings={reminderSettings}
-                onSettingsChange={onReminderSettingsChange}
-                permissionStatus={permissionStatus}
-                refreshNativePermissions={refreshNativePermissions}
-              />
-            )}
-            {activeSection === "tags" && <TagsView tags={tags} events={events} tagMap={tagMap} refresh={refresh} onSelect={onSelect} embedded />}
-            {activeSection === "archive" && (
-              <CompletedRecycleView
-                events={events}
-                tags={tags}
-                tagMap={tagMap}
-                onSelect={onSelect}
-                onEventChanged={onEventChanged}
-                onEventRemoved={onEventRemoved}
-                requestConfirm={requestConfirm}
-              />
-            )}
-          </div>
-        </>
-      )}
-    </section>
-  );
-}
-
-function UserSettingsView({
-  user,
-  stats,
-  events,
-  tagMap,
-  onSelect,
-  logout,
-}: {
-  user: AuthUser;
-  stats: Stats | null;
-  events: EventItem[];
-  tagMap: Map<string, Tag>;
-  onSelect: (event: EventItem) => void;
-  logout: () => void;
-}) {
-  const [panel, setPanel] = useState<"menu" | "overview" | "images" | "password">("menu");
-  const [currentPassword, setCurrentPassword] = useState("");
-  const [newPassword, setNewPassword] = useState("");
-  const [confirmPassword, setConfirmPassword] = useState("");
-  const [message, setMessage] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const passwordMismatch = confirmPassword.length > 0 && newPassword !== confirmPassword;
-  const statusCounts = events.reduce<Record<string, number>>((counts, event) => {
-    counts[event.status] = (counts[event.status] ?? 0) + 1;
-    return counts;
-  }, {});
-  const imageEvents = useMemo(
-    () => events.filter((item) => item.source_type === "image" && item.status !== "trashed"),
-    [events],
-  );
-
-  useEffect(() => {
-    if (panel === "menu") return undefined;
-    const onBack = (event: Event) => {
-      event.preventDefault();
-      setPanel("menu");
-    };
-    window.addEventListener(appBackEventName, onBack);
-    return () => window.removeEventListener(appBackEventName, onBack);
-  }, [panel]);
-
-  const changePassword = async () => {
-    if (newPassword !== confirmPassword) {
-      setMessage("两次输入的新密码不一致");
-      return;
-    }
-    setSaving(true);
-    setMessage(null);
-    try {
-      await api.changePassword({ current_password: currentPassword, new_password: newPassword });
-      setCurrentPassword("");
-      setNewPassword("");
-      setConfirmPassword("");
-      setPanel("menu");
-      setMessage("密码已修改");
-    } catch (err) {
-      setMessage(err instanceof Error ? err.message : "修改密码失败");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <section className="user-settings embedded-panel">
-      <div className="user-profile-card">
-        <div className="user-avatar">{user.username.slice(0, 2).toUpperCase()}</div>
-        <div>
-          <span>当前用户</span>
-          <strong>{user.username}</strong>
-        </div>
-      </div>
-      {panel === "menu" ? (
-        <div className="settings-third-menu">
-          <button className="settings-menu-item" onClick={() => setPanel("overview")}>
-            <Database size={19} />
-            <span>事件总览</span>
-          </button>
-          <button className="settings-menu-item" onClick={() => setPanel("images")}>
-            <ImageIcon size={19} />
-            <span>图片事件</span>
-          </button>
-          <button className="settings-menu-item" onClick={() => setPanel("password")}>
-            <KeyRound size={19} />
-            <span>修改密码</span>
-          </button>
-            <button className="settings-menu-item danger-item" onClick={() => void logout()}>
-            <LogOut size={19} />
-            <span>退出登录</span>
-          </button>
-        </div>
-      ) : (
-        <div className="settings-subpage-head">
-          <button className="secondary-button" onClick={() => setPanel("menu")}>返回用户</button>
-          <h3>{panel === "overview" ? "事件总览" : panel === "images" ? "图片事件" : "修改密码"}</h3>
-        </div>
-      )}
-      {message && <p className="inline-message">{message}</p>}
-      {panel === "overview" && (
-        <>
-          <div className="user-stats-grid">
-            <button type="button" onClick={() => setPanel("images")}><span>图片事件</span><strong>{imageEvents.length}</strong></button>
-            <div><span>全部事件</span><strong>{stats?.total ?? events.length}</strong></div>
-            <div><span>待处理</span><strong>{stats?.pending ?? statusCounts.pending ?? 0}</strong></div>
-            <div><span>已完成</span><strong>{stats?.done ?? statusCounts.done ?? 0}</strong></div>
-            <div><span>已逾期</span><strong>{stats?.overdue ?? 0}</strong></div>
-            <div><span>3 天内</span><strong>{stats?.due_soon ?? 0}</strong></div>
-            <div><span>回收站</span><strong>{statusCounts.trashed ?? 0}</strong></div>
-          </div>
-        </>
-      )}
-      {panel === "images" && <ImageEventGallery events={imageEvents} tagMap={tagMap} onSelect={onSelect} />}
-      {panel === "password" && (
-        <div className="password-panel">
-          <label>
-            当前密码
-            <input type="password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} autoComplete="current-password" />
-          </label>
-          <label>
-            新密码
-            <input type="password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} autoComplete="new-password" />
-          </label>
-          <label>
-            再次输入新密码
-            <input
-              type="password"
-              value={confirmPassword}
-              onChange={(event) => setConfirmPassword(event.target.value)}
-              autoComplete="new-password"
-              aria-invalid={passwordMismatch}
-            />
-          </label>
-          {passwordMismatch && <p className="warning-line">两次输入的新密码不一致</p>}
-          <button className="primary-button" disabled={saving || !currentPassword || !newPassword || !confirmPassword || passwordMismatch} onClick={() => void changePassword()}>
-            {saving ? <Loader2 className="spin" size={18} /> : <KeyRound size={18} />}
-            保存新密码
-          </button>
-        </div>
-      )}
-    </section>
-  );
-}
-
 function ImageEventGallery({
   events,
   tagMap,
@@ -1469,387 +1308,6 @@ function ImageEventCard({
   );
 }
 
-function OptionsSettingsView({
-  themeMode,
-  onThemeModeChange,
-  featureVisibility,
-  onFeatureVisibilityChange,
-  models,
-  refresh,
-  showAppUpdate,
-}: {
-  themeMode: ThemeMode;
-  onThemeModeChange: (mode: ThemeMode) => void;
-  featureVisibility: FeatureVisibility;
-  onFeatureVisibilityChange: (visibility: FeatureVisibility) => void;
-  models: ModelProfile[];
-  refresh: () => Promise<void>;
-  showAppUpdate: boolean;
-}) {
-  const [panel, setPanel] = useState<"menu" | "theme" | "features" | "models" | "updates">("menu");
-  const themeOptions: Array<{ id: ThemeMode; label: string }> = [
-    { id: "light", label: "浅色" },
-    { id: "deep", label: "深色" },
-  ];
-  const primaryItems = featureItems;
-
-  const toggleFeature = (id: PrimaryView) => {
-    const enabledCount = primaryViews.filter((viewId) => featureVisibility[viewId]).length;
-    if (featureVisibility[id] && enabledCount <= 1) return;
-    onFeatureVisibilityChange({ ...featureVisibility, [id]: !featureVisibility[id] });
-  };
-
-  return (
-    <section className="options-settings embedded-panel">
-      {panel === "menu" ? (
-        <div className="settings-third-menu">
-          <button className="settings-menu-item" onClick={() => setPanel("theme")}>
-            <Eye size={19} />
-            <span>主题色</span>
-          </button>
-          <button className="settings-menu-item" onClick={() => setPanel("features")}>
-            <Filter size={19} />
-            <span>功能开关</span>
-          </button>
-          <button className="settings-menu-item" onClick={() => setPanel("models")}>
-            <BrainCircuit size={19} />
-            <span>模型设置</span>
-          </button>
-          {showAppUpdate && (
-            <button className="settings-menu-item" onClick={() => setPanel("updates")}>
-              <Download size={19} />
-              <span>App 更新</span>
-            </button>
-          )}
-        </div>
-      ) : (
-        <div className="settings-subpage-head">
-          <button className="secondary-button" onClick={() => setPanel("menu")}>返回选项</button>
-          <h3>{panel === "theme" ? "主题色" : panel === "features" ? "功能开关" : panel === "models" ? "模型设置" : "App 更新"}</h3>
-        </div>
-      )}
-      {panel === "theme" && (
-        <div className="theme-mode-grid">
-          {themeOptions.map((option) => (
-            <button
-              key={option.id}
-              className={themeMode === option.id ? "theme-mode-card active" : "theme-mode-card"}
-              onClick={() => onThemeModeChange(option.id)}
-            >
-              <span className={`theme-swatch theme-${option.id}`} />
-              <strong>{option.label}</strong>
-            </button>
-          ))}
-        </div>
-      )}
-      {panel === "features" && (
-        <div className="feature-toggle-list">
-          {primaryItems.map((item) => {
-            const Icon = item.icon;
-            return (
-              <button className="feature-toggle-row" key={item.id} onClick={() => toggleFeature(item.id)}>
-                <Icon size={19} />
-                <span>{item.label}</span>
-                <strong>{featureVisibility[item.id] ? "显示" : "隐藏"}</strong>
-              </button>
-            );
-          })}
-        </div>
-      )}
-      {panel === "models" && <ModelsView models={models} refresh={refresh} embedded />}
-      {panel === "updates" && showAppUpdate && <AppUpdateSettingsView />}
-    </section>
-  );
-}
-
-function ReminderSettingsView({
-  settings,
-  onSettingsChange,
-  permissionStatus,
-  refreshNativePermissions,
-}: {
-  settings: ReminderSettings;
-  onSettingsChange: (settings: ReminderSettings) => void;
-  permissionStatus: NativePermissionStatus | null;
-  refreshNativePermissions: () => Promise<NativePermissionStatus | null>;
-}) {
-  const [panel, setPanel] = useState<"menu" | "before" | "overdue" | "daily" | "alarm">("menu");
-
-  const updateRule = (key: ReminderRuleKey, patch: Partial<ReminderSettings[ReminderRuleKey]>) => {
-    onSettingsChange({ ...settings, [key]: { ...settings[key], ...patch } });
-  };
-  const updateAlarm = (patch: Partial<AlarmSettings>) => {
-    onSettingsChange({ ...settings, alarm: { ...settings.alarm, ...patch } });
-  };
-
-  return (
-    <section className="reminder-settings embedded-panel">
-      {panel === "menu" ? (
-        <div className="settings-third-menu">
-          <button className="settings-menu-item" onClick={() => setPanel("before")}>
-            <Clock3 size={19} />
-            <span>截止前提醒</span>
-          </button>
-          <button className="settings-menu-item" onClick={() => setPanel("overdue")}>
-            <AlertCircle size={19} />
-            <span>逾期提醒</span>
-          </button>
-          <button className="settings-menu-item" onClick={() => setPanel("daily")}>
-            <CalendarDays size={19} />
-            <span>每日任务提醒</span>
-          </button>
-          <button className="settings-menu-item" onClick={() => setPanel("alarm")}>
-            <Volume2 size={19} />
-            <span>闹钟提醒与权限</span>
-          </button>
-        </div>
-      ) : (
-        <div className="settings-subpage-head">
-          <button className="secondary-button" onClick={() => setPanel("menu")}>返回事件提醒</button>
-          <h3>{panel === "before" ? "截止前提醒" : panel === "overdue" ? "逾期提醒" : panel === "daily" ? "每日任务提醒" : "闹钟提醒"}</h3>
-        </div>
-      )}
-      {panel === "before" && (
-        <div className="reminder-rule-list">
-          <ReminderRuleEditor
-            title="结束当天提醒"
-            description="在事件截止当天指定时间提醒。"
-            rule={settings.dueToday}
-            fixedDays={0}
-            onChange={(patch) => updateRule("dueToday", patch)}
-          />
-          <ReminderRuleEditor
-            title="结束前一天提醒"
-            description="在截止前 1 天指定时间提醒。"
-            rule={settings.beforeOneDay}
-            fixedDays={1}
-            onChange={(patch) => updateRule("beforeOneDay", patch)}
-          />
-          <ReminderRuleEditor
-            title="结束前一周提醒"
-            description="在截止前 7 天指定时间提醒。"
-            rule={settings.beforeOneWeek}
-            fixedDays={7}
-            onChange={(patch) => updateRule("beforeOneWeek", patch)}
-          />
-          <ReminderRuleEditor
-            title="自定义提前提醒"
-            description="自定义在截止前多少天、什么时间提醒。"
-            rule={settings.beforeCustom}
-            onChange={(patch) => updateRule("beforeCustom", patch)}
-          />
-        </div>
-      )}
-      {panel === "overdue" && (
-        <div className="reminder-rule-list">
-          <ReminderRuleEditor
-            title="逾期未确认每日提醒"
-            description="事件逾期后，如果没有完成或删除，从指定天数后开始每天提醒。"
-            rule={settings.overdueDaily}
-            overdue
-            onChange={(patch) => updateRule("overdueDaily", patch)}
-          />
-        </div>
-      )}
-      {panel === "daily" && (
-        <div className="reminder-rule-list">
-          <ReminderRuleEditor
-            title="今日任务每日提醒"
-            description="每天在指定时间，把日历上今天需要执行的任务合并成一条 APP 提醒。"
-            rule={settings.todayAgendaDaily}
-            fixedDays={0}
-            timeLabel="每日时间"
-            hideDays
-            onChange={(patch) => updateRule("todayAgendaDaily", patch)}
-          />
-        </div>
-      )}
-      {panel === "alarm" && (
-        <div className="reminder-rule-list alarm-settings-list">
-          <NativePermissionChecklist
-            status={permissionStatus}
-            onRefresh={refreshNativePermissions}
-          />
-          <article className="reminder-rule-card">
-            <div className="reminder-rule-head">
-              <div>
-                <strong>强提醒弹窗</strong>
-                <span>开启后，事件提醒触发时会在 APP 内弹出提醒，并可震动和播放提示音。</span>
-              </div>
-              <label className="switch-control">
-                <input type="checkbox" checked={settings.alarm.enabled} onChange={(event) => updateAlarm({ enabled: event.target.checked })} />
-                <span />
-              </label>
-            </div>
-          </article>
-          <article className="reminder-rule-card">
-            <div className="reminder-rule-head">
-              <div>
-                <strong>播放音乐</strong>
-                <span>强提醒弹窗出现时循环播放提示音，关闭弹窗后停止。</span>
-              </div>
-              <label className="switch-control">
-                <input type="checkbox" checked={settings.alarm.sound} onChange={(event) => updateAlarm({ sound: event.target.checked })} />
-                <span />
-              </label>
-            </div>
-          </article>
-          <article className="reminder-rule-card">
-            <div className="reminder-rule-head">
-              <div>
-                <strong>震动</strong>
-                <span>强提醒弹窗出现时触发手机震动，可单独关闭。</span>
-              </div>
-              <label className="switch-control">
-                <input type="checkbox" checked={settings.alarm.vibration} onChange={(event) => updateAlarm({ vibration: event.target.checked })} />
-                <span />
-              </label>
-            </div>
-          </article>
-        </div>
-      )}
-    </section>
-  );
-}
-
-function AppUpdateSettingsView() {
-  const [checking, setChecking] = useState(false);
-  const [installing, setInstalling] = useState(false);
-  const [update, setUpdate] = useState<AppUpdateInfo | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
-  const [pendingInstallUrl, setPendingInstallUrl] = useState<string | null>(null);
-  const [downloadProgress, setDownloadProgress] = useState<ApkDownloadProgress | null>(null);
-  const installAttemptRef = useRef(false);
-
-  const checkUpdate = async () => {
-    setChecking(true);
-    setMessage(null);
-    try {
-      const result = await api.appUpdate(appVersion, appVersionCode);
-      setUpdate(result);
-      if (!result.has_update) {
-        setMessage("当前已经是最新版本");
-      } else if (!result.apk_url) {
-        setMessage("发现新版本，但还没有配置安装包下载地址");
-      }
-    } catch (err) {
-      setMessage(err instanceof Error ? err.message : "检查更新失败");
-    } finally {
-      setChecking(false);
-    }
-  };
-
-  const runInstaller = async (url: string) => {
-    if (installAttemptRef.current) return;
-    installAttemptRef.current = true;
-    setInstalling(true);
-    setDownloadProgress({ downloadedBytes: 0, totalBytes: -1, percent: -1 });
-    setMessage("正在下载安装包…");
-    let progressHandle: { remove: () => Promise<void> } | null = null;
-    try {
-      progressHandle = await EventScheduleNative.addListener("apkDownloadProgress", setDownloadProgress);
-      const result = await EventScheduleNative.downloadAndInstallApk({ url });
-      setMessage(result.installerOpened ? "安装界面已打开，请确认安装" : "安装包已下载");
-    } catch (err) {
-      setMessage(err instanceof Error ? err.message : "下载安装失败");
-    } finally {
-      await progressHandle?.remove().catch(() => undefined);
-      installAttemptRef.current = false;
-      setInstalling(false);
-    }
-  };
-
-  useEffect(() => {
-    if (!pendingInstallUrl) return undefined;
-    let active = true;
-    const continueAfterPermission = async () => {
-      if (document.visibilityState !== "visible" || installing) return;
-      const status = await EventScheduleNative.getPermissionStatus().catch(() => null);
-      if (!active || !status?.installPackages) return;
-      const url = pendingInstallUrl;
-      setPendingInstallUrl(null);
-      await runInstaller(url);
-    };
-    window.addEventListener("focus", continueAfterPermission);
-    document.addEventListener("visibilitychange", continueAfterPermission);
-    return () => {
-      active = false;
-      window.removeEventListener("focus", continueAfterPermission);
-      document.removeEventListener("visibilitychange", continueAfterPermission);
-    };
-  }, [installing, pendingInstallUrl]);
-
-  const installUpdate = async () => {
-    if (!update?.apk_url) return;
-    if (!Capacitor.isNativePlatform()) {
-      window.open(update.apk_url, "_blank", "noopener,noreferrer");
-      return;
-    }
-    const status = await EventScheduleNative.getPermissionStatus().catch(() => null);
-    if (!status?.installPackages) {
-      setPendingInstallUrl(update.apk_url);
-      setMessage("请允许事件计划安装应用，返回后将自动继续下载");
-      await EventScheduleNative.openInstallPermissionSettings().catch(() => undefined);
-      return;
-    }
-    await runInstaller(update.apk_url);
-  };
-
-  return (
-    <section className="app-update-panel embedded-panel">
-      <div className="app-version-card">
-        <span>当前版本</span>
-        <strong>v{appVersion}</strong>
-        <small>版本号 {appVersionCode}</small>
-      </div>
-      <button className="primary-button app-update-check" onClick={() => void checkUpdate()} disabled={checking}>
-        {checking ? <Loader2 className="spin" size={18} /> : <Download size={18} />}
-        检查更新
-      </button>
-      {update && (
-        <div className={update.has_update ? "app-update-result available" : "app-update-result"}>
-          <div>
-            <span>{update.has_update ? "发现新版本" : "已是最新"}</span>
-            <strong>v{update.latest_version}</strong>
-            <small>最新版本号 {update.latest_version_code}</small>
-          </div>
-          {update.notes && <p>{update.notes}</p>}
-          {update.required && <p className="warning-line">此版本为必要更新，请尽快安装。</p>}
-          {installing && downloadProgress && (
-            <div className="app-update-progress" aria-live="polite">
-              <div>
-                <span>正在下载</span>
-                <strong>{downloadProgress.percent >= 0 ? `${downloadProgress.percent}%` : formatDownloadBytes(downloadProgress.downloadedBytes)}</strong>
-              </div>
-              <progress
-                max={100}
-                value={downloadProgress.percent >= 0 ? downloadProgress.percent : undefined}
-                aria-label="安装包下载进度"
-              />
-              <small>
-                {formatDownloadBytes(downloadProgress.downloadedBytes)}
-                {downloadProgress.totalBytes > 0 ? ` / ${formatDownloadBytes(downloadProgress.totalBytes)}` : ""}
-              </small>
-            </div>
-          )}
-          {update.has_update && (
-            <button className="primary-button" onClick={() => void installUpdate()} disabled={!update.apk_url || installing}>
-              {installing ? <Loader2 className="spin" size={18} /> : <Download size={18} />}
-              {installing ? "正在下载…" : "下载并安装"}
-            </button>
-          )}
-        </div>
-      )}
-      {message && <p className="inline-message">{message}</p>}
-    </section>
-  );
-}
-
-function formatDownloadBytes(bytes: number) {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0 MB";
-  return `${(bytes / (1024 * 1024)).toFixed(bytes >= 10 * 1024 * 1024 ? 1 : 2)} MB`;
-}
-
 const butlerSuggestionFallback = [
   "给我事件安排的建议",
   "我的学习计划需要如何进行？",
@@ -1901,11 +1359,8 @@ function EventButlerView({ models, user }: { models: ModelProfile[]; user: AuthU
   const [message, setMessage] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const newlyCreatedConversationIdsRef = useRef(new Set<string>());
-  const defaultModel = models.find((model) => model.is_default && model.api_key_configured)
-    ?? models.find((model) => model.api_key_configured)
-    ?? models.find((model) => model.is_default)
-    ?? models[0];
-  const canChat = Boolean(defaultModel?.api_key_configured);
+  const defaultModel = useMemo(() => resolveDefaultModel(models), [models]);
+  const canChat = Boolean(defaultModel?.api_key_configured || defaultModel?.is_system);
   const visibleSuggestions = useMemo(() => pickDailyButlerSuggestions(suggestions), [suggestions]);
   const isNativeApp = Capacitor.isNativePlatform();
   const sortedCachedFiles = useMemo(() => sortCachedButlerFiles(cachedFiles, fileSort), [cachedFiles, fileSort]);
@@ -2316,12 +1771,14 @@ function EventButlerView({ models, user }: { models: ModelProfile[]; user: AuthU
               </button>
             </div>
             <div className="butler-file-toolbar">
-              <select value={fileSort} onChange={(event) => setFileSort(event.target.value as ButlerFileSort)} aria-label="文件排序">
-                <option value="modified_desc">修改时间：最新优先</option>
-                <option value="modified_asc">修改时间：最早优先</option>
-                <option value="type_asc">文件类型：升序</option>
-                <option value="type_desc">文件类型：降序</option>
-              </select>
+              <AppleSelect
+                value={fileSort}
+                options={butlerFileSortOptions}
+                onChange={(next) => setFileSort(next as ButlerFileSort)}
+                title="文件排序"
+                ariaLabel="文件排序"
+                compact
+              />
             </div>
             <div className="butler-file-list">
               {sortedCachedFiles.map((file) => (
@@ -2633,60 +2090,6 @@ function buildNativePermissionRows(status: NativePermissionStatus | null) {
   return rows;
 }
 
-function ReminderRuleEditor({
-  title,
-  description,
-  rule,
-  fixedDays,
-  overdue = false,
-  hideDays = false,
-  timeLabel = "提醒时间",
-  onChange,
-}: {
-  title: string;
-  description: string;
-  rule: ReminderRule;
-  fixedDays?: number;
-  overdue?: boolean;
-  hideDays?: boolean;
-  timeLabel?: string;
-  onChange: (patch: Partial<ReminderRule>) => void;
-}) {
-  return (
-    <article className="reminder-rule-card">
-      <div className="reminder-rule-head">
-        <div>
-          <strong>{title}</strong>
-          <span>{description}</span>
-        </div>
-        <label className="switch-control">
-          <input type="checkbox" checked={rule.enabled} onChange={(event) => onChange({ enabled: event.target.checked })} />
-          <span />
-        </label>
-      </div>
-      <div className="reminder-rule-controls">
-        {!hideDays && (
-          <label>
-            {overdue ? "逾期后多少天开始" : "截止前多少天"}
-            <input
-              type="number"
-              min={0}
-              max={365}
-              value={fixedDays ?? rule.days}
-              disabled={fixedDays !== undefined}
-              onChange={(event) => onChange({ days: Math.max(0, Number(event.target.value) || 0) })}
-            />
-          </label>
-        )}
-        <label>
-          {timeLabel}
-          <input type="time" value={rule.time} onChange={(event) => onChange({ time: event.target.value })} />
-        </label>
-      </div>
-    </article>
-  );
-}
-
 function CompletedRecycleView({
   events,
   tags,
@@ -2834,8 +2237,9 @@ function InboxView({
   const [draftEditorOpen, setDraftEditorOpen] = useState(false);
   const [draftEdits, setDraftEdits] = useState<DraftEdit[]>([]);
   const [draftSourceId, setDraftSourceId] = useState<string | null>(null);
+  const [showManualCreate, setShowManualCreate] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
-  const defaultModel = models.find((model) => model.is_default) ?? models[0];
+  const defaultModel = useMemo(() => resolveDefaultModel(models), [models]);
   const activeWarnings = result?.warnings ?? [];
   const uploadLabel = isAndroidBuild ? "多选上传文档 / 截图" : "上传文档 / 图片";
   const inputPlaceholder = isAndroidBuild
@@ -2847,6 +2251,8 @@ function InboxView({
     setDraftSourceId(response.source.id);
     setDraftEdits(response.drafts.map((draft, index) => ({
       ...draft,
+      reminder_enabled: Boolean(draft.reminder_enabled),
+      reminder_at: draft.reminder_at ?? null,
       id: `${response.source.id}-${index}`,
       selected: draft.can_create,
     })));
@@ -3007,8 +2413,29 @@ function InboxView({
             AI 解析
           </button>
         </div>
+        <div className="inbox-manual-create-row">
+          <button
+            type="button"
+            className="secondary-button inbox-manual-create-btn"
+            onClick={() => setShowManualCreate(true)}
+          >
+            <Plus size={18} />
+            <span>普通新建</span>
+          </button>
+        </div>
         <p className={message ? "inline-message" : "inline-message inline-message-placeholder"}>{message ?? " "}</p>
       </section>
+      {showManualCreate && (
+        <CreateEventModal
+          tags={tags}
+          onClose={() => setShowManualCreate(false)}
+          onCreated={async (createdEvent) => {
+            setShowManualCreate(false);
+            onEventsCreated([createdEvent]);
+            setMessage(`已新建事件「${createdEvent.title}」`);
+          }}
+        />
+      )}
       {draftEditorOpen && (
         <DraftConfirmModal
           drafts={draftEdits}
@@ -3087,9 +2514,24 @@ function DraftConfirmModal({
     try {
       const created = await api.createEventsFromDrafts({
         source_id: sourceId,
-        drafts: selectedDrafts.map(({ id: _id, selected: _selected, ...draft }) => draft),
+        drafts: selectedDrafts.map(({ id: _id, selected: _selected, ...draft }) => ({
+          ...draft,
+          reminder_enabled: Boolean(draft.reminder_enabled),
+          reminder_at: draft.reminder_enabled ? draft.reminder_at ?? null : null,
+        })),
       });
-      await onCreated(created);
+      const enriched = created.map((event, idx) => {
+        const sourceDraft = selectedDrafts[idx];
+        const enabled = Boolean(sourceDraft?.reminder_enabled);
+        const at = enabled ? sourceDraft?.reminder_at ?? null : null;
+        saveLocalEventReminder(event.id, enabled, at);
+        return hydrateEventReminder({
+          ...event,
+          reminder_enabled: enabled,
+          reminder_at: at,
+        });
+      });
+      await onCreated(enriched);
     } catch (err) {
       setMessage(err instanceof Error ? err.message : "创建失败");
     } finally {
@@ -3121,7 +2563,6 @@ function DraftConfirmModal({
                     onChange={(event) => updateDraft(draft.id, { selected: event.target.checked })}
                   />
                   <span>事件 {index + 1}</span>
-                  <strong>{Math.round(averageConfidence(draft) * 100)}%</strong>
                 </label>
                 <div className="draft-edit-grid">
                   <label className="wide">
@@ -3144,22 +2585,73 @@ function DraftConfirmModal({
                       onChange={(event) => updateDraft(draft.id, { deadline_at: event.target.value ? new Date(event.target.value).toISOString() : null })}
                     />
                   </label>
-                  <label>
-                    标签
-                    <select value={draft.matched_tag_id ?? ""} onChange={(event) => updateDraft(draft.id, { matched_tag_id: event.target.value || null })}>
-                      <option value="">未分类</option>
-                      {buildTagOptions(tags, tagMap).map((item) => <option key={item.id} value={item.id}>{formatTagName(item, tagMap)}</option>)}
-                    </select>
-                  </label>
-                  <label>
-                    优先级
-                    <select value={draft.priority} onChange={(event) => updateDraft(draft.id, { priority: event.target.value as Priority })}>
-                      <option value="low">低</option>
-                      <option value="normal">普通</option>
-                      <option value="high">高</option>
-                      <option value="urgent">紧急</option>
-                    </select>
-                  </label>
+                  <div className="apple-form-field">
+                    <span className="apple-form-field-label">标签</span>
+                    <AppleSelect
+                      value={draft.matched_tag_id ?? ""}
+                      options={buildTagPickerOptions(tags, tagMap, "未分类")}
+                      onChange={(next) => updateDraft(draft.id, { matched_tag_id: next || null })}
+                      title="选择标签"
+                      ariaLabel="选择标签"
+                    />
+                  </div>
+                  <div className="apple-form-field">
+                    <span className="apple-form-field-label">优先级</span>
+                    <AppleSegmentSelect
+                      value={draft.priority}
+                      options={prioritySegmentOptions}
+                      onChange={(next) => updateDraft(draft.id, { priority: next })}
+                      ariaLabel="选择优先级"
+                    />
+                  </div>
+                  <div className="apple-event-reminder-box wide">
+                    <div className="apple-event-reminder-head">
+                      <div>
+                        <strong>开启提醒</strong>
+                        <small>
+                          {draft.reminder_enabled
+                            ? (draft.reminder_at ? "将在设定时间发送提醒" : "未填提醒时间时默认在截止时间提醒")
+                            : "关闭后该事件不提醒"}
+                        </small>
+                      </div>
+                      <label className="apple-switch">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(draft.reminder_enabled)}
+                          onChange={(event) =>
+                            updateDraft(draft.id, {
+                              reminder_enabled: event.target.checked,
+                              reminder_at: event.target.checked ? draft.reminder_at ?? null : null,
+                            })}
+                        />
+                        <span />
+                      </label>
+                    </div>
+                    {draft.reminder_enabled && (
+                      <div className="apple-event-reminder-time">
+                        <label>
+                          <span>提醒时间（可选）</span>
+                          <input
+                            type="datetime-local"
+                            value={draft.reminder_at ? toLocalInput(draft.reminder_at) : ""}
+                            onChange={(event) =>
+                              updateDraft(draft.id, {
+                                reminder_at: event.target.value ? new Date(event.target.value).toISOString() : null,
+                              })}
+                          />
+                        </label>
+                        {draft.reminder_at && (
+                          <button
+                            type="button"
+                            className="apple-reminder-clear-btn"
+                            onClick={() => updateDraft(draft.id, { reminder_at: null })}
+                          >
+                            按截止时间
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
                   <label className="wide">
                     备注
                     <textarea className="small-textarea" value={draft.notes ?? ""} onChange={(event) => updateDraft(draft.id, { notes: event.target.value })} />
@@ -3197,194 +2689,6 @@ function DraftConfirmModal({
       </section>
     </div>,
     document.body,
-  );
-}
-
-function EventsView({
-  events,
-  tags,
-  tagMap,
-  refresh,
-  onEventCreated,
-  onEventChanged,
-  onSelect,
-  onAiCreate,
-  requestConfirm,
-}: {
-  events: EventItem[];
-  tags: Tag[];
-  tagMap: Map<string, Tag>;
-  refresh: () => Promise<void>;
-  onEventCreated: (event: EventItem) => void;
-  onEventChanged: (event: EventItem) => void;
-  onSelect: (event: EventItem) => void;
-  onAiCreate: () => void;
-  requestConfirm: (action: ConfirmAction) => void;
-}) {
-  const [query, setQuery] = useState("");
-  const [tagFilter, setTagFilter] = useState("");
-  const [quickFilter, setQuickFilter] = useState<EventQuickFilter>("active");
-  const [sortMode, setSortMode] = useState<EventSortMode>("deadline");
-  const [showCreate, setShowCreate] = useState(false);
-  const [pendingEventId, setPendingEventId] = useState<string | null>(null);
-  const [actionMessage, setActionMessage] = useState<string | null>(null);
-  const eventTagOptions = useMemo(() => buildTagOptions(tags, tagMap), [tags, tagMap]);
-  const searchableEvents = events.filter((event) => {
-    const matchesQuery = !query || event.title.toLowerCase().includes(query.toLowerCase()) || event.notes?.toLowerCase().includes(query.toLowerCase());
-    const matchesTag = !tagFilter || event.tag_id === tagFilter;
-    return matchesQuery && matchesTag && event.status !== "trashed";
-  });
-  const visibleEvents = searchableEvents
-    .filter((event) => matchesQuickFilter(event, quickFilter))
-    .sort((left, right) => compareEvents(left, right, sortMode));
-  const quickCounts: Record<EventQuickFilter, number> = {
-    all: searchableEvents.length,
-    active: searchableEvents.filter((event) => matchesQuickFilter(event, "active")).length,
-    done: searchableEvents.filter((event) => matchesQuickFilter(event, "done")).length,
-    overdue: searchableEvents.filter((event) => matchesQuickFilter(event, "overdue")).length,
-  };
-  const quickFilters: Array<{ id: EventQuickFilter; label: string }> = [
-    { id: "all", label: "全部" },
-    { id: "active", label: "进行中" },
-    { id: "done", label: "已完成" },
-    { id: "overdue", label: "已逾期" },
-  ];
-  const hasFilters = Boolean(query || tagFilter || quickFilter !== "all");
-
-  const markDone = async (event: EventItem) => {
-    if (pendingEventId) return;
-    const completed = event.status === "done" || event.status === "archived";
-    setPendingEventId(event.id);
-    setActionMessage(null);
-    try {
-      const updatedEvent = await api.updateEvent(event.id, { status: completed ? "in_progress" : "done" });
-      onEventChanged(updatedEvent);
-    } catch (error) {
-      setActionMessage(error instanceof Error ? error.message : "事件状态更新失败");
-    } finally {
-      setPendingEventId(null);
-    }
-  };
-
-  const moveToTrash = (event: EventItem) => {
-    requestConfirm({
-      title: "删除事件",
-      body: `确认删除「${event.title}」吗？事件会先进入回收站，可以恢复。`,
-      confirmText: "移入回收站",
-      tone: "danger",
-      onConfirm: async () => {
-        setPendingEventId(event.id);
-        setActionMessage(null);
-        try {
-          await api.deleteEvent(event.id);
-          onEventChanged({ ...event, status: "trashed", updated_at: new Date().toISOString() });
-        } catch (error) {
-          setActionMessage(error instanceof Error ? error.message : "事件删除失败");
-          throw error;
-        } finally {
-          setPendingEventId(null);
-        }
-      },
-    });
-  };
-
-  return (
-    <section className="table-panel glass">
-      <div className="toolbar">
-        <div className="toolbar-left event-filter-bar">
-          <div className="search-box">
-            <Search size={18} />
-            <input placeholder="搜索事件、备注" value={query} onChange={(event) => setQuery(event.target.value)} />
-          </div>
-          <select value={tagFilter} onChange={(event) => setTagFilter(event.target.value)}>
-            <option value="">类型</option>
-            {eventTagOptions.map((tag) => <option key={tag.id} value={tag.id}>{formatTagName(tag, tagMap)}</option>)}
-          </select>
-          <select value={sortMode} onChange={(event) => setSortMode(event.target.value as EventSortMode)}>
-            <option value="deadline">时间</option>
-            <option value="remaining">剩余时间</option>
-            <option value="created">创建时间</option>
-          </select>
-        </div>
-        <div className="toolbar-actions events-toolbar-actions">
-          <CloudRefreshButton refresh={refresh} />
-          <button className="secondary-button" onClick={onAiCreate}>
-            <Sparkles size={18} />
-            AI 创建
-          </button>
-          <button className="primary-button" onClick={() => setShowCreate(true)}>
-            <Plus size={18} />
-            普通创建
-          </button>
-        </div>
-      </div>
-      <div className="quick-filter-row" aria-label="事件快速筛选">
-        <div className="event-status-chip-group">
-          {quickFilters.map((filter) => (
-            <button
-              key={filter.id}
-              className={quickFilter === filter.id ? "quick-filter-chip active" : "quick-filter-chip"}
-              onClick={() => setQuickFilter(filter.id)}
-            >
-              <span>{filter.label}</span>
-              <strong>{quickCounts[filter.id]}</strong>
-            </button>
-          ))}
-        </div>
-        <div className="event-tag-strip" aria-label="按标签筛选事件">
-          <button
-            className={!tagFilter ? "event-tag-button active" : "event-tag-button"}
-            onClick={() => setTagFilter("")}
-            title="全部标签"
-          >
-            <span className="event-tag-color all" />
-            <span>全部</span>
-          </button>
-          {eventTagOptions.map((tag) => (
-            <button
-              className={tagFilter === tag.id ? "event-tag-button active" : "event-tag-button"}
-              key={tag.id}
-              onClick={() => setTagFilter(tag.id)}
-              title={formatTagName(tag, tagMap)}
-            >
-              <span className="event-tag-color" style={{ background: tag.color || "#8f98a8" }} />
-              <span>{tag.parent_id ? formatTagName(tag, tagMap) : tag.name}</span>
-            </button>
-          ))}
-        </div>
-      </div>
-      {actionMessage && <p className="inline-message warning-line event-action-message">{actionMessage}</p>}
-      <div className="event-card-grid">
-        {visibleEvents.map((event) => (
-          <EventOverviewCard
-            key={event.id}
-            event={event}
-            tagMap={tagMap}
-            onSelect={onSelect}
-            onMarkDone={markDone}
-            onTrash={moveToTrash}
-            actionBusy={pendingEventId === event.id}
-          />
-        ))}
-        {!visibleEvents.length && (
-          <div className="empty-state event-empty">
-            <ListChecks size={36} />
-            <strong>{hasFilters ? "没有符合筛选的事件" : "暂无事件"}</strong>
-            <p>{hasFilters ? "调整关键词、标签或快速视图后再查看。" : "创建事件后会在这里按紧急程度排列。"}</p>
-          </div>
-        )}
-      </div>
-      {showCreate && (
-        <CreateEventModal
-          tags={tags}
-          onClose={() => setShowCreate(false)}
-          onCreated={async (createdEvent) => {
-            onEventCreated(createdEvent);
-            setShowCreate(false);
-          }}
-        />
-      )}
-    </section>
   );
 }
 
@@ -3434,7 +2738,6 @@ function EventOverviewCard({
           <span className="tag-dot" style={{ background: tag?.color ?? "#8f98a8" }} />
           {tag ? formatTagName(tag, tagMap) : "未分类"}
         </span>
-        <span className="confidence-pill">置信度 {Math.round(event.confidence * 100)}%</span>
       </div>
       <div className="event-card-deadline">
         <span>时间</span>
@@ -3453,7 +2756,6 @@ function EventOverviewCard({
         <span>截止：{formatDateTime(event.deadline_at)}</span>
         <span>紧急：{event.urgency_level}</span>
         <span>优先级：{priorityLabel[event.priority]}</span>
-        <span>置信度：{Math.round(event.confidence * 100)}%</span>
         {event.location && <span>地点：{event.location}</span>}
         {event.notes && <span>备注：{event.notes}</span>}
       </div>
@@ -3505,9 +2807,28 @@ function CreateEventModal({
   const [priority, setPriority] = useState<Priority>("normal");
   const [location, setLocation] = useState("");
   const [notes, setNotes] = useState("");
+  const [reminderEnabled, setReminderEnabled] = useState(false);
+  const [reminderAt, setReminderAt] = useState("");
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const tagMap = useMemo(() => new Map(tags.map((tag) => [tag.id, tag])), [tags]);
+  const tagPickerOptions = useMemo(() => buildTagPickerOptions(tags, tagMap, "未分类"), [tags, tagMap]);
+
+  useEffect(() => {
+    const onBack = (event: Event) => {
+      event.preventDefault();
+      onClose();
+    };
+    window.addEventListener(appBackEventName, onBack);
+    return () => window.removeEventListener(appBackEventName, onBack);
+  }, [onClose]);
+
+  const applyQuickDeadline = (daysFromToday: number, hour = 18) => {
+    const next = new Date();
+    next.setDate(next.getDate() + daysFromToday);
+    next.setHours(hour, 0, 0, 0);
+    setDeadlineAt(toLocalInput(next.toISOString()));
+  };
 
   const create = async () => {
     if (!title.trim()) {
@@ -3524,6 +2845,15 @@ function CreateEventModal({
       setMessage("截止时间不能早于开始时间");
       return;
     }
+    let reminderIso: string | null = null;
+    if (reminderEnabled && reminderAt.trim()) {
+      const reminderDate = new Date(reminderAt);
+      if (Number.isNaN(reminderDate.getTime())) {
+        setMessage("请填写有效的提醒时间");
+        return;
+      }
+      reminderIso = reminderDate.toISOString();
+    }
 
     setSaving(true);
     setMessage(null);
@@ -3532,6 +2862,8 @@ function CreateEventModal({
         title: title.trim(),
         deadline_at: deadline.toISOString(),
         start_at: start.toISOString(),
+        reminder_enabled: reminderEnabled,
+        reminder_at: reminderEnabled ? reminderIso : null,
         tag_id: tagId || null,
         priority,
         location: location.trim() || null,
@@ -3541,7 +2873,14 @@ function CreateEventModal({
         participants: [],
         warnings: [],
       });
-      await onCreated(createdEvent);
+      saveLocalEventReminder(createdEvent.id, reminderEnabled, reminderEnabled ? reminderIso : null);
+      await onCreated(
+        hydrateEventReminder({
+          ...createdEvent,
+          reminder_enabled: reminderEnabled,
+          reminder_at: reminderEnabled ? reminderIso : null,
+        }),
+      );
     } catch (err) {
       setMessage(err instanceof Error ? err.message : "创建失败");
     } finally {
@@ -3566,34 +2905,87 @@ function CreateEventModal({
               事件名称
               <input value={title} onChange={(event) => setTitle(event.target.value)} placeholder="例如：提交报名表" autoFocus />
             </label>
-            <label>
+            <label className="wide">
               任务开始时间
               <input type="datetime-local" value={startAt} onChange={(event) => setStartAt(event.target.value)} />
             </label>
-            <label>
+            <label className="wide">
               事件截止时间
               <input type="datetime-local" value={deadlineAt} onChange={(event) => setDeadlineAt(event.target.value)} />
+              <div className="apple-quick-time-row">
+                <button type="button" className="apple-quick-time-chip" onClick={() => applyQuickDeadline(0, 18)}>今天 18:00</button>
+                <button type="button" className="apple-quick-time-chip" onClick={() => applyQuickDeadline(1, 18)}>明天 18:00</button>
+                <button type="button" className="apple-quick-time-chip" onClick={() => applyQuickDeadline(3, 18)}>3天后</button>
+                <button type="button" className="apple-quick-time-chip" onClick={() => applyQuickDeadline(7, 18)}>一周后</button>
+              </div>
             </label>
-            <label>
-              标签
-              <select value={tagId} onChange={(event) => setTagId(event.target.value)}>
-                <option value="">未分类</option>
-                {buildTagOptions(tags, tagMap).map((tag) => <option key={tag.id} value={tag.id}>{formatTagName(tag, tagMap)}</option>)}
-              </select>
-            </label>
-            <label>
-              优先级
-              <select value={priority} onChange={(event) => setPriority(event.target.value as Priority)}>
-                <option value="low">低</option>
-                <option value="normal">普通</option>
-                <option value="high">高</option>
-                <option value="urgent">紧急</option>
-              </select>
-            </label>
+            <div className="apple-form-field">
+              <span className="apple-form-field-label">标签</span>
+              <AppleSelect
+                value={tagId}
+                options={tagPickerOptions}
+                onChange={setTagId}
+                title="选择标签"
+                ariaLabel="选择标签"
+              />
+            </div>
+            <div className="apple-form-field">
+              <span className="apple-form-field-label">优先级</span>
+              <AppleSegmentSelect
+                value={priority}
+                options={prioritySegmentOptions}
+                onChange={setPriority}
+                ariaLabel="选择优先级"
+              />
+            </div>
             <label className="wide">
               地点
               <input value={location} onChange={(event) => setLocation(event.target.value)} placeholder="可选" />
             </label>
+            <div className="apple-event-reminder-box wide">
+              <div className="apple-event-reminder-head">
+                <div>
+                  <strong>事件提醒</strong>
+                  <small>
+                    {reminderEnabled
+                      ? (reminderAt ? "将在你设定的提醒时间触发提醒" : "不设置时间时，默认在事件截止时间提醒")
+                      : "未开启提醒，该事件不会发送提醒"}
+                  </small>
+                </div>
+                <label className="apple-switch">
+                  <input
+                    type="checkbox"
+                    checked={reminderEnabled}
+                    onChange={(event) => {
+                      setReminderEnabled(event.target.checked);
+                      if (!event.target.checked) setReminderAt("");
+                    }}
+                  />
+                  <span />
+                </label>
+              </div>
+              {reminderEnabled && (
+                <div className="apple-event-reminder-time">
+                  <label>
+                    <span>提醒时间（可选）</span>
+                    <input
+                      type="datetime-local"
+                      value={reminderAt}
+                      onChange={(event) => setReminderAt(event.target.value)}
+                    />
+                  </label>
+                  {reminderAt && (
+                    <button
+                      type="button"
+                      className="apple-reminder-clear-btn"
+                      onClick={() => setReminderAt("")}
+                    >
+                      恢复截止时间
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
             <label className="wide">
               备注
               <textarea className="small-textarea" value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="可补充来源、要求或提醒信息" />
@@ -3811,16 +3203,22 @@ function CalendarView({
           <Search size={18} />
           <input placeholder="搜索事件" value={query} onChange={(event) => setQuery(event.target.value)} />
         </div>
-        <select value={tagFilter} onChange={(event) => setTagFilter(event.target.value)}>
-          <option value="">全部标签</option>
-          {calendarTagOptions.map((tag) => <option key={tag.id} value={tag.id}>{formatTagName(tag, tagMap)}</option>)}
-        </select>
-        <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as StatusFilter)}>
-          <option value="all">全部</option>
-          <option value="active">进行中</option>
-          <option value="done">已完成</option>
-          <option value="overdue">已逾期</option>
-        </select>
+        <AppleSelect
+          value={tagFilter}
+          options={buildTagPickerOptions(tags, tagMap, "全部标签")}
+          onChange={setTagFilter}
+          title="按标签筛选"
+          ariaLabel="按标签筛选"
+          compact
+        />
+        <AppleSelect
+          value={statusFilter}
+          options={filterStatusPickerOptions}
+          onChange={(next) => setStatusFilter(next as StatusFilter)}
+          title="按状态筛选"
+          ariaLabel="按状态筛选"
+          compact
+        />
       </div>
       <div
         className="wechat-calendar-grid"
@@ -3846,10 +3244,12 @@ function CalendarView({
           const dayEvents = eventsByDate.get(dateKey(day)) ?? [];
           const today = isSameDay(day, new Date());
           const selected = isSameDay(day, selectedDate);
+          const isOtherMonth = day.getMonth() !== anchorDate.getMonth();
           return (
             <button
               className={[
                 "wechat-calendar-day",
+                isOtherMonth ? "muted-day" : "",
                 today ? "today" : "",
                 selected ? "selected" : "",
               ].filter(Boolean).join(" ")}
@@ -3862,7 +3262,7 @@ function CalendarView({
             >
               <span className="wechat-day-number">{day.getDate()}</span>
               <span className="wechat-day-sub">{today ? "今天" : formatShortWeekday(day)}</span>
-              {dayEvents.length > 0 && <span className="deadline-dot" aria-label={`${dayEvents.length} 个相关事件`} />}
+              {dayEvents.length > 0 && <span className="deadline-dot" aria-label={`${dayEvents.length} 个截止事件`} />}
             </button>
           );
         })}
@@ -4036,16 +3436,22 @@ function GanttView({
           <span>按标签和状态查看事件跨度</span>
         </div>
         <div className="gantt-controls">
-          <select value={tagFilter} onChange={(event) => setTagFilter(event.target.value)}>
-            <option value="">全部标签</option>
-            {buildTagOptions(tags, tagMap).map((tag) => <option key={tag.id} value={tag.id}>{formatTagName(tag, tagMap)}</option>)}
-          </select>
-          <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as StatusFilter)}>
-            <option value="all">全部</option>
-            <option value="active">进行中</option>
-            <option value="done">已完成</option>
-            <option value="overdue">已逾期</option>
-          </select>
+          <AppleSelect
+            value={tagFilter}
+            options={buildTagPickerOptions(tags, tagMap, "全部标签")}
+            onChange={setTagFilter}
+            title="按标签筛选"
+            ariaLabel="按标签筛选"
+            compact
+          />
+          <AppleSelect
+            value={statusFilter}
+            options={filterStatusPickerOptions}
+            onChange={(next) => setStatusFilter(next as StatusFilter)}
+            title="按状态筛选"
+            ariaLabel="按状态筛选"
+            compact
+          />
         </div>
         <CloudRefreshButton refresh={refresh} />
         <button className="secondary-button gantt-fullscreen-button" onClick={() => void toggleFullscreen()}>
@@ -4152,213 +3558,8 @@ function GanttView({
   );
 }
 
-function TagsView({
-  tags,
-  events,
-  tagMap,
-  refresh,
-  onSelect,
-  embedded = false,
-}: {
-  tags: Tag[];
-  events: EventItem[];
-  tagMap: Map<string, Tag>;
-  refresh: () => Promise<void>;
-  onSelect: (event: EventItem) => void;
-  embedded?: boolean;
-}) {
-  const [parentName, setParentName] = useState("");
-  const [parentColor, setParentColor] = useState("#6E7BFF");
-  const [activeParentId, setActiveParentId] = useState<string | null>(null);
-  const [selectedParentId, setSelectedParentId] = useState<string | null>(null);
-  const [childName, setChildName] = useState("");
-  const [childColor, setChildColor] = useState("#6E7BFF");
-  const [message, setMessage] = useState<string | null>(null);
-  const parents = tags.filter((tag) => !tag.parent_id);
-  const childrenByParent = new Map<string, Tag[]>();
-  for (const tag of tags.filter((item) => item.parent_id)) {
-    childrenByParent.set(tag.parent_id!, [...(childrenByParent.get(tag.parent_id!) ?? []), tag]);
-  }
-  const visibleEvents = events.filter((event) => event.status !== "trashed");
-  const countByTag = new Map<string, number>();
-  for (const event of visibleEvents) {
-    if (!event.tag_id) continue;
-    countByTag.set(event.tag_id, (countByTag.get(event.tag_id) ?? 0) + 1);
-  }
-  const eventsForParentTag = (parent: Tag) => {
-    const childIds = new Set((childrenByParent.get(parent.id) ?? []).map((child) => child.id));
-    return visibleEvents
-      .filter((event) => event.tag_id === parent.id || Boolean(event.tag_id && childIds.has(event.tag_id)))
-      .sort((left, right) => compareEvents(left, right, "deadline"));
-  };
-  const selectedParent = selectedParentId ? tags.find((tag) => tag.id === selectedParentId) ?? null : null;
-  const selectedParentChildren = selectedParent ? childrenByParent.get(selectedParent.id) ?? [] : [];
-  const selectedParentEvents = selectedParent ? eventsForParentTag(selectedParent) : [];
-
-  const createParent = async () => {
-    if (!parentName.trim()) {
-      setMessage("请填写父标签名称");
-      return;
-    }
-    setMessage(null);
-    await api.createTag({ name: parentName.trim(), color: parentColor, parent_id: null });
-    setParentName("");
-    await refresh();
-  };
-
-  const createChild = async (parent: Tag) => {
-    if (!childName.trim()) {
-      setMessage("请填写子标签名称");
-      return;
-    }
-    setMessage(null);
-    await api.createTag({ name: childName.trim(), color: childColor || parent.color, parent_id: parent.id });
-    setChildName("");
-    setActiveParentId(null);
-    await refresh();
-  };
-
-  const deleteTag = async (tag: Tag) => {
-    setMessage(null);
-    try {
-      await api.deleteTag(tag.id);
-      await refresh();
-    } catch (err) {
-      setMessage(err instanceof Error ? err.message : "删除标签失败");
-    }
-  };
-
-  const renderChildTagStrip = (parent: Tag, children: Tag[], className = "") => (
-    <div className={`tag-child-strip ${className}`.trim()} aria-label={`${parent.name} 的子标签`}>
-      {children.map((child) => (
-        <span className="tag-child-chip" key={child.id} title={`${parent.name}：${child.name}`}>
-          <span className="tag-dot" style={{ background: child.color || parent.color }} />
-          <span>{child.name} · {countByTag.get(child.id) ?? 0}</span>
-          <button
-            className="child-tag-delete"
-            title={`删除 ${parent.name}：${child.name}`}
-            onClick={(event) => {
-              event.stopPropagation();
-              void deleteTag(child);
-            }}
-          >
-            <Trash2 size={12} />
-          </button>
-        </span>
-      ))}
-      {!children.length && <span className="tag-child-empty">暂无子标签</span>}
-    </div>
-  );
-
-  return (
-    <section className={embedded ? "tag-manager embedded-panel" : "tag-manager glass"}>
-      {selectedParent ? (
-        <div className="tag-events-page">
-          <div className="settings-subpage-head tag-events-head">
-            <button className="secondary-button" onClick={() => setSelectedParentId(null)}>返回标签</button>
-            <div className="tag-events-title">
-              <h3>{selectedParent.name}</h3>
-              <span>{selectedParentEvents.length} 个事件，包含子标签</span>
-            </div>
-            {renderChildTagStrip(selectedParent, selectedParentChildren, "tag-events-child-strip")}
-          </div>
-          <div className="event-card-grid tag-event-card-grid">
-            {selectedParentEvents.map((event) => (
-              <EventOverviewCard
-                key={event.id}
-                event={event}
-                tagMap={tagMap}
-                onSelect={onSelect}
-                readOnly
-              />
-            ))}
-            {!selectedParentEvents.length && (
-              <div className="empty-state event-empty">
-                <ListChecks size={36} />
-                <strong>这个标签下暂无事件</strong>
-                <p>父标签及其子标签产生的事件会汇总在这里。</p>
-              </div>
-            )}
-          </div>
-        </div>
-      ) : (
-        <>
-          <div className="tag-create">
-            <input placeholder="新建父标签，例如：运动" value={parentName} onChange={(event) => setParentName(event.target.value)} />
-            <input type="color" value={parentColor} onChange={(event) => setParentColor(event.target.value)} title="父标签颜色" />
-            <button className="primary-button" onClick={() => void createParent()}>
-              <Plus size={18} />
-              创建父标签
-            </button>
-          </div>
-          {message && <p className="warning-line">{message}</p>}
-          <div className="tag-tree">
-            {parents.map((parent) => {
-              const children = childrenByParent.get(parent.id) ?? [];
-              const parentEvents = eventsForParentTag(parent);
-              return (
-                <div className={`tag-family${activeParentId === parent.id ? " is-adding" : ""}`} key={parent.id}>
-                  <div className="tag-family-head">
-                    <button
-                      className="tag-add-tile"
-                      title={`在 ${parent.name} 下新建子标签`}
-                      style={{ "--tag-color": parent.color } as React.CSSProperties}
-                      onClick={() => {
-                        setActiveParentId(activeParentId === parent.id ? null : parent.id);
-                        setChildColor(parent.color);
-                      }}
-                    >
-                      <Plus size={20} />
-                    </button>
-                    <button className="tag-family-title" onClick={() => setSelectedParentId(parent.id)}>
-                      <strong>{parent.name}</strong>
-                      <span>{children.length} 个子标签 · {parentEvents.length} 个事件</span>
-                    </button>
-                    {renderChildTagStrip(parent, children, "tag-family-child-strip")}
-                    <button className="mini-button danger tag-delete-button" title={`删除 ${parent.name}`} onClick={() => void deleteTag(parent)}>
-                      <Trash2 size={15} />
-                    </button>
-                  </div>
-                  {activeParentId === parent.id && (
-                    <div className="child-create-row">
-                      <input placeholder={`创建 ${parent.name} 的子标签`} value={childName} onChange={(event) => setChildName(event.target.value)} />
-                      <input type="color" value={childColor} onChange={(event) => setChildColor(event.target.value)} />
-                      <button className="secondary-button" onClick={() => void createChild(parent)}>
-                        <Plus size={16} />
-                        添加
-                      </button>
-                    </div>
-                  )}
-                  <div
-                    className="tag-event-preview"
-                    role="button"
-                    tabIndex={0}
-                    aria-label={`查看 ${parent.name} 下的全部事件`}
-                    onClick={() => setSelectedParentId(parent.id)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" || event.key === " ") {
-                        event.preventDefault();
-                        setSelectedParentId(parent.id);
-                      }
-                    }}
-                  >
-                    {parentEvents.map((event) => (
-                      <span className="tag-event-preview-row" key={event.id}>{event.title}</span>
-                    ))}
-                    {!parentEvents.length && <span className="tag-event-preview-empty">暂无事件</span>}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </>
-      )}
-    </section>
-  );
-}
-
 function ModelsView({ models, refresh, embedded = false }: { models: ModelProfile[]; refresh: () => Promise<void>; embedded?: boolean }) {
-  const defaultModel = models.find((model) => model.is_default) ?? models[0];
+  const defaultModel = useMemo(() => resolveDefaultModel(models), [models]);
   const [draft, setDraft] = useState<ModelDraft>(() => modelDraftFromPreset(MODEL_PRESETS[0]));
   const [editingModel, setEditingModel] = useState<ModelProfile | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
@@ -4451,17 +3652,23 @@ function ModelsView({ models, refresh, embedded = false }: { models: ModelProfil
   return (
     <section className={embedded ? "models-panel embedded-panel" : "models-panel glass"}>
       <div className="model-toolbar">
-        <div>
-          <p className="eyebrow">Model Providers</p>
-          <h2>模型配置</h2>
-        </div>
+        {!embedded ? (
+          <div>
+            <p className="eyebrow">Model Providers</p>
+            <h2>模型配置</h2>
+          </div>
+        ) : (
+          <div className="apple-model-embedded-lead">
+            <span>当前默认：{defaultModel?.name ?? "未配置"}</span>
+          </div>
+        )}
         <div className="model-toolbar-actions">
           <button className="secondary-button" onClick={() => void test()} disabled={testing || !defaultModel}>
             {testing && testingId === defaultModel?.id ? <Loader2 className="spin" size={18} /> : <BrainCircuit size={18} />}
             测试默认
           </button>
           <button className="model-add-button" title="新建模型" onClick={openCreate}>
-            <Plus size={24} />
+            <Plus size={20} />
           </button>
         </div>
       </div>
@@ -4608,6 +3815,15 @@ function ModelEditorModal({
   const isEditing = Boolean(editingModel);
   const defaultLocked = Boolean(editingModel?.is_default || (!isEditing && modelsCount === 0));
   const canSave = Boolean(draft.name.trim() && draft.provider.trim() && draft.baseUrl.trim() && draft.modelId.trim());
+
+  useEffect(() => {
+    const onBack = (event: Event) => {
+      event.preventDefault();
+      onClose();
+    };
+    window.addEventListener(appBackEventName, onBack);
+    return () => window.removeEventListener(appBackEventName, onBack);
+  }, [onClose]);
 
   return createPortal(
     <div className="modal-layer" onMouseDown={onClose}>
@@ -4863,6 +4079,8 @@ function EventDrawer({
   const [tagTouched, setTagTouched] = useState(false);
   const [status, setStatus] = useState<EventItem["status"]>(event.status);
   const [priority, setPriority] = useState<EventItem["priority"]>(event.priority);
+  const [reminderEnabled, setReminderEnabled] = useState(Boolean(event.reminder_enabled));
+  const [reminderAt, setReminderAt] = useState(event.reminder_at ? toLocalInput(event.reminder_at) : "");
   const [notes, setNotes] = useState(event.notes ?? "");
   const [message, setMessage] = useState<string | null>(null);
   const [source, setSource] = useState<Source | null>(null);
@@ -4879,9 +4097,11 @@ function EventDrawer({
     setTagTouched(false);
     setStatus(event.status);
     setPriority(event.priority);
+    setReminderEnabled(Boolean(event.reminder_enabled));
+    setReminderAt(event.reminder_at ? toLocalInput(event.reminder_at) : "");
     setNotes(event.notes ?? "");
     setMessage(null);
-  }, [event.id, event.title, event.deadline_at, event.start_at, event.issued_at, event.tag_id, event.status, event.priority, event.notes, tagMap]);
+  }, [event.id, event.title, event.deadline_at, event.start_at, event.issued_at, event.tag_id, event.status, event.priority, event.reminder_enabled, event.reminder_at, event.notes, tagMap]);
 
   useEffect(() => {
     let cancelled = false;
@@ -4928,10 +4148,21 @@ function EventDrawer({
       setMessage("截止时间不能早于开始时间");
       return;
     }
+    let reminderIso: string | null = null;
+    if (reminderEnabled && reminderAt.trim()) {
+      const reminderDate = new Date(reminderAt);
+      if (!Number.isFinite(reminderDate.getTime())) {
+        setMessage("请填写有效的提醒时间");
+        return;
+      }
+      reminderIso = reminderDate.toISOString();
+    }
     const payload: Record<string, unknown> = {
       title,
       deadline_at: deadlineDate.toISOString(),
       start_at: startDate.toISOString(),
+      reminder_enabled: reminderEnabled,
+      reminder_at: reminderEnabled ? reminderIso : null,
       status,
       priority,
       notes,
@@ -4940,7 +4171,14 @@ function EventDrawer({
       payload.tag_id = tagId || null;
     }
     const updatedEvent = await api.updateEvent(event.id, payload);
-    onEventChanged(updatedEvent);
+    saveLocalEventReminder(event.id, reminderEnabled, reminderEnabled ? reminderIso : null);
+    onEventChanged(
+      hydrateEventReminder({
+        ...updatedEvent,
+        reminder_enabled: reminderEnabled,
+        reminder_at: reminderEnabled ? reminderIso : null,
+      }),
+    );
     onClose();
   };
 
@@ -4980,37 +4218,80 @@ function EventDrawer({
             <input type="datetime-local" value={deadline} onChange={(change) => setDeadline(change.target.value)} />
           </label>
         </div>
-        <label>
-          标签
-          <select
+        <div className="apple-form-field">
+          <span className="apple-form-field-label">标签</span>
+          <AppleSelect
             value={tagId}
-            onChange={(change) => {
+            options={buildTagPickerOptions(tags, tagMap, "未分类")}
+            onChange={(next) => {
               setTagTouched(true);
-              setTagId(change.target.value);
+              setTagId(next);
             }}
-          >
-            <option value="">未分类</option>
-            {buildTagOptions(tags, tagMap).map((item) => <option key={item.id} value={item.id}>{formatTagName(item, tagMap)}</option>)}
-          </select>
-        </label>
-        <div className="drawer-time-grid">
-          <label>
-            状态
-            <select value={status} onChange={(change) => setStatus(change.target.value as EventItem["status"])}>
-              <option value="pending">待处理</option>
-              <option value="in_progress">进行中</option>
-              <option value="done">已完成</option>
-            </select>
-          </label>
-          <label>
-            优先级
-            <select value={priority} onChange={(change) => setPriority(change.target.value as EventItem["priority"])}>
-              <option value="low">低</option>
-              <option value="normal">普通</option>
-              <option value="high">高</option>
-              <option value="urgent">紧急</option>
-            </select>
-          </label>
+            title="选择标签"
+            ariaLabel="选择标签"
+          />
+        </div>
+        <div className="apple-form-field">
+          <span className="apple-form-field-label">状态</span>
+          <AppleSegmentSelect
+            value={status === "archived" ? "done" : status}
+            options={editableStatusSegmentOptions}
+            onChange={(next) => setStatus(next)}
+            ariaLabel="选择状态"
+          />
+        </div>
+        <div className="apple-form-field">
+          <span className="apple-form-field-label">优先级</span>
+          <AppleSegmentSelect
+            value={priority}
+            options={prioritySegmentOptions}
+            onChange={(next) => setPriority(next)}
+            ariaLabel="选择优先级"
+          />
+        </div>
+        <div className="apple-event-reminder-box">
+          <div className="apple-event-reminder-head">
+            <div>
+              <strong>事件提醒</strong>
+              <small>
+                {reminderEnabled
+                  ? (reminderAt ? "将在设定时间触发提醒" : "留空则默认在事件截止时间提醒")
+                  : "已关闭，不会提醒"}
+              </small>
+            </div>
+            <label className="apple-switch">
+              <input
+                type="checkbox"
+                checked={reminderEnabled}
+                onChange={(change) => {
+                  setReminderEnabled(change.target.checked);
+                  if (!change.target.checked) setReminderAt("");
+                }}
+              />
+              <span />
+            </label>
+          </div>
+          {reminderEnabled && (
+            <div className="apple-event-reminder-time">
+              <label>
+                <span>提醒时间（可选）</span>
+                <input
+                  type="datetime-local"
+                  value={reminderAt}
+                  onChange={(change) => setReminderAt(change.target.value)}
+                />
+              </label>
+              {reminderAt && (
+                <button
+                  type="button"
+                  className="apple-reminder-clear-btn"
+                  onClick={() => setReminderAt("")}
+                >
+                  按截止时间
+                </button>
+              )}
+            </div>
+          )}
         </div>
         <label>
           备注
@@ -5214,12 +4495,6 @@ function UrgencyBadge({ level }: { level: string }) {
   return <span className={danger ? "urgency danger" : "urgency"}>{level}</span>;
 }
 
-function averageConfidence(draft: Draft) {
-  const values = Object.values(draft.confidence);
-  if (!values.length) return 0;
-  return values.reduce((sum, value) => sum + value, 0) / values.length;
-}
-
 function isOverviewEvent(event: EventItem) {
   return event.status === "pending" || event.status === "in_progress";
 }
@@ -5270,7 +4545,7 @@ type ReminderPlan = {
   body: string;
   at: Date;
   repeatsDaily?: boolean;
-  rule: ReminderRuleKey;
+  rule: ScheduledReminderKind;
   eventId?: string;
   eventTitles: string[];
 };
@@ -5307,12 +4582,6 @@ function buildSystemAlarmPayloads(events: EventItem[], settings: ReminderSetting
 function buildReminderPlans(events: EventItem[], settings: ReminderSettings) {
   const now = Date.now();
   const plans: ReminderPlan[] = [];
-  const rules: Array<{ key: Exclude<ReminderRuleKey, "overdueDaily" | "todayAgendaDaily">; label: string }> = [
-    { key: "dueToday", label: "今天截止" },
-    { key: "beforeOneDay", label: "明天截止" },
-    { key: "beforeOneWeek", label: "一周后截止" },
-    { key: "beforeCustom", label: "即将截止" },
-  ];
   const agendaRule = settings.todayAgendaDaily;
   if (agendaRule.enabled) {
     for (let offset = 0; offset < 14; offset += 1) {
@@ -5322,8 +4591,8 @@ function buildReminderPlans(events: EventItem[], settings: ReminderSettings) {
       const at = reminderDateOnDay(day, agendaRule.time);
       if (at.getTime() <= now) continue;
       const agendaEvents = events
-        .filter((event) => eventNeedsAction(event) && eventOccursOnDay(event, day))
-        .sort((left, right) => eventTime(left.start_at ?? left.issued_at) - eventTime(right.start_at ?? right.issued_at));
+        .filter((event) => eventNeedsAction(event) && Boolean(event.reminder_enabled) && eventOccursOnDay(event, day))
+        .sort((left, right) => eventTime(left.deadline_at) - eventTime(right.deadline_at));
       if (!agendaEvents.length) continue;
       const titles = agendaEvents.map((event) => event.title);
       const preview = titles.slice(0, 4).join("、");
@@ -5341,20 +4610,20 @@ function buildReminderPlans(events: EventItem[], settings: ReminderSettings) {
 
   for (const event of events) {
     if (event.status === "done" || event.status === "trashed" || event.status === "archived") continue;
+    if (!event.reminder_enabled) continue;
     const deadline = new Date(event.deadline_at);
     if (!isValidDate(deadline)) continue;
 
-    for (const ruleInfo of rules) {
-      const rule = settings[ruleInfo.key];
-      if (!rule.enabled) continue;
-      const at = reminderDateBeforeDeadline(deadline, rule.days, rule.time);
-      if (at.getTime() <= now) continue;
+    const targetAt = resolveEventReminderDate(event);
+    if (targetAt && targetAt.getTime() > now) {
       plans.push({
-        id: reminderNotificationId(event.id, ruleInfo.key),
+        id: reminderNotificationId(event.id, "eventReminder"),
         title: `事件提醒：${event.title}`,
-        body: `${ruleInfo.label}，截止时间 ${formatDateTime(event.deadline_at)}`,
-        at,
-        rule: ruleInfo.key,
+        body: event.reminder_at
+          ? `已到达设定提醒时间，截止时间 ${formatDateTime(event.deadline_at)}`
+          : `事件即将截止：${formatDateTime(event.deadline_at)}`,
+        at: targetAt,
+        rule: "eventReminder",
         eventId: event.id,
         eventTitles: [event.title],
       });
@@ -5377,7 +4646,7 @@ function buildReminderPlans(events: EventItem[], settings: ReminderSettings) {
     }
   }
 
-  return plans.slice(0, 64);
+  return plans.sort((left, right) => left.at.getTime() - right.at.getTime()).slice(0, 64);
 }
 
 function buildReminderExtra(titles: string[], extra: Record<string, string | boolean>) {
@@ -5385,13 +4654,6 @@ function buildReminderExtra(titles: string[], extra: Record<string, string | boo
     ...extra,
     eventTitles: JSON.stringify(titles),
   };
-}
-
-function reminderDateBeforeDeadline(deadline: Date, daysBefore: number, time: string) {
-  const date = new Date(deadline);
-  date.setDate(date.getDate() - daysBefore);
-  applyReminderTime(date, time);
-  return date;
 }
 
 function reminderDateAfterDeadline(deadline: Date, daysAfter: number, time: string) {
@@ -5421,12 +4683,9 @@ function applyReminderTime(date: Date, time: string) {
   date.setHours(Number.isFinite(hour) ? hour : 9, Number.isFinite(minute) ? minute : 0, 0, 0);
 }
 
-function reminderNotificationId(eventId: string, rule: ReminderRuleKey) {
-  const ruleOffsets: Record<ReminderRuleKey, number> = {
-    dueToday: 1,
-    beforeOneDay: 2,
-    beforeOneWeek: 3,
-    beforeCustom: 4,
+function reminderNotificationId(eventId: string, rule: ScheduledReminderKind) {
+  const ruleOffsets: Record<ScheduledReminderKind, number> = {
+    eventReminder: 1,
     overdueDaily: 5,
     todayAgendaDaily: 6,
   };
@@ -5470,18 +4729,15 @@ function eventOccursOnDay(event: EventItem, day: Date) {
   return eventStart < dayEnd && eventEnd >= dayStart;
 }
 
-function getStatEvents(events: EventItem[], kind: "pending" | "overdue" | "dueSoon" | "lowConfidence") {
+function getStatEvents(events: EventItem[], kind: "pending" | "overdue" | "dueSoon") {
   const now = Date.now();
   const threeDays = now + 3 * 24 * 3600 * 1000;
   return events
     .filter((event) => {
       if (kind === "pending") return event.status === "pending" || event.status === "in_progress";
       if (kind === "overdue") return eventNeedsAction(event) && eventTime(event.deadline_at) < now;
-      if (kind === "dueSoon") {
-        const deadline = eventTime(event.deadline_at);
-        return eventNeedsAction(event) && deadline >= now && deadline <= threeDays;
-      }
-      return event.confidence < 0.7;
+      const deadline = eventTime(event.deadline_at);
+      return eventNeedsAction(event) && deadline >= now && deadline <= threeDays;
     })
     .sort((left, right) => compareEvents(left, right, "deadline"));
 }
@@ -5931,22 +5187,17 @@ function dateKey(value: Date) {
 function groupEventsByDeadlineDate(events: EventItem[]) {
   const groups = new Map<string, EventItem[]>();
   for (const event of events) {
-    const start = new Date(event.start_at ?? event.issued_at);
     const deadline = new Date(event.deadline_at);
-    if (!Number.isFinite(start.getTime()) || !Number.isFinite(deadline.getTime())) continue;
-    start.setHours(0, 0, 0, 0);
-    deadline.setHours(0, 0, 0, 0);
-    const cursor = new Date(start <= deadline ? start : deadline);
-    const end = new Date(start <= deadline ? deadline : start);
-    while (cursor <= end) {
-      const key = dateKey(cursor);
-      groups.set(key, [...(groups.get(key) ?? []), event]);
-      cursor.setDate(cursor.getDate() + 1);
-    }
+    if (!Number.isFinite(deadline.getTime())) continue;
+    const key = dateKey(deadline);
+    groups.set(key, [...(groups.get(key) ?? []), event]);
   }
   for (const group of groups.values()) {
-    group.sort((left, right) => eventTime(left.start_at ?? left.issued_at) - eventTime(right.start_at ?? right.issued_at)
-      || eventTime(left.deadline_at) - eventTime(right.deadline_at));
+    group.sort(
+      (left, right) =>
+        eventTime(left.deadline_at) - eventTime(right.deadline_at)
+        || eventTime(left.start_at ?? left.issued_at) - eventTime(right.start_at ?? right.issued_at),
+    );
   }
   return groups;
 }

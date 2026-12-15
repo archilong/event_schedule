@@ -40,10 +40,10 @@ class Settings(BaseSettings):
     asr_model_path: str = "models/vosk-model-small-cn-0.22"
     admin_username: str = "admin"
     admin_password: str = ""
-    app_update_version: str = "1.6.4"
-    app_update_version_code: int = 11
+    app_update_version: str = "1.6.5"
+    app_update_version_code: int = 12
     app_update_apk_url: str = ""
-    app_update_notes: str = "新增事件管家文件生成、下载和本地文件管理；支持 Markdown 预览及 Word、Excel 等第三方应用打开；调整对话头部菜单。"
+    app_update_notes: str = "重构 Apple 极简风移动端界面与设置页；新增竖向左右滑动堆叠卡片与平铺切换；事件支持独立提醒开关与可选提醒时间；修复日历红点仅在截止日显示；全站升级底部弹窗选择器并放大表单与时间显示。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

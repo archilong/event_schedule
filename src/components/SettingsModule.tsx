@@ -1,0 +1,1572 @@
+import { App as CapacitorApp } from "@capacitor/app";
+import { Capacitor } from "@capacitor/core";
+import {
+  AlertCircle,
+  Bell,
+  BrainCircuit,
+  CalendarDays,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Clock3,
+  Download,
+  Image as ImageIcon,
+  KeyRound,
+  LayoutGrid,
+  ListChecks,
+  Loader2,
+  LogOut,
+  Moon,
+  Pencil,
+  Plus,
+  RotateCcw,
+  ShieldAlert,
+  ShieldCheck,
+  Sun,
+  Tag as TagIcon,
+  Trash2,
+  Volume2,
+  X,
+} from "lucide-react";
+import type { ComponentType, ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { api } from "../api";
+import type { AppUpdateInfo, AuthUser, EventItem, ModelProfile, Stats, Tag } from "../types";
+import {
+  countMissingRequiredPermissions,
+  getActiveImageEvents,
+  resolveDefaultModel,
+} from "../utils/appHelpers";
+
+export type SettingsSection =
+  | null
+  | "password"
+  | "features"
+  | "models"
+  | "tags"
+  | "images"
+  | "archive"
+  | "reminders"
+  | "updates";
+
+export type ThemeMode = "light" | "deep";
+export type PrimaryViewId = "inbox" | "events" | "calendar" | "butler";
+export type FeatureVisibility = Record<PrimaryViewId, boolean>;
+export type ReminderRuleKey = "overdueDaily" | "todayAgendaDaily";
+export type ReminderRule = { enabled: boolean; days: number; time: string };
+export type AlarmSettings = { enabled: boolean; sound: boolean; vibration: boolean };
+export type ReminderSettings = Record<ReminderRuleKey, ReminderRule> & { alarm: AlarmSettings };
+
+export type NativePermissionStatus = {
+  microphone: boolean;
+  camera: boolean;
+  notifications: boolean;
+  exactAlarm: boolean;
+  fullScreenIntent: boolean;
+  overlay: boolean;
+  batteryUnrestricted: boolean;
+  installPackages: boolean;
+  miui: boolean;
+  miuiManualPermissions: boolean;
+  manufacturer: string;
+  sdk: number;
+};
+
+export type ApkDownloadProgress = {
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
+};
+
+export type SettingsConfirmAction = {
+  title: string;
+  body: string;
+  confirmText: string;
+  tone?: "normal" | "danger";
+  onConfirm: () => Promise<void>;
+};
+
+export type FeatureNavDescriptor = {
+  id: PrimaryViewId;
+  label: string;
+  icon: ComponentType<{ size?: number }>;
+};
+
+interface SettingsModuleProps {
+  activeSection: SettingsSection;
+  onSectionChange: (section: SettingsSection) => void;
+  focusPermissionsToken: number;
+  isAndroidBuild: boolean;
+  appBackEventName: string;
+  user: AuthUser;
+  stats: Stats | null;
+  themeMode: ThemeMode;
+  onThemeModeChange: (mode: ThemeMode) => void;
+  featureItems: FeatureNavDescriptor[];
+  featureVisibility: FeatureVisibility;
+  onFeatureVisibilityChange: (visibility: FeatureVisibility) => void;
+  reminderSettings: ReminderSettings;
+  onReminderSettingsChange: (settings: ReminderSettings) => void;
+  permissionStatus: NativePermissionStatus | null;
+  refreshNativePermissions: () => Promise<NativePermissionStatus | null>;
+  openNativePermission: (method: string) => Promise<void>;
+  requestNativeStartupPermissions: () => Promise<void>;
+  downloadAndInstallApk: (
+    url: string,
+    onProgress: (progress: ApkDownloadProgress) => void,
+  ) => Promise<{ installerOpened: boolean }>;
+  events: EventItem[];
+  tags: Tag[];
+  tagMap: Map<string, Tag>;
+  models: ModelProfile[];
+  refresh: () => Promise<void>;
+  onSelectEvent: (event: EventItem) => void;
+  requestConfirm: (action: SettingsConfirmAction) => void;
+  logout: () => Promise<void>;
+  renderModelsView: () => ReactNode;
+  renderImageGallery: (imageEvents: EventItem[]) => ReactNode;
+  renderArchiveView: () => ReactNode;
+  renderTagEventCard: (event: EventItem) => ReactNode;
+  renderPermissionChecklist: (compact?: boolean) => ReactNode;
+  compareEventsByDeadline: (left: EventItem, right: EventItem) => number;
+}
+
+function formatDownloadBytes(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function SettingsModule({
+  activeSection,
+  onSectionChange,
+  focusPermissionsToken,
+  isAndroidBuild,
+  appBackEventName,
+  user,
+  stats,
+  themeMode,
+  onThemeModeChange,
+  featureItems,
+  featureVisibility,
+  onFeatureVisibilityChange,
+  reminderSettings,
+  onReminderSettingsChange,
+  permissionStatus,
+  refreshNativePermissions,
+  openNativePermission,
+  downloadAndInstallApk,
+  events,
+  tags,
+  tagMap,
+  models,
+  refresh,
+  requestConfirm,
+  logout,
+  renderModelsView,
+  renderImageGallery,
+  renderArchiveView,
+  renderTagEventCard,
+  renderPermissionChecklist,
+  compareEventsByDeadline,
+}: SettingsModuleProps) {
+  const [liveVersion, setLiveVersion] = useState(__APP_VERSION__);
+  const [liveVersionCode, setLiveVersionCode] = useState(__APP_VERSION_CODE__);
+  const [selectedTagParentId, setSelectedTagParentId] = useState<string | null>(null);
+  const [passwordMessage, setPasswordMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    let active = true;
+    void CapacitorApp.getInfo()
+      .then((info) => {
+        if (!active) return;
+        if (info.version) setLiveVersion(info.version);
+        const parsedCode = Number(info.build);
+        if (Number.isFinite(parsedCode) && parsedCode > 0) {
+          setLiveVersionCode(parsedCode);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isAndroidBuild && (activeSection === "reminders" || activeSection === "updates")) {
+      onSectionChange(null);
+    }
+    if (activeSection !== "tags") {
+      setSelectedTagParentId(null);
+    }
+    if (activeSection !== "password") {
+      setPasswordMessage(null);
+    }
+  }, [activeSection, isAndroidBuild, onSectionChange]);
+
+  // Intercept Android hardware back button when viewing a parent tag's event list
+  useEffect(() => {
+    if (activeSection !== "tags" || !selectedTagParentId) return undefined;
+    const onBack = (event: Event) => {
+      event.preventDefault();
+      setSelectedTagParentId(null);
+    };
+    window.addEventListener(appBackEventName, onBack);
+    return () => window.removeEventListener(appBackEventName, onBack);
+  }, [activeSection, appBackEventName, selectedTagParentId]);
+
+  const defaultModel = useMemo(() => resolveDefaultModel(models), [models]);
+  const imageEvents = useMemo(() => getActiveImageEvents(events), [events]);
+  const enabledFeatureCount = useMemo(
+    () => featureItems.filter((item) => featureVisibility[item.id]).length,
+    [featureItems, featureVisibility],
+  );
+  const doneCount = useMemo(
+    () => events.filter((event) => event.status === "done" || event.status === "archived").length,
+    [events],
+  );
+  const trashedCount = useMemo(
+    () => events.filter((event) => event.status === "trashed").length,
+    [events],
+  );
+  const activeReminderEventCount = useMemo(
+    () =>
+      events.filter(
+        (event) =>
+          event.status !== "done"
+          && event.status !== "archived"
+          && event.status !== "trashed"
+          && Boolean(event.reminder_enabled),
+      ).length,
+    [events],
+  );
+  const missingPermCount = useMemo(
+    () => countMissingRequiredPermissions(permissionStatus),
+    [permissionStatus],
+  );
+
+  const selectedTagParent = selectedTagParentId
+    ? tags.find((tag) => tag.id === selectedTagParentId) ?? null
+    : null;
+
+  const pageTitle = (() => {
+    if (activeSection === "tags" && selectedTagParent) return selectedTagParent.name;
+    switch (activeSection) {
+      case "password":
+        return "修改密码";
+      case "features":
+        return "底部导航显示";
+      case "models":
+        return "AI 模型配置";
+      case "tags":
+        return "标签管理";
+      case "images":
+        return "图片事件";
+      case "archive":
+        return "已完成与回收站";
+      case "reminders":
+        return "提醒与权限";
+      case "updates":
+        return "关于与更新";
+      default:
+        return "设置";
+    }
+  })();
+
+  const backLabel = activeSection === "tags" && selectedTagParent ? "标签管理" : "设置";
+
+  const handleHeaderBack = () => {
+    if (activeSection === "tags" && selectedTagParent) {
+      setSelectedTagParentId(null);
+      return;
+    }
+    onSectionChange(null);
+  };
+
+  const confirmLogout = () => {
+    requestConfirm({
+      title: "退出登录",
+      body: `确认退出当前账号「${user.username}」吗？退出后需要重新登录才能同步事件。`,
+      confirmText: "退出登录",
+      tone: "danger",
+      onConfirm: async () => {
+        await logout();
+      },
+    });
+  };
+
+  return (
+    <section className="apple-settings-shell">
+      {!activeSection ? (
+        <div className="apple-settings-scroll">
+          <header className="apple-large-header">
+            <h1>设置</h1>
+          </header>
+
+          {/* Account Card */}
+          <div className="apple-group-card apple-account-card">
+            <div className="apple-account-top">
+              <div className="apple-avatar">{user.username.slice(0, 2).toUpperCase()}</div>
+              <div className="apple-account-meta">
+                <strong>{user.username}</strong>
+                <span>
+                  待处理 {stats?.pending ?? 0} · 已逾期 {stats?.overdue ?? 0} · 共 {stats?.total ?? events.length} 条
+                </span>
+              </div>
+            </div>
+            <div className="apple-account-actions">
+              <button
+                type="button"
+                className="apple-pill-button"
+                onClick={() => onSectionChange("password")}
+              >
+                <KeyRound size={15} />
+                <span>修改密码</span>
+              </button>
+              <button
+                type="button"
+                className="apple-pill-button danger"
+                onClick={confirmLogout}
+              >
+                <LogOut size={15} />
+                <span>退出登录</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Group 1: 外观与偏好 */}
+          <div className="apple-group-section">
+            <span className="apple-group-label">外观与偏好</span>
+            <div className="apple-group-card">
+              <div className="apple-list-row static">
+                <span className="apple-row-icon blue">
+                  {themeMode === "deep" ? <Moon size={16} /> : <Sun size={16} />}
+                </span>
+                <span className="apple-row-title">外观主题</span>
+                <div className="apple-segmented compact" role="radiogroup" aria-label="外观主题">
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={themeMode === "light"}
+                    className={themeMode === "light" ? "active" : ""}
+                    onClick={() => onThemeModeChange("light")}
+                  >
+                    浅色
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={themeMode === "deep"}
+                    className={themeMode === "deep" ? "active" : ""}
+                    onClick={() => onThemeModeChange("deep")}
+                  >
+                    深色
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                className="apple-list-row"
+                onClick={() => onSectionChange("features")}
+              >
+                <span className="apple-row-icon indigo">
+                  <LayoutGrid size={16} />
+                </span>
+                <span className="apple-row-title">底部导航显示</span>
+                <span className="apple-row-value">
+                  {enabledFeatureCount}/{featureItems.length} 项
+                </span>
+                <ChevronRight size={17} className="apple-chevron" />
+              </button>
+
+              <button
+                type="button"
+                className="apple-list-row"
+                onClick={() => onSectionChange("models")}
+              >
+                <span className="apple-row-icon purple">
+                  <BrainCircuit size={16} />
+                </span>
+                <span className="apple-row-title">AI 模型配置</span>
+                <span className="apple-row-value">
+                  {defaultModel?.name ?? "未配置"}
+                </span>
+                <ChevronRight size={17} className="apple-chevron" />
+              </button>
+            </div>
+          </div>
+
+          {/* Group 2: 数据与内容 */}
+          <div className="apple-group-section">
+            <span className="apple-group-label">数据与内容</span>
+            <div className="apple-group-card">
+              <button
+                type="button"
+                className="apple-list-row"
+                onClick={() => onSectionChange("tags")}
+              >
+                <span className="apple-row-icon orange">
+                  <TagIcon size={16} />
+                </span>
+                <span className="apple-row-title">标签管理</span>
+                <span className="apple-row-value">{tags.length} 个</span>
+                <ChevronRight size={17} className="apple-chevron" />
+              </button>
+
+              <button
+                type="button"
+                className="apple-list-row"
+                onClick={() => onSectionChange("images")}
+              >
+                <span className="apple-row-icon teal">
+                  <ImageIcon size={16} />
+                </span>
+                <span className="apple-row-title">图片事件</span>
+                <span className="apple-row-value">{imageEvents.length} 条</span>
+                <ChevronRight size={17} className="apple-chevron" />
+              </button>
+
+              <button
+                type="button"
+                className="apple-list-row"
+                onClick={() => onSectionChange("archive")}
+              >
+                <span className="apple-row-icon green">
+                  <Check size={16} />
+                </span>
+                <span className="apple-row-title">已完成与回收站</span>
+                <span className="apple-row-value">
+                  {doneCount} 完成 · {trashedCount} 回收
+                </span>
+                <ChevronRight size={17} className="apple-chevron" />
+              </button>
+            </div>
+          </div>
+
+          {/* Group 3: 提醒与权限 (Android) */}
+          {isAndroidBuild && (
+            <div className="apple-group-section">
+              <span className="apple-group-label">提醒与系统</span>
+              <div className="apple-group-card">
+                <button
+                  type="button"
+                  className="apple-list-row"
+                  onClick={() => onSectionChange("reminders")}
+                >
+                  <span className="apple-row-icon red">
+                    <Bell size={16} />
+                  </span>
+                  <span className="apple-row-title">事件提醒与权限</span>
+                  <span className="apple-row-value">
+                    {missingPermCount > 0 ? (
+                      <span className="apple-inline-badge warn">{missingPermCount} 项未授权</span>
+                    ) : activeReminderEventCount > 0 ? (
+                      `${activeReminderEventCount} 条已开提醒`
+                    ) : (
+                      "按事件单独设置"
+                    )}
+                  </span>
+                  <ChevronRight size={17} className="apple-chevron" />
+                </button>
+
+                <button
+                  type="button"
+                  className="apple-list-row"
+                  onClick={() => onSectionChange("updates")}
+                >
+                  <span className="apple-row-icon slate">
+                    <Download size={16} />
+                  </span>
+                  <span className="apple-row-title">关于与更新</span>
+                  <span className="apple-row-value">v{liveVersion}</span>
+                  <ChevronRight size={17} className="apple-chevron" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {!isAndroidBuild && (
+            <p className="apple-settings-footnote">事件计划 v{liveVersion}</p>
+          )}
+        </div>
+      ) : (
+        <div className="apple-settings-subpage">
+          <header className="apple-nav-bar">
+            <button type="button" className="apple-nav-back" onClick={handleHeaderBack}>
+              <ChevronLeft size={20} />
+              <span>{backLabel}</span>
+            </button>
+            <h2 className="apple-nav-title">{pageTitle}</h2>
+            <div className="apple-nav-trailing">
+              {activeSection === "reminders" && (
+                <button
+                  type="button"
+                  className="apple-nav-text-btn"
+                  onClick={() => void refreshNativePermissions()}
+                >
+                  刷新权限
+                </button>
+              )}
+            </div>
+          </header>
+
+          <div className="apple-subpage-body">
+            {activeSection === "password" && (
+              <PasswordSubpage
+                message={passwordMessage}
+                setMessage={setPasswordMessage}
+                onSuccess={() => onSectionChange(null)}
+              />
+            )}
+
+            {activeSection === "features" && (
+              <FeatureSwitchesSubpage
+                featureItems={featureItems}
+                featureVisibility={featureVisibility}
+                onChange={onFeatureVisibilityChange}
+              />
+            )}
+
+            {activeSection === "models" && (
+              <div className="apple-embedded-host">{renderModelsView()}</div>
+            )}
+
+            {activeSection === "tags" && (
+              <AppleTagsSubpage
+                tags={tags}
+                events={events}
+                tagMap={tagMap}
+                selectedParentId={selectedTagParentId}
+                onSelectParentId={setSelectedTagParentId}
+                refresh={refresh}
+                requestConfirm={requestConfirm}
+                renderTagEventCard={renderTagEventCard}
+                compareEventsByDeadline={compareEventsByDeadline}
+              />
+            )}
+
+            {activeSection === "images" && (
+              <div className="apple-embedded-host">{renderImageGallery(imageEvents)}</div>
+            )}
+
+            {activeSection === "archive" && (
+              <div className="apple-embedded-host">{renderArchiveView()}</div>
+            )}
+
+            {activeSection === "reminders" && isAndroidBuild && (
+              <AppleRemindersSubpage
+                settings={reminderSettings}
+                onChange={onReminderSettingsChange}
+                permissionStatus={permissionStatus}
+                focusPermissionsToken={focusPermissionsToken}
+                renderPermissionChecklist={renderPermissionChecklist}
+              />
+            )}
+
+            {activeSection === "updates" && isAndroidBuild && (
+              <AppleUpdatesSubpage
+                version={liveVersion}
+                versionCode={liveVersionCode}
+                refreshNativePermissions={refreshNativePermissions}
+                openNativePermission={openNativePermission}
+                downloadAndInstallApk={downloadAndInstallApk}
+              />
+            )}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function PasswordSubpage({
+  message,
+  setMessage,
+  onSuccess,
+}: {
+  message: string | null;
+  setMessage: (msg: string | null) => void;
+  onSuccess: () => void;
+}) {
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [saving, setSaving] = useState(false);
+  const mismatch = confirmPassword.length > 0 && newPassword !== confirmPassword;
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (mismatch) {
+      setMessage("两次输入的新密码不一致");
+      return;
+    }
+    setSaving(true);
+    setMessage(null);
+    try {
+      await api.changePassword({ current_password: currentPassword, new_password: newPassword });
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      setMessage("密码已更新");
+      window.setTimeout(onSuccess, 700);
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : "修改密码失败");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <form className="apple-subpage-stack" onSubmit={(e) => void submit(e)}>
+      <div className="apple-group-section">
+        <span className="apple-group-label">安全设置</span>
+        <div className="apple-group-card apple-form-card">
+          <label className="apple-field-row">
+            <span>当前密码</span>
+            <input
+              type="password"
+              placeholder="输入当前密码"
+              value={currentPassword}
+              onChange={(e) => setCurrentPassword(e.target.value)}
+              autoComplete="current-password"
+            />
+          </label>
+          <label className="apple-field-row">
+            <span>新密码</span>
+            <input
+              type="password"
+              placeholder="输入新密码"
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              autoComplete="new-password"
+            />
+          </label>
+          <label className="apple-field-row">
+            <span>确认新密码</span>
+            <input
+              type="password"
+              placeholder="再次输入新密码"
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+              autoComplete="new-password"
+              aria-invalid={mismatch}
+            />
+          </label>
+        </div>
+        {mismatch && <p className="apple-field-error">两次输入的新密码不一致</p>}
+        {message && <p className="apple-field-notice">{message}</p>}
+      </div>
+
+      <button
+        type="submit"
+        className="apple-primary-cta"
+        disabled={saving || !currentPassword || !newPassword || !confirmPassword || mismatch}
+      >
+        {saving ? <Loader2 className="spin" size={18} /> : <KeyRound size={18} />}
+        <span>保存新密码</span>
+      </button>
+    </form>
+  );
+}
+
+function FeatureSwitchesSubpage({
+  featureItems,
+  featureVisibility,
+  onChange,
+}: {
+  featureItems: FeatureNavDescriptor[];
+  featureVisibility: FeatureVisibility;
+  onChange: (next: FeatureVisibility) => void;
+}) {
+  const [hint, setHint] = useState<string | null>(null);
+  const enabledCount = featureItems.filter((item) => featureVisibility[item.id]).length;
+
+  const toggle = (id: PrimaryViewId) => {
+    if (featureVisibility[id] && enabledCount <= 1) {
+      setHint("至少需要保留一个主导航页面");
+      return;
+    }
+    setHint(null);
+    onChange({ ...featureVisibility, [id]: !featureVisibility[id] });
+  };
+
+  return (
+    <div className="apple-subpage-stack">
+      <div className="apple-group-section">
+        <span className="apple-group-label">在导航栏中显示的模块</span>
+        <div className="apple-group-card">
+          {featureItems.map((item) => {
+            const Icon = item.icon;
+            const checked = featureVisibility[item.id];
+            const isLastEnabled = checked && enabledCount <= 1;
+            return (
+              <div
+                className={isLastEnabled ? "apple-list-row static is-locked" : "apple-list-row static"}
+                key={item.id}
+              >
+                <span className="apple-row-icon blue">
+                  <Icon size={16} />
+                </span>
+                <div className="apple-row-text">
+                  <span className="apple-row-title">{item.label}</span>
+                  {isLastEnabled && <small className="apple-row-sub">最后一个可见模块，无法关闭</small>}
+                </div>
+                <label className="apple-switch">
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    disabled={isLastEnabled}
+                    onChange={() => toggle(item.id)}
+                  />
+                  <span />
+                </label>
+              </div>
+            );
+          })}
+        </div>
+        <p className="apple-group-footer">
+          {hint ?? "隐藏不常用的模块可以让底部导航更简洁；至少保留一个主功能页面。"}
+        </p>
+      </div>
+    </div>
+  );
+}
+
+function AppleRemindersSubpage({
+  settings,
+  onChange,
+  permissionStatus,
+  focusPermissionsToken,
+  renderPermissionChecklist,
+}: {
+  settings: ReminderSettings;
+  onChange: (next: ReminderSettings) => void;
+  permissionStatus: NativePermissionStatus | null;
+  focusPermissionsToken: number;
+  renderPermissionChecklist: (compact?: boolean) => ReactNode;
+}) {
+  const missingCount = countMissingRequiredPermissions(permissionStatus);
+  const [permissionsExpanded, setPermissionsExpanded] = useState(
+    () => missingCount > 0 || focusPermissionsToken > 0,
+  );
+  const permRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (focusPermissionsToken > 0) {
+      setPermissionsExpanded(true);
+      permRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, [focusPermissionsToken]);
+
+  const updateRule = (key: ReminderRuleKey, patch: Partial<ReminderRule>) => {
+    onChange({ ...settings, [key]: { ...settings[key], ...patch } });
+  };
+  const updateAlarm = (patch: Partial<AlarmSettings>) => {
+    onChange({ ...settings, alarm: { ...settings.alarm, ...patch } });
+  };
+
+  return (
+    <div className="apple-subpage-stack">
+      {/* System Permissions Section */}
+      <div className="apple-group-section" ref={permRef}>
+        <span className="apple-group-label">系统权限状态</span>
+        <div className="apple-group-card">
+          <button
+            type="button"
+            className="apple-list-row"
+            onClick={() => setPermissionsExpanded((open) => !open)}
+          >
+            <span className={missingCount > 0 ? "apple-row-icon orange" : "apple-row-icon green"}>
+              {missingCount > 0 ? <ShieldAlert size={16} /> : <ShieldCheck size={16} />}
+            </span>
+            <div className="apple-row-text">
+              <span className="apple-row-title">
+                {missingCount > 0 ? `有 ${missingCount} 项必要权限未开启` : "后台提醒与闹钟权限已就绪"}
+              </span>
+              <small className="apple-row-sub">
+                {permissionsExpanded ? "点击收起权限明细" : "点击展开查看并管理各项系统权限"}
+              </small>
+            </div>
+            <ChevronRight
+              size={17}
+              className={permissionsExpanded ? "apple-chevron rotated" : "apple-chevron"}
+            />
+          </button>
+        </div>
+        {permissionsExpanded && (
+          <div className="apple-permission-drawer">{renderPermissionChecklist(false)}</div>
+        )}
+      </div>
+
+      {/* Per-event reminder explanation */}
+      <div className="apple-group-section">
+        <span className="apple-group-label">事件提醒方式</span>
+        <div className="apple-group-card">
+          <div className="apple-list-row static">
+            <span className="apple-row-icon blue">
+              <Clock3 size={16} />
+            </span>
+            <div className="apple-row-text">
+              <span className="apple-row-title">按单个事件独立设置提醒</span>
+              <small className="apple-row-sub">
+                在创建或编辑事件时开启提醒开关；若未指定提醒时间，将默认在事件截止时间提醒；关闭开关则不提醒。
+              </small>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Overdue & Daily agenda */}
+      <div className="apple-group-section">
+        <span className="apple-group-label">补充提醒</span>
+        <div className="apple-group-card">
+          <AppleReminderRow
+            icon={<AlertCircle size={16} />}
+            tone="red"
+            title="逾期未完成每日提醒"
+            description="仅对已开启提醒且逾期未完成的事件，每天提醒一次"
+            rule={settings.overdueDaily}
+            daysLabel="逾期后几天开始"
+            onChange={(patch) => updateRule("overdueDaily", patch)}
+          />
+          <AppleReminderRow
+            icon={<CalendarDays size={16} />}
+            tone="teal"
+            title="今日任务汇总提醒"
+            description="每天固定时间把今日已开启提醒的待办合并发送"
+            rule={settings.todayAgendaDaily}
+            hideDays
+            timeLabel="每日汇总时间"
+            onChange={(patch) => updateRule("todayAgendaDaily", patch)}
+          />
+        </div>
+      </div>
+
+      {/* Strong alarm */}
+      <div className="apple-group-section">
+        <span className="apple-group-label">强提醒闹钟</span>
+        <div className="apple-group-card">
+          <div className="apple-list-row static">
+            <span className="apple-row-icon red">
+              <Volume2 size={16} />
+            </span>
+            <div className="apple-row-text">
+              <span className="apple-row-title">强提醒弹窗</span>
+              <small className="apple-row-sub">触发提醒时全屏弹出强提醒界面</small>
+            </div>
+            <label className="apple-switch">
+              <input
+                type="checkbox"
+                checked={settings.alarm.enabled}
+                onChange={(e) => updateAlarm({ enabled: e.target.checked })}
+              />
+              <span />
+            </label>
+          </div>
+
+          <div className={settings.alarm.enabled ? "apple-list-row static" : "apple-list-row static is-disabled"}>
+            <span className="apple-row-icon slate">
+              <Volume2 size={16} />
+            </span>
+            <div className="apple-row-text">
+              <span className="apple-row-title">循环提示音</span>
+              <small className="apple-row-sub">
+                {settings.alarm.enabled ? "弹窗出现时播放提示音，关闭后停止" : "需先开启强提醒弹窗"}
+              </small>
+            </div>
+            <label className="apple-switch">
+              <input
+                type="checkbox"
+                checked={settings.alarm.sound}
+                disabled={!settings.alarm.enabled}
+                onChange={(e) => updateAlarm({ sound: e.target.checked })}
+              />
+              <span />
+            </label>
+          </div>
+
+          <div className={settings.alarm.enabled ? "apple-list-row static" : "apple-list-row static is-disabled"}>
+            <span className="apple-row-icon slate">
+              <Bell size={16} />
+            </span>
+            <div className="apple-row-text">
+              <span className="apple-row-title">震动提醒</span>
+              <small className="apple-row-sub">
+                {settings.alarm.enabled ? "弹窗出现时同步触发手机震动" : "需先开启强提醒弹窗"}
+              </small>
+            </div>
+            <label className="apple-switch">
+              <input
+                type="checkbox"
+                checked={settings.alarm.vibration}
+                disabled={!settings.alarm.enabled}
+                onChange={(e) => updateAlarm({ vibration: e.target.checked })}
+              />
+              <span />
+            </label>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function AppleReminderRow({
+  icon,
+  tone = "blue",
+  title,
+  description,
+  rule,
+  hideDays = false,
+  daysLabel = "天数",
+  timeLabel = "提醒时间",
+  onChange,
+}: {
+  icon: ReactNode;
+  tone?: "blue" | "red" | "teal";
+  title: string;
+  description: string;
+  rule: ReminderRule;
+  hideDays?: boolean;
+  daysLabel?: string;
+  timeLabel?: string;
+  onChange: (patch: Partial<ReminderRule>) => void;
+}) {
+  return (
+    <div className="apple-reminder-row">
+      <div className="apple-list-row static">
+        <span className={`apple-row-icon ${tone}`}>{icon}</span>
+        <div className="apple-row-text">
+          <span className="apple-row-title">{title}</span>
+          <small className="apple-row-sub">{description}</small>
+        </div>
+        <label className="apple-switch">
+          <input
+            type="checkbox"
+            checked={rule.enabled}
+            onChange={(e) => onChange({ enabled: e.target.checked })}
+          />
+          <span />
+        </label>
+      </div>
+      {rule.enabled && (
+        <div className="apple-reminder-config">
+          {!hideDays && (
+            <label>
+              <span>{daysLabel}</span>
+              <input
+                type="number"
+                min={0}
+                max={365}
+                value={rule.days}
+                onChange={(e) => onChange({ days: Math.max(0, Number(e.target.value) || 0) })}
+              />
+            </label>
+          )}
+          <label>
+            <span>{timeLabel}</span>
+            <input
+              type="time"
+              value={rule.time}
+              onChange={(e) => onChange({ time: e.target.value })}
+            />
+          </label>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function AppleTagsSubpage({
+  tags,
+  events,
+  tagMap,
+  selectedParentId,
+  onSelectParentId,
+  refresh,
+  requestConfirm,
+  renderTagEventCard,
+  compareEventsByDeadline,
+}: {
+  tags: Tag[];
+  events: EventItem[];
+  tagMap: Map<string, Tag>;
+  selectedParentId: string | null;
+  onSelectParentId: (id: string | null) => void;
+  refresh: () => Promise<void>;
+  requestConfirm: (action: SettingsConfirmAction) => void;
+  renderTagEventCard: (event: EventItem) => ReactNode;
+  compareEventsByDeadline: (left: EventItem, right: EventItem) => number;
+}) {
+  const [parentName, setParentName] = useState("");
+  const [parentColor, setParentColor] = useState("#007AFF");
+  const [addingChildParentId, setAddingChildParentId] = useState<string | null>(null);
+  const [childName, setChildName] = useState("");
+  const [childColor, setChildColor] = useState("#007AFF");
+  const [editingTagId, setEditingTagId] = useState<string | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editColor, setEditColor] = useState("#007AFF");
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+
+  const parents = useMemo(() => tags.filter((tag) => !tag.parent_id), [tags]);
+  const childrenByParent = useMemo(() => {
+    const map = new Map<string, Tag[]>();
+    for (const tag of tags) {
+      if (!tag.parent_id) continue;
+      map.set(tag.parent_id, [...(map.get(tag.parent_id) ?? []), tag]);
+    }
+    return map;
+  }, [tags]);
+
+  const visibleEvents = useMemo(
+    () => events.filter((event) => event.status !== "trashed"),
+    [events],
+  );
+
+  const countByTag = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const event of visibleEvents) {
+      if (!event.tag_id) continue;
+      map.set(event.tag_id, (map.get(event.tag_id) ?? 0) + 1);
+    }
+    return map;
+  }, [visibleEvents]);
+
+  const eventsForParent = (parent: Tag) => {
+    const childIds = new Set((childrenByParent.get(parent.id) ?? []).map((c) => c.id));
+    return visibleEvents
+      .filter((event) => event.tag_id === parent.id || Boolean(event.tag_id && childIds.has(event.tag_id)))
+      .sort(compareEventsByDeadline);
+  };
+
+  const selectedParent = selectedParentId ? tags.find((t) => t.id === selectedParentId) ?? null : null;
+
+  const createParent = async () => {
+    if (!parentName.trim()) {
+      setMessage("请输入父标签名称");
+      return;
+    }
+    setSaving(true);
+    setMessage(null);
+    try {
+      await api.createTag({ name: parentName.trim(), color: parentColor, parent_id: null });
+      setParentName("");
+      await refresh();
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : "创建标签失败");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const createChild = async (parent: Tag) => {
+    if (!childName.trim()) {
+      setMessage("请输入子标签名称");
+      return;
+    }
+    setSaving(true);
+    setMessage(null);
+    try {
+      await api.createTag({
+        name: childName.trim(),
+        color: childColor || parent.color,
+        parent_id: parent.id,
+      });
+      setChildName("");
+      setAddingChildParentId(null);
+      await refresh();
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : "创建子标签失败");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const startEdit = (tag: Tag) => {
+    setEditingTagId(tag.id);
+    setEditName(tag.name);
+    setEditColor(tag.color || "#007AFF");
+    setMessage(null);
+  };
+
+  const saveEdit = async (tag: Tag) => {
+    if (!editName.trim()) {
+      setMessage("标签名称不能为空");
+      return;
+    }
+    setSaving(true);
+    setMessage(null);
+    try {
+      await api.updateTag(tag.id, { name: editName.trim(), color: editColor });
+      setEditingTagId(null);
+      await refresh();
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : "更新标签失败");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const confirmDeleteTag = (tag: Tag) => {
+    const isParent = !tag.parent_id;
+    const childCount = isParent ? (childrenByParent.get(tag.id)?.length ?? 0) : 0;
+    const affectedEvents = isParent ? eventsForParent(tag).length : (countByTag.get(tag.id) ?? 0);
+    const details = [
+      childCount > 0 ? `包含 ${childCount} 个子标签` : "",
+      affectedEvents > 0 ? `关联 ${affectedEvents} 条事件（删除后事件保留为未分类）` : "",
+    ]
+      .filter(Boolean)
+      .join("，");
+
+    requestConfirm({
+      title: `删除标签「${tag.name}」`,
+      body: details ? `确认删除该标签吗？${details}。` : "确认删除该标签吗？",
+      confirmText: "删除标签",
+      tone: "danger",
+      onConfirm: async () => {
+        setMessage(null);
+        await api.deleteTag(tag.id);
+        if (selectedParentId === tag.id) onSelectParentId(null);
+        await refresh();
+      },
+    });
+  };
+
+  if (selectedParent) {
+    const parentEvents = eventsForParent(selectedParent);
+    const children = childrenByParent.get(selectedParent.id) ?? [];
+    return (
+      <div className="apple-subpage-stack">
+        <div className="apple-tag-detail-summary">
+          <span className="apple-tag-swatch" style={{ background: selectedParent.color }} />
+          <div>
+            <strong>{selectedParent.name}</strong>
+            <span>
+              {children.length} 个子标签 · {parentEvents.length} 条事件
+            </span>
+          </div>
+        </div>
+        {children.length > 0 && (
+          <div className="apple-chip-row">
+            {children.map((child) => (
+              <span className="apple-chip" key={child.id}>
+                <span className="tag-dot" style={{ background: child.color || selectedParent.color }} />
+                <span>
+                  {child.name} ({countByTag.get(child.id) ?? 0})
+                </span>
+              </span>
+            ))}
+          </div>
+        )}
+        <div className="apple-flat-event-list">
+          {parentEvents.map((event) => renderTagEventCard(event))}
+          {!parentEvents.length && (
+            <div className="empty-state apple-empty">
+              <ListChecks size={32} />
+              <strong>这个标签下暂无事件</strong>
+              <p>归属于该父标签及其子标签的事件会汇总在这里。</p>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="apple-subpage-stack">
+      <div className="apple-group-section">
+        <span className="apple-group-label">新建父标签</span>
+        <div className="apple-group-card apple-tag-create-bar">
+          <input
+            type="color"
+            className="apple-color-input"
+            value={parentColor}
+            onChange={(e) => setParentColor(e.target.value)}
+            title="选择标签颜色"
+          />
+          <input
+            className="apple-inline-input"
+            placeholder="输入父标签名称，例如：工作、学习"
+            value={parentName}
+            onChange={(e) => setParentName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") void createParent();
+            }}
+          />
+          <button
+            type="button"
+            className="apple-compact-primary"
+            disabled={saving || !parentName.trim()}
+            onClick={() => void createParent()}
+          >
+            <Plus size={16} />
+            <span>添加</span>
+          </button>
+        </div>
+        {message && <p className="apple-field-error">{message}</p>}
+      </div>
+
+      <div className="apple-group-section">
+        <span className="apple-group-label">已有标签（{parents.length}）</span>
+        <div className="apple-tag-groups">
+          {parents.map((parent) => {
+            const children = childrenByParent.get(parent.id) ?? [];
+            const parentEvents = eventsForParent(parent);
+            const isEditingParent = editingTagId === parent.id;
+            const isAddingChild = addingChildParentId === parent.id;
+
+            return (
+              <div className="apple-group-card apple-tag-card" key={parent.id}>
+                {isEditingParent ? (
+                  <div className="apple-tag-edit-row">
+                    <input
+                      type="color"
+                      className="apple-color-input"
+                      value={editColor}
+                      onChange={(e) => setEditColor(e.target.value)}
+                    />
+                    <input
+                      className="apple-inline-input"
+                      value={editName}
+                      onChange={(e) => setEditName(e.target.value)}
+                      autoFocus
+                    />
+                    <button
+                      type="button"
+                      className="apple-icon-btn ok"
+                      title="保存"
+                      disabled={saving}
+                      onClick={() => void saveEdit(parent)}
+                    >
+                      <Check size={16} />
+                    </button>
+                    <button
+                      type="button"
+                      className="apple-icon-btn"
+                      title="取消"
+                      onClick={() => setEditingTagId(null)}
+                    >
+                      <X size={16} />
+                    </button>
+                  </div>
+                ) : (
+                  <div className="apple-tag-card-head">
+                    <button
+                      type="button"
+                      className="apple-tag-head-main"
+                      onClick={() => onSelectParentId(parent.id)}
+                    >
+                      <span className="apple-tag-swatch" style={{ background: parent.color }} />
+                      <div className="apple-row-text">
+                        <span className="apple-row-title">{parent.name}</span>
+                        <small className="apple-row-sub">
+                          {children.length} 个子标签 · {parentEvents.length} 条事件
+                        </small>
+                      </div>
+                    </button>
+                    <div className="apple-tag-head-actions">
+                      <button
+                        type="button"
+                        className="apple-icon-btn"
+                        title="添加子标签"
+                        onClick={() => {
+                          setAddingChildParentId(isAddingChild ? null : parent.id);
+                          setChildColor(parent.color);
+                          setChildName("");
+                        }}
+                      >
+                        <Plus size={16} />
+                      </button>
+                      <button
+                        type="button"
+                        className="apple-icon-btn"
+                        title="编辑父标签"
+                        onClick={() => startEdit(parent)}
+                      >
+                        <Pencil size={15} />
+                      </button>
+                      <button
+                        type="button"
+                        className="apple-icon-btn danger"
+                        title="删除父标签"
+                        onClick={() => confirmDeleteTag(parent)}
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {isAddingChild && (
+                  <div className="apple-tag-edit-row child-create">
+                    <input
+                      type="color"
+                      className="apple-color-input"
+                      value={childColor}
+                      onChange={(e) => setChildColor(e.target.value)}
+                    />
+                    <input
+                      className="apple-inline-input"
+                      placeholder={`添加「${parent.name}」的子标签`}
+                      value={childName}
+                      onChange={(e) => setChildName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") void createChild(parent);
+                      }}
+                      autoFocus
+                    />
+                    <button
+                      type="button"
+                      className="apple-compact-primary"
+                      disabled={saving || !childName.trim()}
+                      onClick={() => void createChild(parent)}
+                    >
+                      添加
+                    </button>
+                  </div>
+                )}
+
+                {children.length > 0 && (
+                  <div className="apple-child-tag-list">
+                    {children.map((child) =>
+                      editingTagId === child.id ? (
+                        <div className="apple-tag-edit-row inline-child" key={child.id}>
+                          <input
+                            type="color"
+                            className="apple-color-input"
+                            value={editColor}
+                            onChange={(e) => setEditColor(e.target.value)}
+                          />
+                          <input
+                            className="apple-inline-input"
+                            value={editName}
+                            onChange={(e) => setEditName(e.target.value)}
+                            autoFocus
+                          />
+                          <button
+                            type="button"
+                            className="apple-icon-btn ok"
+                            disabled={saving}
+                            onClick={() => void saveEdit(child)}
+                          >
+                            <Check size={15} />
+                          </button>
+                          <button
+                            type="button"
+                            className="apple-icon-btn"
+                            onClick={() => setEditingTagId(null)}
+                          >
+                            <X size={15} />
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="apple-child-chip" key={child.id}>
+                          <span className="tag-dot" style={{ background: child.color || parent.color }} />
+                          <span>
+                            {child.name} · {countByTag.get(child.id) ?? 0}
+                          </span>
+                          <button
+                            type="button"
+                            className="apple-chip-action"
+                            title="编辑子标签"
+                            onClick={() => startEdit(child)}
+                          >
+                            <Pencil size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            className="apple-chip-action danger"
+                            title="删除子标签"
+                            onClick={() => confirmDeleteTag(child)}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+                      ),
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+          {!parents.length && (
+            <div className="empty-state apple-empty">
+              <TagIcon size={30} />
+              <strong>暂无标签</strong>
+              <p>先在上方添加一个父标签来分类你的事件。</p>
+            </div>
+          )}
+        </div>
+      </div>
+      {/* Keep tagMap reference valid for downstream consumers */}
+      <span className="sr-only">{tagMap.size}</span>
+    </div>
+  );
+}
+
+function AppleUpdatesSubpage({
+  version,
+  versionCode,
+  refreshNativePermissions,
+  openNativePermission,
+  downloadAndInstallApk,
+}: {
+  version: string;
+  versionCode: number;
+  refreshNativePermissions: () => Promise<NativePermissionStatus | null>;
+  openNativePermission: (method: string) => Promise<void>;
+  downloadAndInstallApk: (
+    url: string,
+    onProgress: (progress: ApkDownloadProgress) => void,
+  ) => Promise<{ installerOpened: boolean }>;
+}) {
+  const [checking, setChecking] = useState(false);
+  const [installing, setInstalling] = useState(false);
+  const [update, setUpdate] = useState<AppUpdateInfo | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [pendingInstallUrl, setPendingInstallUrl] = useState<string | null>(null);
+  const [downloadProgress, setDownloadProgress] = useState<ApkDownloadProgress | null>(null);
+  const installAttemptRef = useRef(false);
+
+  const checkUpdate = async () => {
+    setChecking(true);
+    setMessage(null);
+    try {
+      const result = await api.appUpdate(version, versionCode);
+      setUpdate(result);
+      if (!result.has_update) {
+        setMessage("当前已经是最新版本");
+      } else if (!result.apk_url) {
+        setMessage("发现新版本，但服务端暂未配置安装包下载地址");
+      }
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : "检查更新失败");
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const runInstaller = async (url: string) => {
+    if (installAttemptRef.current) return;
+    installAttemptRef.current = true;
+    setInstalling(true);
+    setDownloadProgress({ downloadedBytes: 0, totalBytes: -1, percent: -1 });
+    setMessage("正在下载安装包…");
+    try {
+      const result = await downloadAndInstallApk(url, setDownloadProgress);
+      setMessage(result.installerOpened ? "安装界面已打开，请确认安装" : "安装包已下载完成");
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : "下载安装失败");
+    } finally {
+      installAttemptRef.current = false;
+      setInstalling(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!pendingInstallUrl) return undefined;
+    let active = true;
+    const continueAfterPermission = async () => {
+      if (document.visibilityState !== "visible" || installing) return;
+      const status = await refreshNativePermissions().catch(() => null);
+      if (!active || !status?.installPackages) return;
+      const url = pendingInstallUrl;
+      setPendingInstallUrl(null);
+      await runInstaller(url);
+    };
+    window.addEventListener("focus", continueAfterPermission);
+    document.addEventListener("visibilitychange", continueAfterPermission);
+    return () => {
+      active = false;
+      window.removeEventListener("focus", continueAfterPermission);
+      document.removeEventListener("visibilitychange", continueAfterPermission);
+    };
+  }, [installing, pendingInstallUrl]);
+
+  const installUpdate = async () => {
+    if (!update?.apk_url) return;
+    if (!Capacitor.isNativePlatform()) {
+      window.open(update.apk_url, "_blank", "noopener,noreferrer");
+      return;
+    }
+    const status = await refreshNativePermissions().catch(() => null);
+    if (!status?.installPackages) {
+      setPendingInstallUrl(update.apk_url);
+      setMessage("请先允许事件计划安装应用，返回后将自动继续下载");
+      await openNativePermission("openInstallPermissionSettings");
+      return;
+    }
+    await runInstaller(update.apk_url);
+  };
+
+  return (
+    <div className="apple-subpage-stack">
+      <div className="apple-group-card apple-version-hero">
+        <div className="apple-version-badge">v{version}</div>
+        <strong>事件计划</strong>
+        <span>内部版本号 {versionCode}</span>
+      </div>
+
+      <button
+        type="button"
+        className="apple-primary-cta"
+        disabled={checking}
+        onClick={() => void checkUpdate()}
+      >
+        {checking ? <Loader2 className="spin" size={18} /> : <RotateCcw size={18} />}
+        <span>{checking ? "正在检查更新…" : "检查更新"}</span>
+      </button>
+
+      {update && (
+        <div className="apple-group-card apple-update-card">
+          <div className="apple-update-head">
+            <span>{update.has_update ? "发现新版本" : "已是最新版本"}</span>
+            <strong>
+              v{update.latest_version} ({update.latest_version_code})
+            </strong>
+          </div>
+          {update.notes && <p className="apple-update-notes">{update.notes}</p>}
+          {update.required && <p className="apple-field-error">此版本为必要更新，建议尽快安装。</p>}
+          {installing && downloadProgress && (
+            <div className="app-update-progress" aria-live="polite">
+              <div>
+                <span>正在下载</span>
+                <strong>
+                  {downloadProgress.percent >= 0
+                    ? `${downloadProgress.percent}%`
+                    : formatDownloadBytes(downloadProgress.downloadedBytes)}
+                </strong>
+              </div>
+              <progress
+                max={100}
+                value={downloadProgress.percent >= 0 ? downloadProgress.percent : undefined}
+              />
+              <small>
+                {formatDownloadBytes(downloadProgress.downloadedBytes)}
+                {downloadProgress.totalBytes > 0
+                  ? ` / ${formatDownloadBytes(downloadProgress.totalBytes)}`
+                  : ""}
+              </small>
+            </div>
+          )}
+          {update.has_update && (
+            <button
+              type="button"
+              className="apple-primary-cta"
+              disabled={!update.apk_url || installing}
+              onClick={() => void installUpdate()}
+            >
+              {installing ? <Loader2 className="spin" size={18} /> : <Download size={18} />}
+              <span>{installing ? "正在下载…" : "下载并安装"}</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {message && <p className="apple-field-notice">{message}</p>}
+    </div>
+  );
+}

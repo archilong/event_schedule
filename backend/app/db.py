@@ -179,6 +179,11 @@ def migrate_sqlite() -> None:
         tag_columns = {column["name"] for column in inspector.get_columns("tag")}
         if "deleted_at" not in tag_columns:
             connection.execute(text("ALTER TABLE tag ADD COLUMN deleted_at DATETIME"))
+        event_columns = {column["name"] for column in inspector.get_columns("event")}
+        if "reminder_enabled" not in event_columns:
+            connection.execute(text("ALTER TABLE event ADD COLUMN reminder_enabled BOOLEAN DEFAULT 0 NOT NULL"))
+        if "reminder_at" not in event_columns:
+            connection.execute(text("ALTER TABLE event ADD COLUMN reminder_at DATETIME"))
         model_columns = {column["name"] for column in inspector.get_columns("modelprofile")}
         if "system_model_id" not in model_columns:
             connection.execute(text("ALTER TABLE modelprofile ADD COLUMN system_model_id VARCHAR"))

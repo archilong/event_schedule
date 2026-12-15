@@ -102,6 +102,8 @@ class Event(SQLModel, table=True):
     issued_at: datetime = Field(index=True)
     deadline_at: datetime = Field(index=True)
     start_at: Optional[datetime] = Field(default=None, index=True)
+    reminder_enabled: bool = Field(default=False)
+    reminder_at: Optional[datetime] = Field(default=None, index=True)
     status: EventStatus = Field(default=EventStatus.pending, index=True)
     priority: Priority = Field(default=Priority.normal, index=True)
     tag_id: Optional[str] = Field(default=None, foreign_key="tag.id", index=True)

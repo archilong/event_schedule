@@ -182,6 +182,8 @@ class EventCreate(BaseModel):
     issued_at: Optional[datetime] = None
     deadline_at: datetime
     start_at: Optional[datetime] = None
+    reminder_enabled: bool = False
+    reminder_at: Optional[datetime] = None
     status: EventStatus = EventStatus.pending
     priority: Priority = Priority.normal
     tag_id: Optional[str] = None
@@ -201,6 +203,8 @@ class EventUpdate(BaseModel):
     issued_at: Optional[datetime] = None
     deadline_at: Optional[datetime] = None
     start_at: Optional[datetime] = None
+    reminder_enabled: Optional[bool] = None
+    reminder_at: Optional[datetime] = None
     status: Optional[EventStatus] = None
     priority: Optional[Priority] = None
     tag_id: Optional[str] = None
@@ -219,6 +223,8 @@ class EventRead(BaseModel):
     issued_at: datetime
     deadline_at: datetime
     start_at: Optional[datetime]
+    reminder_enabled: bool = False
+    reminder_at: Optional[datetime] = None
     status: EventStatus
     priority: Priority
     tag_id: Optional[str]
@@ -362,6 +368,8 @@ class ExtractedEventDraft(BaseModel):
     issued_at: Optional[datetime]
     deadline_at: Optional[datetime]
     start_at: Optional[datetime] = None
+    reminder_enabled: bool = False
+    reminder_at: Optional[datetime] = None
     tag_suggestion: Optional[dict[str, Optional[str]]] = None
     priority: Priority = Priority.normal
     location: Optional[str] = None
