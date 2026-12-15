@@ -218,6 +218,34 @@ export const api = {
       timeoutMs: 120_000,
     },
   ),
+  sendButlerMessageWithFiles: async (
+    conversationId: string,
+    content: string,
+    files: File[],
+    modelProfileId?: string,
+  ): Promise<ButlerChatResponse> => {
+    const form = new FormData();
+    form.append("content", content);
+    if (modelProfileId) form.append("model_profile_id", modelProfileId);
+    for (const file of files) {
+      form.append("files", file);
+    }
+    const response = await fetchWithTimeout(
+      `/event-butler/conversations/${encodeURIComponent(conversationId)}/messages/upload`,
+      {
+        method: "POST",
+        headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+        body: form,
+      },
+      UPLOAD_TIMEOUT_MS,
+      0,
+    );
+    if (!response.ok) {
+      const body = await response.text();
+      throw new ApiError(response.status, parseApiErrorMessage(body, response.statusText));
+    }
+    return response.json() as Promise<ButlerChatResponse>;
+  },
   deleteButlerConversation: (conversationId: string) => request<{ status: string }>(`/event-butler/conversations/${encodeURIComponent(conversationId)}`, { method: "DELETE" }),
   source: (id: string) => request<Source>(`/sources/${id}`),
   sourceFile: async (id: string) => {

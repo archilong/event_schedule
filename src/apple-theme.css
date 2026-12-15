@@ -2634,3 +2634,688 @@ body {
     align-items: stretch;
   }
 }
+
+
+/* ==========================================================================
+   Apple Event Butler Module (Primary Multimodal AI Hub + Matrix Quick Grid)
+   ========================================================================== */
+
+.apple-butler-orb {
+  display: inline-grid;
+  place-items: center;
+  border-radius: 32%;
+  background: linear-gradient(135deg, #007aff 0%, #5856d6 55%, #af52de 100%);
+  box-shadow: 0 8px 20px rgba(0, 122, 255, 0.28);
+  flex: 0 0 auto;
+}
+
+.apple-butler-shell {
+  display: flex;
+  flex-direction: column;
+  height: var(--module-height);
+  min-height: 0;
+  border-radius: 18px;
+  background: var(--panel);
+  border: 0.5px solid var(--line);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+}
+
+.apple-butler-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 54px;
+  padding: 8px 14px;
+  border-bottom: 0.5px solid var(--line);
+  background: var(--panel);
+  flex: 0 0 auto;
+}
+
+.apple-butler-head-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.apple-butler-head-badge {
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 11px;
+  background: var(--blue-soft);
+  color: var(--blue);
+  flex: 0 0 auto;
+}
+
+.apple-butler-head-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.apple-butler-head-text strong {
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.apple-butler-head-text small {
+  font-size: 12px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.apple-butler-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.apple-butler-new-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 36px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  color: var(--ink);
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s ease, transform 0.12s ease;
+}
+
+.apple-butler-new-btn:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.apple-butler-new-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+/* Scroll container: strict top-down flow + instant snap on load (fixes downward jump bug) */
+.apple-butler-messages {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 16px 14px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  scrollbar-width: thin;
+}
+
+/* Welcome Hero & Matrix Card Grid */
+.apple-butler-welcome {
+  margin: auto 0;
+  width: 100%;
+  max-width: 560px;
+  align-self: center;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 6px 2px 10px;
+}
+
+.apple-butler-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+}
+
+.apple-butler-hero h2 {
+  margin: 2px 0 0;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+
+.apple-butler-hero p {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.apple-butler-matrix {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.apple-matrix-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 14px 13px;
+  border: 0.5px solid var(--line);
+  border-radius: 18px;
+  background: var(--surface-subtle);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition: transform 0.14s ease, background 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.apple-matrix-card:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--line-strong);
+  box-shadow: var(--shadow-card);
+}
+
+.apple-matrix-card:active:not(:disabled) {
+  transform: scale(0.975);
+}
+
+.apple-matrix-card:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.apple-matrix-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  color: #ffffff;
+  margin-bottom: 2px;
+}
+
+.apple-matrix-icon.blue { background: #007aff; }
+.apple-matrix-icon.purple { background: #af52de; }
+.apple-matrix-icon.green { background: #34c759; }
+.apple-matrix-icon.orange { background: #ff9500; }
+.apple-matrix-icon.teal { background: #30b0c7; }
+.apple-matrix-icon.indigo { background: #5856d6; }
+
+.apple-matrix-card strong {
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--ink);
+}
+
+.apple-matrix-card small {
+  font-size: 12.5px;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+/* Chat Bubbles */
+.apple-chat-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  max-width: 100%;
+}
+
+.apple-chat-row.user {
+  justify-content: flex-end;
+}
+
+.apple-chat-avatar {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+.apple-chat-bubble-wrap {
+  max-width: min(86%, 640px);
+  min-width: 0;
+}
+
+.apple-chat-row.user .apple-chat-bubble-wrap {
+  max-width: min(84%, 560px);
+}
+
+.apple-chat-bubble {
+  padding: 11px 14px;
+  border-radius: 18px;
+  font-size: 15px;
+  line-height: 1.55;
+  word-break: break-word;
+}
+
+.apple-chat-bubble.user {
+  background: var(--blue);
+  color: #ffffff;
+  border-bottom-right-radius: 6px;
+}
+
+.apple-chat-bubble.user p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.apple-chat-bubble.assistant {
+  background: var(--surface-subtle);
+  color: var(--ink);
+  border-top-left-radius: 6px;
+  border: 0.5px solid var(--line);
+}
+
+.apple-chat-bubble.assistant.pending {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.apple-chat-assistant-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Attachments inside user bubble */
+.apple-msg-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.apple-msg-attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 8px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.apple-msg-attachment-chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 180px;
+}
+
+.apple-msg-attachment-thumb {
+  width: 34px;
+  height: 34px;
+  border-radius: 7px;
+  object-fit: cover;
+  flex: 0 0 auto;
+}
+
+/* Clickable Created-Event Cards inside Assistant Reply */
+.apple-butler-created-events {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.apple-butler-event-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 11px 12px;
+  border: 0.5px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel);
+  box-shadow: var(--shadow-card);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
+}
+
+.apple-butler-event-card:hover {
+  border-color: var(--blue);
+  background: var(--hover);
+}
+
+.apple-butler-event-card:active {
+  transform: scale(0.985);
+}
+
+.apple-butler-event-check {
+  color: var(--ok);
+  display: inline-flex;
+  flex: 0 0 auto;
+}
+
+.apple-butler-event-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.apple-butler-event-info strong {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.apple-butler-event-info small {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.apple-butler-event-bell {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--blue-soft);
+  color: var(--blue);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.apple-butler-notice {
+  margin: 0;
+  padding: 6px 14px;
+  font-size: 13px;
+  color: var(--blue);
+  background: var(--blue-soft);
+  border-top: 0.5px solid var(--line);
+}
+
+/* Multimodal Composer Area */
+.apple-butler-composer-wrap {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 12px 10px;
+  border-top: 0.5px solid var(--line);
+  background: var(--panel);
+}
+
+.apple-pending-attachments {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  scrollbar-width: none;
+}
+
+.apple-pending-attachments::-webkit-scrollbar {
+  display: none;
+}
+
+.apple-pending-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: 0 0 auto;
+  padding: 4px 8px 4px 5px;
+  border-radius: 12px;
+  background: var(--surface-subtle);
+  border: 0.5px solid var(--line);
+}
+
+.apple-pending-chip img {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  object-fit: cover;
+}
+
+.apple-pending-doc-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  background: var(--blue-soft);
+  color: var(--blue);
+}
+
+.apple-pending-name {
+  max-width: 120px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.apple-pending-chip button {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--hover);
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.apple-pending-clear {
+  flex: 0 0 auto;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+
+.apple-butler-quickbar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.apple-butler-quickbar::-webkit-scrollbar {
+  display: none;
+}
+
+.apple-composer-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  min-height: 34px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s ease, transform 0.12s ease;
+}
+
+.apple-composer-tool-btn:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.apple-composer-tool-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.apple-composer-tool-btn.accent {
+  background: var(--blue-soft);
+  color: var(--blue);
+}
+
+.apple-butler-input-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: flex-end;
+}
+
+.apple-butler-input-row textarea {
+  width: 100%;
+  min-height: 44px;
+  max-height: 112px;
+  padding: 10px 14px;
+  border: 0.5px solid var(--line);
+  border-radius: 22px;
+  background: var(--surface-subtle);
+  color: var(--ink);
+  font-size: 15.5px;
+  line-height: 1.4;
+  resize: none;
+  outline: none;
+  scrollbar-width: none;
+}
+
+.apple-butler-input-row textarea::-webkit-scrollbar {
+  display: none;
+}
+
+.apple-butler-input-row textarea:focus {
+  border-color: var(--blue);
+}
+
+.apple-butler-send-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--blue);
+  color: #ffffff;
+  cursor: pointer;
+  flex: 0 0 auto;
+  transition: opacity 0.15s ease, transform 0.12s ease;
+}
+
+.apple-butler-send-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+.apple-butler-send-btn:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+@media (max-width: 900px) {
+  .apple-butler-shell {
+    height: auto;
+    flex: 1;
+    min-height: 0;
+    border-radius: 16px;
+  }
+
+  .apple-butler-head {
+    min-height: 48px;
+    padding: 6px 12px;
+  }
+
+  .apple-butler-messages {
+    padding: 12px 12px 10px;
+    scrollbar-width: none;
+  }
+
+  .apple-butler-messages::-webkit-scrollbar {
+    display: none;
+  }
+
+  .apple-butler-welcome {
+    gap: 14px;
+    padding: 4px 0 6px;
+  }
+
+  .apple-butler-hero h2 {
+    font-size: 20px;
+  }
+
+  .apple-butler-hero p {
+    font-size: 13px;
+  }
+
+  .apple-butler-matrix {
+    gap: 9px;
+  }
+
+  .apple-matrix-card {
+    padding: 12px 11px;
+    border-radius: 16px;
+  }
+
+  .apple-matrix-card strong {
+    font-size: 14.5px;
+  }
+
+  .apple-matrix-card small {
+    font-size: 12px;
+  }
+
+  .apple-butler-composer-wrap {
+    padding: 8px 10px 9px;
+  }
+
+  .stats-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+    overflow: visible;
+    padding-bottom: 0;
+  }
+
+  .stats-grid .stat {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    flex: initial;
+    min-height: 52px;
+    padding: 6px 4px;
+    text-align: center;
+  }
+
+  .stats-grid .stat svg {
+    display: none;
+  }
+
+  .stats-grid .stat strong {
+    order: -1;
+    font-size: 17px;
+    line-height: 1.15;
+  }
+
+  .stats-grid .stat span {
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+}

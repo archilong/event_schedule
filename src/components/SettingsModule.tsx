@@ -50,7 +50,7 @@ export type SettingsSection =
   | "updates";
 
 export type ThemeMode = "light" | "deep";
-export type PrimaryViewId = "inbox" | "events" | "calendar" | "butler";
+export type PrimaryViewId = "butler" | "events" | "calendar";
 export type FeatureVisibility = Record<PrimaryViewId, boolean>;
 export type ReminderRuleKey = "overdueDaily" | "todayAgendaDaily";
 export type ReminderRule = { enabled: boolean; days: number; time: string };

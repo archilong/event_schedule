@@ -89,6 +89,13 @@ export interface ButlerGeneratedFile {
   download_url: string;
 }
 
+export interface ButlerAttachment {
+  name: string;
+  kind: "image" | "document" | string;
+  source_id?: string | null;
+  preview_url?: string;
+}
+
 export interface ButlerMessage {
   id: string;
   conversation_id: string;
@@ -97,6 +104,8 @@ export interface ButlerMessage {
   model_profile_id: string | null;
   created_at: string;
   files: ButlerGeneratedFile[];
+  attachments?: ButlerAttachment[];
+  created_events?: EventItem[];
 }
 
 export interface ButlerChatResponse {
@@ -105,6 +114,7 @@ export interface ButlerChatResponse {
   assistant_message: ButlerMessage;
   warnings: string[];
   referenced_event_count: number;
+  created_events?: EventItem[];
 }
 
 export interface Draft {

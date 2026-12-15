@@ -3,7 +3,6 @@ import {
   ArrowLeft,
   BrainCircuit,
   CalendarDays,
-  Camera,
   ChartNoAxesGantt,
   Check,
   Clock3,
@@ -11,47 +10,34 @@ import {
   Database,
   Eye,
   EyeOff,
-  File as FileIcon,
-  FileSpreadsheet,
   FileText,
-  Filter,
   Gauge,
   Image as ImageIcon,
   KeyRound,
   ListChecks,
   Loader2,
-  Download,
-  MessageCircle,
   Mic,
-  MoreVertical,
-  FolderOpen,
   Pencil,
   Plus,
   RotateCcw,
   Search,
-  Send,
   Settings,
-  LogOut,
-  Sparkles,
-  Tag as TagIcon,
   Trash2,
-  Upload,
   Volume2,
-  X,
 } from "lucide-react";
 import { App as CapacitorApp } from "@capacitor/app";
 import { Capacitor, registerPlugin } from "@capacitor/core";
 import type { ComponentType, PointerEvent as ReactPointerEvent } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
-import { API_BASE, API_REQUEST_ACTIVITY_EVENT, api, getApiToken, getStoredAuthUser, hasApiToken, isAuthError, setApiToken } from "./api";
+import { API_REQUEST_ACTIVITY_EVENT, api, getStoredAuthUser, hasApiToken, isAuthError, setApiToken } from "./api";
 import { AppleSegmentSelect, AppleSelect, type ApplePickerOption } from "./components/ApplePicker";
+import { ButlerIcon } from "./components/ButlerIcon";
+import { ButlerModule } from "./components/ButlerModule";
 import { EventsModule } from "./components/EventsModule";
 import { SettingsModule, type SettingsSection } from "./components/SettingsModule";
-import { cacheSourceImageFile, loadSourceImageBlob } from "./sourceImageCache";
-import type { AppUpdateInfo, AuthUser, ButlerConversation, ButlerGeneratedFile, ButlerMessage, Draft, EventItem, ExtractResponse, ModelProfile, Priority, Source, Stats, Tag } from "./types";
+import { loadSourceImageBlob } from "./sourceImageCache";
+import type { AuthUser, EventItem, ModelProfile, Priority, Source, Stats, Tag } from "./types";
 import {
   dismissPermissionPromptForToday,
   hydrateEventReminder,
@@ -62,7 +48,7 @@ import {
   saveLocalEventReminder,
 } from "./utils/appHelpers";
 
-type View = "inbox" | "events" | "calendar" | "gantt" | "butler" | "settings";
+type View = "butler" | "events" | "calendar" | "gantt" | "settings";
 type ThemeMode = "light" | "deep";
 type StatusFilter = "all" | "active" | "done" | "overdue";
 type EventQuickFilter = StatusFilter;
@@ -95,26 +81,23 @@ type FeatureVisibility = Record<PrimaryView, boolean>;
 type NavItem = { id: View; label: string; icon: ComponentType<{ size?: number }> };
 
 const navItems: NavItem[] = [
-  { id: "inbox", label: "AI 收集箱", icon: Sparkles },
+  { id: "butler", label: "事件管家", icon: ButlerIcon },
   { id: "events", label: "事件总览", icon: ListChecks },
   { id: "calendar", label: "事件日历", icon: CalendarDays },
-  { id: "butler", label: "事件管家", icon: MessageCircle },
   { id: "settings", label: "设置", icon: Settings },
 ];
 
 const featureItems: Array<NavItem & { id: PrimaryView }> = [
-  { id: "inbox", label: "AI 收集箱", icon: Sparkles },
+  { id: "butler", label: "事件管家", icon: ButlerIcon },
   { id: "events", label: "事件总览", icon: ListChecks },
   { id: "calendar", label: "事件日历", icon: CalendarDays },
-  { id: "butler", label: "事件管家", icon: MessageCircle },
 ];
 
-const primaryViews: PrimaryView[] = ["inbox", "events", "calendar", "butler"];
+const primaryViews: PrimaryView[] = ["butler", "events", "calendar"];
 const defaultFeatureVisibility: FeatureVisibility = {
-  inbox: true,
+  butler: true,
   events: true,
   calendar: true,
-  butler: true,
 };
 
 const defaultReminderSettings: ReminderSettings = {
@@ -154,13 +137,6 @@ const filterStatusPickerOptions: ApplePickerOption[] = [
   { value: "overdue", label: "已逾期" },
 ];
 
-const butlerFileSortOptions: ApplePickerOption[] = [
-  { value: "modified_desc", label: "修改时间：最新优先" },
-  { value: "modified_asc", label: "修改时间：最早优先" },
-  { value: "type_asc", label: "文件类型：升序" },
-  { value: "type_desc", label: "文件类型：降序" },
-];
-
 function buildTagPickerOptions(tags: Tag[], tagMap: Map<string, Tag>, emptyLabel = "未分类"): ApplePickerOption[] {
   return [
     { value: "", label: emptyLabel, color: "#8e8e93" },
@@ -188,7 +164,15 @@ function readStoredTheme(): ThemeMode {
 function readStoredFeatureVisibility(): FeatureVisibility {
   try {
     const stored = JSON.parse(window.localStorage.getItem("event_schedule_features") ?? "{}") as Partial<FeatureVisibility>;
-    return { ...defaultFeatureVisibility, ...stored };
+    const next: FeatureVisibility = {
+      butler: typeof stored.butler === "boolean" ? stored.butler : defaultFeatureVisibility.butler,
+      events: typeof stored.events === "boolean" ? stored.events : defaultFeatureVisibility.events,
+      calendar: typeof stored.calendar === "boolean" ? stored.calendar : defaultFeatureVisibility.calendar,
+    };
+    if (!next.butler && !next.events && !next.calendar) {
+      return defaultFeatureVisibility;
+    }
+    return next;
   } catch {
     return defaultFeatureVisibility;
   }
@@ -248,21 +232,6 @@ type ConfirmAction = {
   confirmText: string;
   tone?: "danger" | "normal";
   onConfirm: () => Promise<void>;
-};
-
-type UploadedAsset = {
-  id: string;
-  name: string;
-  kind: "image" | "document";
-  status: "processing" | "done" | "error";
-  previewUrl?: string;
-  response?: ExtractResponse;
-  error?: string;
-};
-
-type DraftEdit = Draft & {
-  id: string;
-  selected: boolean;
 };
 
 type VoiceSession = {
@@ -327,8 +296,6 @@ type CachedButlerFile = {
   modifiedAt: string;
   localFileName: string;
 };
-
-type ButlerFileSort = "modified_desc" | "modified_asc" | "type_asc" | "type_desc";
 
 type ApkDownloadProgress = {
   downloadedBytes: number;
@@ -454,7 +421,10 @@ function App() {
   const [authChecking, setAuthChecking] = useState(() => hasApiToken() && !getStoredAuthUser());
   const [bootstrapCacheUserId, setBootstrapCacheUserId] = useState(() => getStoredAuthUser()?.id ?? "");
   const initialBootstrapCache = useMemo(() => readBootstrapCache(bootstrapCacheUserId), [bootstrapCacheUserId]);
-  const [view, setView] = useState<View>("inbox");
+  const [view, setView] = useState<View>(() => {
+    const stored = readStoredFeatureVisibility();
+    return primaryViews.find((id) => stored[id]) ?? "butler";
+  });
   const [settingsSection, setSettingsSection] = useState<SettingsSection>(null);
   const [focusPermissionsToken, setFocusPermissionsToken] = useState(0);
   const [events, setEvents] = useState<EventItem[]>(() => initialBootstrapCache?.events ?? []);
@@ -470,7 +440,6 @@ function App() {
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => readStoredTheme());
   const [featureVisibility, setFeatureVisibility] = useState<FeatureVisibility>(() => readStoredFeatureVisibility());
   const [reminderSettings, setReminderSettings] = useState<ReminderSettings>(() => readStoredReminderSettings());
-  const [loading, setLoading] = useState(false);
   const refreshRetryTimerRef = useRef<number | null>(null);
   const refreshRetryDelayRef = useRef(8_000);
   const refreshInFlightRef = useRef(false);
@@ -822,7 +791,7 @@ function App() {
   const tagMap = useMemo(() => new Map(tags.map((tag) => [tag.id, tag])), [tags]);
   const activeTags = useMemo(() => tags.filter((tag) => !tag.deleted_at), [tags]);
   const defaultModel = useMemo(() => resolveDefaultModel(models), [models]);
-  const showStats = view !== "calendar" && view !== "gantt" && view !== "butler" && view !== "settings";
+  const showStats = view === "butler" || view === "events";
   const visibleNavItems = useMemo(
     () => navItems.filter((item) => item.id === "settings" || (item.id !== "gantt" && featureVisibility[item.id])),
     [featureVisibility],
@@ -906,14 +875,26 @@ function App() {
           />
         )}
 
-        {view === "inbox" && (
-          <InboxView
-            loading={loading}
-            setLoading={setLoading}
+        {view === "butler" && (
+          <ButlerModule
             models={models}
+            user={authUser}
             tags={activeTags}
+            tagMap={tagMap}
             onEventsCreated={upsertEvents}
-            onOpenEvents={() => setView("events")}
+            onSelectEvent={setSelectedEvent}
+            renderCreateModal={({ onClose, onCreated }) => (
+              <CreateEventModal
+                tags={activeTags}
+                onClose={onClose}
+                onCreated={async (createdEvent) => {
+                  onCreated(createdEvent);
+                }}
+              />
+            )}
+            nativeBridge={EventScheduleNative}
+            formatDateTime={formatDateTime}
+            formatTagName={formatTagName}
           />
         )}
         {view === "events" && (
@@ -924,7 +905,7 @@ function App() {
             onEventCreated={upsertEvent}
             onEventChanged={upsertEvent}
             onSelect={setSelectedEvent}
-            onAiCreate={() => setView("inbox")}
+            onAiCreate={() => setView("butler")}
             requestConfirm={setConfirmAction}
             renderCloudRefresh={() => <CloudRefreshButton refresh={refresh} />}
             renderCreateModal={({ onClose, onCreated }) => (
@@ -950,7 +931,6 @@ function App() {
         )}
         {view === "calendar" && <CalendarView events={events} tags={activeTags} tagMap={tagMap} onSelect={setSelectedEvent} refresh={refresh} onEventCreated={upsertEvent} onOpenGantt={() => setView("gantt")} />}
         {view === "gantt" && <GanttView events={events} tags={activeTags} tagMap={tagMap} onSelect={setSelectedEvent} refresh={refresh} onEventChanged={upsertEvent} onBackToCalendar={() => setView("calendar")} />}
-        {view === "butler" && <EventButlerView models={models} user={authUser} />}
         {view === "settings" && (
           <SettingsModule
             activeSection={settingsSection}
@@ -1308,610 +1288,6 @@ function ImageEventCard({
   );
 }
 
-const butlerSuggestionFallback = [
-  "给我事件安排的建议",
-  "我的学习计划需要如何进行？",
-  "帮我找出最近最紧急的事件",
-  "我今天应该先做什么？",
-  "帮我制定本周的执行顺序",
-  "哪些事件可能会逾期？",
-  "帮我平衡工作、学习和生活安排",
-  "把大任务拆成今天可以开始的小步骤",
-  "分析我最近的任务负担是否合理",
-  "根据截止时间给我一份复习计划",
-  "我有哪些已经完成的阶段性成果？",
-  "如何减少拖延并按时完成这些事件？",
-];
-
-function formatButlerConversationTime(value: string) {
-  const normalized = /(?:Z|[+-]\d{2}:\d{2})$/i.test(value) ? value : `${value}Z`;
-  const date = new Date(normalized);
-  if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleString("zh-CN", {
-    timeZone: "Asia/Shanghai",
-    month: "numeric",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
-function EventButlerView({ models, user }: { models: ModelProfile[]; user: AuthUser }) {
-  const [conversations, setConversations] = useState<ButlerConversation[]>([]);
-  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
-  const [messages, setMessages] = useState<ButlerMessage[]>([]);
-  const [suggestions, setSuggestions] = useState<string[]>(butlerSuggestionFallback);
-  const [input, setInput] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [sending, setSending] = useState(false);
-  const [creating, setCreating] = useState(false);
-  const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [historyOpen, setHistoryOpen] = useState(false);
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [fileManagerOpen, setFileManagerOpen] = useState(false);
-  const [cachedFiles, setCachedFiles] = useState<CachedButlerFile[]>([]);
-  const [fileSort, setFileSort] = useState<ButlerFileSort>("modified_desc");
-  const [filesLoading, setFilesLoading] = useState(false);
-  const [downloadingFileId, setDownloadingFileId] = useState<string | null>(null);
-  const [openingFileId, setOpeningFileId] = useState<string | null>(null);
-  const [deletingFileId, setDeletingFileId] = useState<string | null>(null);
-  const [previewFile, setPreviewFile] = useState<{ file: CachedButlerFile; content: string } | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
-  const messagesEndRef = useRef<HTMLDivElement | null>(null);
-  const newlyCreatedConversationIdsRef = useRef(new Set<string>());
-  const defaultModel = useMemo(() => resolveDefaultModel(models), [models]);
-  const canChat = Boolean(defaultModel?.api_key_configured || defaultModel?.is_system);
-  const visibleSuggestions = useMemo(() => pickDailyButlerSuggestions(suggestions), [suggestions]);
-  const isNativeApp = Capacitor.isNativePlatform();
-  const sortedCachedFiles = useMemo(() => sortCachedButlerFiles(cachedFiles, fileSort), [cachedFiles, fileSort]);
-
-  const refreshCachedFiles = async () => {
-    if (!isNativeApp) {
-      setCachedFiles([]);
-      return;
-    }
-    setFilesLoading(true);
-    try {
-      const result = await EventScheduleNative.listButlerFiles({ userId: user.id });
-      setCachedFiles(result.files);
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "本地文件读取失败");
-    } finally {
-      setFilesLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    void refreshCachedFiles();
-  }, [user.id]);
-
-  useEffect(() => {
-    let active = true;
-    const load = async () => {
-      setLoading(true);
-      try {
-        const [items, suggestionResult] = await Promise.all([
-          api.butlerConversations(),
-          api.butlerSuggestions().catch(() => ({ questions: butlerSuggestionFallback })),
-        ]);
-        if (!active) return;
-        setConversations(items);
-        setSuggestions(suggestionResult.questions.length >= 4 ? suggestionResult.questions : butlerSuggestionFallback);
-        setActiveConversationId((current) => current && items.some((item) => item.id === current) ? current : items[0]?.id ?? null);
-      } catch (error) {
-        if (active) setMessage(error instanceof Error ? error.message : "事件管家加载失败");
-      } finally {
-        if (active) setLoading(false);
-      }
-    };
-    void load();
-    return () => { active = false; };
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-    if (!activeConversationId) {
-      setMessages([]);
-      return () => { active = false; };
-    }
-    if (newlyCreatedConversationIdsRef.current.delete(activeConversationId)) {
-      setLoading(false);
-      return () => { active = false; };
-    }
-    setLoading(true);
-    void api.butlerMessages(activeConversationId)
-      .then((items) => { if (active) setMessages(items); })
-      .catch((error) => { if (active) setMessage(error instanceof Error ? error.message : "对话记录加载失败"); })
-      .finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
-  }, [activeConversationId]);
-
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [messages, sending]);
-
-  const startConversation = async () => {
-    if (creating) return null;
-    setCreating(true);
-    setMessage(null);
-    try {
-      const created = await api.createButlerConversation();
-      newlyCreatedConversationIdsRef.current.add(created.id);
-      setConversations((current) => [created, ...current]);
-      setActiveConversationId(created.id);
-      setMessages([]);
-      setHistoryOpen(false);
-      setMenuOpen(false);
-      return created;
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "新建对话失败");
-      return null;
-    } finally {
-      setCreating(false);
-    }
-  };
-
-  const openCachedFile = async (file: CachedButlerFile) => {
-    if (!isNativeApp) return;
-    if (openingFileId) return;
-    setOpeningFileId(file.id);
-    setMessage(null);
-    try {
-      if (isMarkdownFile(file.name, file.mimeType)) {
-        const result = await EventScheduleNative.readButlerMarkdown({ userId: user.id, fileId: file.id });
-        setPreviewFile({ file: result.file, content: result.content });
-      } else {
-        await EventScheduleNative.openButlerFile({ userId: user.id, fileId: file.id });
-      }
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "文件打开失败");
-    } finally {
-      setOpeningFileId(null);
-    }
-  };
-
-  const downloadGeneratedFile = async (file: ButlerGeneratedFile) => {
-    if (downloadingFileId) return;
-    const cached = cachedFiles.find((item) => item.id === file.id);
-    if (cached) {
-      await openCachedFile(cached);
-      return;
-    }
-    setDownloadingFileId(file.id);
-    setMessage(null);
-    try {
-      const url = file.download_url.startsWith("http") ? file.download_url : `${API_BASE}${file.download_url}`;
-      if (isNativeApp) {
-        const downloaded = await EventScheduleNative.downloadButlerFile({
-          url,
-          token: getApiToken(),
-          userId: user.id,
-          fileId: file.id,
-          name: file.name,
-          mimeType: file.mime_type,
-          modifiedAt: file.modified_at,
-        });
-        setCachedFiles((current) => [downloaded, ...current.filter((item) => item.id !== downloaded.id)]);
-      } else {
-        const response = await fetch(url, { headers: { Authorization: `Bearer ${getApiToken()}` } });
-        if (!response.ok) throw new Error(`文件下载失败（${response.status}）`);
-        const blob = await response.blob();
-        const objectUrl = URL.createObjectURL(blob);
-        const anchor = document.createElement("a");
-        anchor.href = objectUrl;
-        anchor.download = file.name;
-        document.body.appendChild(anchor);
-        anchor.click();
-        anchor.remove();
-        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1_000);
-      }
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "文件下载失败");
-    } finally {
-      setDownloadingFileId(null);
-    }
-  };
-
-  const deleteCachedFile = async (file: CachedButlerFile) => {
-    if (!isNativeApp || deletingFileId || !window.confirm(`确认删除本地文件「${file.name}」？`)) return;
-    setDeletingFileId(file.id);
-    setMessage(null);
-    try {
-      await EventScheduleNative.deleteButlerFile({ userId: user.id, fileId: file.id });
-      setCachedFiles((current) => current.filter((item) => item.id !== file.id));
-      if (previewFile?.file.id === file.id) setPreviewFile(null);
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "本地文件删除失败");
-    } finally {
-      setDeletingFileId(null);
-    }
-  };
-
-  const sendQuestion = async (preset?: string) => {
-    const content = (preset ?? input).trim();
-    if (!content || sending) return;
-    setSending(true);
-    setMessage(null);
-    if (!preset) setInput("");
-    let conversationId = activeConversationId;
-    if (!conversationId) {
-      const created = await startConversation();
-      conversationId = created?.id ?? null;
-    }
-    if (!conversationId) {
-      setSending(false);
-      return;
-    }
-    const temporaryId = `pending-${Date.now()}`;
-    const temporaryMessage: ButlerMessage = {
-      id: temporaryId,
-      conversation_id: conversationId,
-      role: "user",
-      content,
-      model_profile_id: defaultModel?.id ?? null,
-      created_at: new Date().toISOString(),
-      files: [],
-    };
-    setMessages((current) => [...current, temporaryMessage]);
-    try {
-      const result = await api.sendButlerMessage(conversationId, content, defaultModel?.id);
-      setMessages((current) => [
-        ...current.filter((item) => item.id !== temporaryId),
-        result.user_message,
-        result.assistant_message,
-      ]);
-      setConversations((current) => [
-        result.conversation,
-        ...current.filter((item) => item.id !== result.conversation.id),
-      ]);
-      if (result.warnings.length) setMessage(result.warnings.join("；"));
-    } catch (error) {
-      setMessages((current) => current.filter((item) => item.id !== temporaryId));
-      setMessage(error instanceof Error ? error.message : "事件管家暂时无法回答");
-      if (!preset) setInput(content);
-    } finally {
-      setSending(false);
-    }
-  };
-
-  const deleteConversation = async (conversation: ButlerConversation) => {
-    if (deletingId || !window.confirm(`确认删除对话「${conversation.title}」？`)) return;
-    setDeletingId(conversation.id);
-    setMessage(null);
-    try {
-      await api.deleteButlerConversation(conversation.id);
-      const remaining = conversations.filter((item) => item.id !== conversation.id);
-      setConversations(remaining);
-      if (activeConversationId === conversation.id) {
-        setActiveConversationId(remaining[0]?.id ?? null);
-        setMessages([]);
-      }
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "删除对话失败");
-    } finally {
-      setDeletingId(null);
-    }
-  };
-
-  return (
-    <section className="butler-panel glass">
-      <div className="butler-chat">
-        <header className="butler-chat-head">
-          <div className="butler-chat-title">
-            <BrainCircuit size={20} />
-            <strong>{conversations.find((item) => item.id === activeConversationId)?.title ?? "新对话"}</strong>
-          </div>
-          <div className="butler-chat-actions">
-            <button className="icon-button" title="新建对话" onClick={() => void startConversation()} disabled={creating}>
-              {creating ? <Loader2 className="spin" size={18} /> : <Plus size={18} />}
-            </button>
-            <div className="butler-more-wrap">
-              <button className="icon-button" title="更多" onClick={() => setMenuOpen((current) => !current)}>
-                <MoreVertical size={19} />
-              </button>
-              {menuOpen && (
-                <>
-                  <button className="butler-menu-backdrop" aria-label="关闭菜单" onClick={() => setMenuOpen(false)} />
-                  <div className="butler-more-menu">
-                    <button onClick={() => { setMenuOpen(false); setFileManagerOpen(true); void refreshCachedFiles(); }}>
-                      <FolderOpen size={17} />
-                      <span>文件管家</span>
-                    </button>
-                    <button onClick={() => { setMenuOpen(false); setHistoryOpen(true); }}>
-                      <Clock3 size={17} />
-                      <span>历史对话</span>
-                    </button>
-                  </div>
-                </>
-              )}
-            </div>
-          </div>
-        </header>
-
-        <div className="butler-messages">
-          {!messages.length && !loading && !sending && (
-            <div className="butler-welcome">
-              <BrainCircuit size={34} />
-              <h2>今天想先处理什么？</h2>
-              <div className="butler-suggestions">
-                {visibleSuggestions.map((suggestion) => (
-                  <button key={suggestion} onClick={() => void sendQuestion(suggestion)} disabled={sending || !canChat}>
-                    {suggestion}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-          {(messages.length > 0 || sending) && <div className="butler-message-spacer" aria-hidden="true" />}
-          {messages.map((item) => (
-            <article className={`butler-message ${item.role}`} key={item.id}>
-              <span>{item.role === "assistant" ? <BrainCircuit size={17} /> : "我"}</span>
-              {item.role === "assistant" ? (
-                <div className="butler-assistant-stack">
-                  <div className="butler-message-content markdown-body">
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{item.content}</ReactMarkdown>
-                  </div>
-                  {(item.files ?? []).map((file) => {
-                    const cached = cachedFiles.some((cachedFile) => cachedFile.id === file.id);
-                    return (
-                      <button
-                        className="butler-generated-file"
-                        key={file.id}
-                        onClick={() => void downloadGeneratedFile(file)}
-                        disabled={Boolean(downloadingFileId || openingFileId)}
-                      >
-                        {butlerFileIcon(file.name, file.mime_type)}
-                        <span>
-                          <strong>{file.name}</strong>
-                          <small>{formatButlerFileSize(file.size)} · {cached ? "已下载" : "点击下载"}</small>
-                        </span>
-                        {downloadingFileId === file.id || openingFileId === file.id ? <Loader2 className="spin" size={17} /> : cached ? <Eye size={17} /> : <Download size={17} />}
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : (
-                <p>{item.content}</p>
-              )}
-            </article>
-          ))}
-          {loading && !sending && (
-            <div className="butler-messages-loading">
-              <Loader2 className="spin" size={17} />
-              <span>正在加载会话…</span>
-            </div>
-          )}
-          {sending && (
-            <article className="butler-message assistant pending">
-              <span><BrainCircuit size={17} /></span>
-              <p><Loader2 className="spin" size={17} /> 正在分析事件和问题…</p>
-            </article>
-          )}
-          <div ref={messagesEndRef} />
-        </div>
-
-        {message && <p className="inline-message butler-inline-message">{message}</p>}
-        <form className="butler-composer" onSubmit={(event) => { event.preventDefault(); void sendQuestion(); }}>
-          <textarea
-            value={input}
-            onChange={(event) => setInput(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey) {
-                event.preventDefault();
-                void sendQuestion();
-              }
-            }}
-            placeholder="询问你的事件安排或任何通用问题"
-            rows={2}
-            maxLength={4000}
-          />
-          <button className="primary-button" type="submit" title="发送" disabled={sending || !input.trim() || !canChat}>
-            {sending ? <Loader2 className="spin" size={19} /> : <Send size={19} />}
-          </button>
-        </form>
-      </div>
-
-      {historyOpen && createPortal(
-        <div className="modal-layer butler-history-layer" onMouseDown={() => setHistoryOpen(false)}>
-          <aside className="butler-history-drawer" onMouseDown={(event) => event.stopPropagation()}>
-            <div className="butler-history-drawer-head">
-              <div>
-                <Clock3 size={19} />
-                <div>
-                  <strong>历史会话</strong>
-                  <span>{conversations.length} 个会话</span>
-                </div>
-              </div>
-              <button className="icon-button" title="关闭历史会话" onClick={() => setHistoryOpen(false)}>
-                <X size={18} />
-              </button>
-            </div>
-            <div className="butler-conversation-list">
-              {conversations.map((conversation) => (
-                <div className="butler-conversation-row" key={conversation.id}>
-                  <button
-                    className={activeConversationId === conversation.id ? "butler-conversation active" : "butler-conversation"}
-                    onClick={() => {
-                      setActiveConversationId(conversation.id);
-                      setHistoryOpen(false);
-                    }}
-                  >
-                    <span>{conversation.title}</span>
-                    <small>{formatButlerConversationTime(conversation.updated_at)}</small>
-                  </button>
-                  <button
-                    className="icon-button butler-conversation-delete"
-                    title="删除对话"
-                    onClick={() => void deleteConversation(conversation)}
-                    disabled={Boolean(deletingId)}
-                  >
-                    {deletingId === conversation.id ? <Loader2 className="spin" size={14} /> : <Trash2 size={14} />}
-                  </button>
-                </div>
-              ))}
-              {!conversations.length && !loading && <span className="butler-history-empty">还没有历史对话</span>}
-            </div>
-          </aside>
-        </div>,
-        document.body,
-      )}
-      {fileManagerOpen && createPortal(
-        <div className="modal-layer butler-history-layer" onMouseDown={() => setFileManagerOpen(false)}>
-          <aside className="butler-history-drawer butler-file-drawer" onMouseDown={(event) => event.stopPropagation()}>
-            <div className="butler-history-drawer-head">
-              <div>
-                <FolderOpen size={19} />
-                <div>
-                  <strong>文件管家</strong>
-                  <span>{cachedFiles.length} 个本地文件</span>
-                </div>
-              </div>
-              <button className="icon-button" title="关闭文件管家" onClick={() => setFileManagerOpen(false)}>
-                <X size={18} />
-              </button>
-            </div>
-            <div className="butler-file-toolbar">
-              <AppleSelect
-                value={fileSort}
-                options={butlerFileSortOptions}
-                onChange={(next) => setFileSort(next as ButlerFileSort)}
-                title="文件排序"
-                ariaLabel="文件排序"
-                compact
-              />
-            </div>
-            <div className="butler-file-list">
-              {sortedCachedFiles.map((file) => (
-                <div className="butler-file-row" key={file.id}>
-                  <button className="butler-file-open" onClick={() => void openCachedFile(file)} disabled={Boolean(openingFileId)}>
-                    {openingFileId === file.id ? <Loader2 className="spin" size={19} /> : butlerFileIcon(file.name, file.mimeType)}
-                    <span>
-                      <strong>{file.name}</strong>
-                      <small>{butlerFileTypeLabel(file.name)} · {formatButlerFileSize(file.size)} · {formatButlerFileTime(file.modifiedAt)}</small>
-                    </span>
-                  </button>
-                  <button
-                    className="icon-button"
-                    title="删除本地文件"
-                    onClick={() => void deleteCachedFile(file)}
-                    disabled={Boolean(deletingFileId)}
-                  >
-                    {deletingFileId === file.id ? <Loader2 className="spin" size={15} /> : <Trash2 size={15} />}
-                  </button>
-                </div>
-              ))}
-              {filesLoading && <span className="butler-file-empty"><Loader2 className="spin" size={18} /> 正在读取本地文件…</span>}
-              {!filesLoading && !cachedFiles.length && <span className="butler-file-empty">还没有下载到本机的文件</span>}
-            </div>
-          </aside>
-        </div>,
-        document.body,
-      )}
-      {previewFile && createPortal(
-        <div className="modal-layer butler-file-preview-layer" onMouseDown={() => setPreviewFile(null)}>
-          <section className="butler-file-preview" onMouseDown={(event) => event.stopPropagation()}>
-            <header>
-              <div>
-                <FileText size={19} />
-                <strong>{previewFile.file.name}</strong>
-              </div>
-              <button className="icon-button" title="关闭预览" onClick={() => setPreviewFile(null)}>
-                <X size={18} />
-              </button>
-            </header>
-            <div className="markdown-body">
-              <ReactMarkdown remarkPlugins={[remarkGfm]}>{previewFile.content}</ReactMarkdown>
-            </div>
-          </section>
-        </div>,
-        document.body,
-      )}
-    </section>
-  );
-}
-
-function butlerFileExtension(name: string) {
-  const match = name.toLowerCase().match(/\.([^.]+)$/);
-  return match?.[1] ?? "file";
-}
-
-function butlerFileTypeLabel(name: string) {
-  const extension = butlerFileExtension(name);
-  const labels: Record<string, string> = {
-    md: "Markdown",
-    markdown: "Markdown",
-    doc: "Word",
-    docx: "Word",
-    xls: "Excel",
-    xlsx: "Excel",
-    csv: "CSV",
-    pdf: "PDF",
-    txt: "文本",
-    json: "JSON",
-  };
-  return labels[extension] ?? extension.toUpperCase();
-}
-
-function butlerFileIcon(name: string, mimeType: string) {
-  const extension = butlerFileExtension(name);
-  if (["xls", "xlsx", "csv"].includes(extension) || mimeType.includes("spreadsheet")) {
-    return <FileSpreadsheet size={19} />;
-  }
-  if (["md", "markdown", "txt", "doc", "docx", "pdf"].includes(extension) || mimeType.startsWith("text/")) {
-    return <FileText size={19} />;
-  }
-  return <FileIcon size={19} />;
-}
-
-function isMarkdownFile(name: string, mimeType: string) {
-  return ["md", "markdown"].includes(butlerFileExtension(name)) || mimeType === "text/markdown";
-}
-
-function formatButlerFileSize(bytes: number) {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes >= 100 * 1024 ? 0 : 1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function butlerFileTimestamp(value: string) {
-  if (/^\d+$/.test(value)) return Number(value);
-  const normalized = /(?:Z|[+-]\d{2}:\d{2})$/i.test(value) ? value : `${value}Z`;
-  const timestamp = Date.parse(normalized);
-  return Number.isFinite(timestamp) ? timestamp : 0;
-}
-
-function formatButlerFileTime(value: string) {
-  const timestamp = butlerFileTimestamp(value);
-  if (!timestamp) return "未知时间";
-  return new Date(timestamp).toLocaleString("zh-CN", {
-    timeZone: "Asia/Shanghai",
-    month: "numeric",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
-function sortCachedButlerFiles(files: CachedButlerFile[], sort: ButlerFileSort) {
-  return [...files].sort((left, right) => {
-    if (sort === "modified_asc") return butlerFileTimestamp(left.modifiedAt) - butlerFileTimestamp(right.modifiedAt);
-    if (sort === "modified_desc") return butlerFileTimestamp(right.modifiedAt) - butlerFileTimestamp(left.modifiedAt);
-    const typeComparison = butlerFileExtension(left.name).localeCompare(butlerFileExtension(right.name), "zh-CN");
-    if (typeComparison !== 0) return sort === "type_desc" ? -typeComparison : typeComparison;
-    return left.name.localeCompare(right.name, "zh-CN");
-  });
-}
-
-function pickDailyButlerSuggestions(questions: string[]) {
-  const source = questions.length >= 4 ? questions : butlerSuggestionFallback;
-  const fixed = source.slice(0, 2);
-  const backup = source.slice(2);
-  if (backup.length <= 2) return source.slice(0, 4);
-  const dayIndex = Math.floor(Date.now() / 86_400_000);
-  return [...fixed, backup[dayIndex % backup.length], backup[(dayIndex + 3) % backup.length]].slice(0, 4);
-}
-
 function NativePermissionChecklist({
   status,
   onRefresh,
@@ -2213,482 +1589,6 @@ function CompletedRecycleView({
         )}
       </div>
     </section>
-  );
-}
-
-function InboxView({
-  loading,
-  setLoading,
-  models,
-  tags,
-  onEventsCreated,
-  onOpenEvents,
-}: {
-  loading: boolean;
-  setLoading: (value: boolean) => void;
-  models: ModelProfile[];
-  tags: Tag[];
-  onEventsCreated: (events: EventItem[]) => void;
-  onOpenEvents: () => void;
-}) {
-  const [content, setContent] = useState("");
-  const [result, setResult] = useState<ExtractResponse | null>(null);
-  const [uploadedAssets, setUploadedAssets] = useState<UploadedAsset[]>([]);
-  const [draftEditorOpen, setDraftEditorOpen] = useState(false);
-  const [draftEdits, setDraftEdits] = useState<DraftEdit[]>([]);
-  const [draftSourceId, setDraftSourceId] = useState<string | null>(null);
-  const [showManualCreate, setShowManualCreate] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
-  const defaultModel = useMemo(() => resolveDefaultModel(models), [models]);
-  const activeWarnings = result?.warnings ?? [];
-  const uploadLabel = isAndroidBuild ? "多选上传文档 / 截图" : "上传文档 / 图片";
-  const inputPlaceholder = isAndroidBuild
-    ? "请输入事件文本、相关图片和文件。"
-    : "粘贴通知文本，也可以直接粘贴截图。";
-
-  const openDraftEditor = (response: ExtractResponse) => {
-    setResult(response);
-    setDraftSourceId(response.source.id);
-    setDraftEdits(response.drafts.map((draft, index) => ({
-      ...draft,
-      reminder_enabled: Boolean(draft.reminder_enabled),
-      reminder_at: draft.reminder_at ?? null,
-      id: `${response.source.id}-${index}`,
-      selected: draft.can_create,
-    })));
-    setDraftEditorOpen(true);
-  };
-
-  const runExtract = async () => {
-    setLoading(true);
-    setMessage(null);
-    try {
-      const response = await api.extractText({
-        content,
-        source_name: "AI 收集箱文本",
-        model_profile_id: defaultModel?.id,
-        create_events: false,
-      });
-      openDraftEditor(response);
-      setMessage(response.drafts.length ? `已解析出 ${response.drafts.length} 条事件，请确认后创建` : "没有解析到可创建事件");
-    } catch (err) {
-      setMessage(err instanceof Error ? err.message : "解析失败");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const uploadFiles = async (files: FileList | File[]) => {
-    const uploadList = Array.from(files);
-    if (!uploadList.length) return;
-    setLoading(true);
-    setMessage(null);
-    const assets = uploadList.map((file, index) => ({
-      id: `${Date.now()}-${index}-${file.name || "asset"}`,
-      name: file.name || `粘贴截图 ${index + 1}`,
-      kind: file.type.startsWith("image/") ? "image" as const : "document" as const,
-      status: "processing" as const,
-      previewUrl: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined,
-    }));
-    setUploadedAssets((items) => [...assets, ...items].slice(0, 24));
-    try {
-      const responses: ExtractResponse[] = [];
-      for (const [index, file] of uploadList.entries()) {
-        const response = file.type.startsWith("image/")
-          ? await api.extractImage(file, false, defaultModel?.id)
-          : await api.extractDocument(file, false, defaultModel?.id);
-        if (file.type.startsWith("image/")) {
-          await cacheSourceImageFile(response.source.id, file);
-        }
-        responses.push(response);
-        const assetId = assets[index].id;
-        setUploadedAssets((items) => items.map((item) => (
-          item.id === assetId ? { ...item, status: "done", response } : item
-        )));
-      }
-      if (responses[0]) openDraftEditor(responses[0]);
-      setMessage(`已接收 ${responses.length} 个文件，解析结果请在弹窗内确认`);
-    } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : "文档解析失败";
-      setUploadedAssets((items) => items.map((item) => (
-        assets.some((asset) => asset.id === item.id) && item.status === "processing"
-          ? { ...item, status: "error", error: errorMessage }
-          : item
-      )));
-      setMessage(errorMessage);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const files = Array.from(event.clipboardData.files).filter((file) => file.type.startsWith("image/"));
-    if (!files.length) return;
-    void uploadFiles(files);
-  };
-
-  const removeAsset = (assetId: string) => {
-    const asset = uploadedAssets.find((item) => item.id === assetId);
-    if (asset?.previewUrl) URL.revokeObjectURL(asset.previewUrl);
-    const next = uploadedAssets.filter((item) => item.id !== assetId);
-    setUploadedAssets(next);
-    setResult(next.find((item) => item.response)?.response ?? null);
-    setMessage(null);
-  };
-
-  return (
-    <div className="inbox-layout">
-      <section className="ai-panel glass">
-        <div className="panel-heading">
-          <div>
-            <p className="eyebrow">智能入口</p>
-            <h2>粘贴通知，生成事件草稿</h2>
-          </div>
-          <span className={defaultModel?.api_key_configured ? "status-chip ok" : "status-chip warn"}>
-            {defaultModel?.is_system ? `${defaultModel.name} 免费可用` : defaultModel?.api_key_configured ? `${defaultModel.name} 已配置` : "未配置 API Key，使用本地 fallback"}
-          </span>
-        </div>
-        <textarea
-          value={content}
-          placeholder={inputPlaceholder}
-          onPaste={handlePaste}
-          onChange={(event) => setContent(event.target.value)}
-          spellCheck={false}
-        />
-        {uploadedAssets.length > 0 && (
-          <div className="asset-list" aria-label="已上传文件">
-            {uploadedAssets.map((asset) => (
-              <div className="asset-chip" key={asset.id}>
-                {asset.previewUrl ? (
-                  <img src={asset.previewUrl} alt={asset.name} />
-                ) : (
-                  <span className="asset-icon">
-                    {asset.kind === "image" ? <ImageIcon size={16} /> : <FileText size={16} />}
-                  </span>
-                )}
-                <div>
-                  <strong>{asset.name}</strong>
-                  <span>{asset.status === "processing" ? "解析中" : asset.status === "error" ? asset.error ?? "解析失败" : `${asset.response?.drafts.length ?? 0} 个候选事件`}</span>
-                </div>
-                <button className="asset-remove" title="删除文件" onClick={() => removeAsset(asset.id)}>
-                  <Trash2 size={15} />
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-        <div className="input-actions">
-          <label className="upload-zone">
-            <Upload size={18} />
-            <span>{uploadLabel}</span>
-            <input
-              type="file"
-              multiple
-              accept=".pdf,.docx,.xlsx,.xlsm,.txt,.md,.csv,image/*"
-              onChange={(event) => {
-                const files = event.target.files;
-                if (files) void uploadFiles(files);
-                event.currentTarget.value = "";
-              }}
-            />
-          </label>
-          {isAndroidBuild && (
-            <label className="upload-zone camera-capture-zone">
-              <Camera size={18} />
-              <span>拍照获取</span>
-              <input
-                type="file"
-                accept="image/*"
-                capture="environment"
-                onChange={(event) => {
-                  const files = event.target.files;
-                  if (files) void uploadFiles(files);
-                  event.currentTarget.value = "";
-                }}
-              />
-            </label>
-          )}
-          <button className="primary-button ai-parse-button" disabled={loading || !content.trim()} onClick={() => void runExtract()}>
-            {loading ? <Loader2 className="spin" size={18} /> : <Sparkles size={18} />}
-            AI 解析
-          </button>
-        </div>
-        <div className="inbox-manual-create-row">
-          <button
-            type="button"
-            className="secondary-button inbox-manual-create-btn"
-            onClick={() => setShowManualCreate(true)}
-          >
-            <Plus size={18} />
-            <span>普通新建</span>
-          </button>
-        </div>
-        <p className={message ? "inline-message" : "inline-message inline-message-placeholder"}>{message ?? " "}</p>
-      </section>
-      {showManualCreate && (
-        <CreateEventModal
-          tags={tags}
-          onClose={() => setShowManualCreate(false)}
-          onCreated={async (createdEvent) => {
-            setShowManualCreate(false);
-            onEventsCreated([createdEvent]);
-            setMessage(`已新建事件「${createdEvent.title}」`);
-          }}
-        />
-      )}
-      {draftEditorOpen && (
-        <DraftConfirmModal
-          drafts={draftEdits}
-          sourceId={draftSourceId}
-          tags={tags}
-          loading={loading}
-          fallbackUsed={Boolean(result?.fallback_used)}
-          warnings={activeWarnings}
-          onChange={setDraftEdits}
-          onClose={() => setDraftEditorOpen(false)}
-          onCreated={async (createdEvents) => {
-            setDraftEditorOpen(false);
-            setContent("");
-            setDraftEdits([]);
-            onEventsCreated(createdEvents);
-            setMessage(`已创建 ${createdEvents.length} 个事件`);
-            onOpenEvents();
-          }}
-        />
-      )}
-    </div>
-  );
-}
-
-function DraftConfirmModal({
-  drafts,
-  sourceId,
-  tags,
-  loading,
-  fallbackUsed,
-  warnings,
-  onChange,
-  onClose,
-  onCreated,
-}: {
-  drafts: DraftEdit[];
-  sourceId: string | null;
-  tags: Tag[];
-  loading: boolean;
-  fallbackUsed: boolean;
-  warnings: string[];
-  onChange: (drafts: DraftEdit[]) => void;
-  onClose: () => void;
-  onCreated: (events: EventItem[]) => Promise<void>;
-}) {
-  const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
-  const tagMap = useMemo(() => new Map(tags.map((item) => [item.id, item])), [tags]);
-  const selectedDrafts = drafts.filter((draft) => draft.selected);
-
-  const updateDraft = (id: string, patch: Partial<DraftEdit>) => {
-    onChange(drafts.map((draft) => draft.id === id ? { ...draft, ...patch } : draft));
-  };
-
-  const createSelected = async () => {
-    if (!selectedDrafts.length) {
-      setMessage("请至少选择一条事件");
-      return;
-    }
-    const invalid = selectedDrafts.find((draft) => !draft.title.trim() || !draft.deadline_at);
-    if (invalid) {
-      setMessage("请补齐已选择事件的标题和截止时间");
-      return;
-    }
-    const invalidRange = selectedDrafts.find((draft) => {
-      const start = new Date(draft.start_at ?? draft.issued_at ?? "");
-      const deadline = new Date(draft.deadline_at ?? "");
-      return Number.isFinite(start.getTime()) && Number.isFinite(deadline.getTime()) && deadline < start;
-    });
-    if (invalidRange) {
-      setMessage("截止时间不能早于开始时间");
-      return;
-    }
-    setSaving(true);
-    setMessage(null);
-    try {
-      const created = await api.createEventsFromDrafts({
-        source_id: sourceId,
-        drafts: selectedDrafts.map(({ id: _id, selected: _selected, ...draft }) => ({
-          ...draft,
-          reminder_enabled: Boolean(draft.reminder_enabled),
-          reminder_at: draft.reminder_enabled ? draft.reminder_at ?? null : null,
-        })),
-      });
-      const enriched = created.map((event, idx) => {
-        const sourceDraft = selectedDrafts[idx];
-        const enabled = Boolean(sourceDraft?.reminder_enabled);
-        const at = enabled ? sourceDraft?.reminder_at ?? null : null;
-        saveLocalEventReminder(event.id, enabled, at);
-        return hydrateEventReminder({
-          ...event,
-          reminder_enabled: enabled,
-          reminder_at: at,
-        });
-      });
-      await onCreated(enriched);
-    } catch (err) {
-      setMessage(err instanceof Error ? err.message : "创建失败");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return createPortal(
-    <div className="modal-layer" role="presentation">
-      <section className="draft-confirm-modal glass" role="dialog" aria-modal="true" aria-labelledby="draft-confirm-title">
-        <button className="drawer-close" onClick={onClose}>×</button>
-        <div className="panel-heading">
-          <div>
-            <p className="eyebrow">AI 创建确认</p>
-            <h2 id="draft-confirm-title">确认每一条事件信息</h2>
-          </div>
-          <span className={fallbackUsed ? "status-chip warn" : "status-chip ok"}>{fallbackUsed ? "规则兜底" : "AI 解析"}</span>
-        </div>
-        {warnings.map((warning, index) => <p className="warning-line" key={`${warning}-${index}`}>{warning}</p>)}
-        <div className="draft-edit-list">
-          {drafts.map((draft, index) => {
-            const tag = draft.matched_tag_id ? tagMap.get(draft.matched_tag_id) : null;
-            return (
-              <article className={draft.selected ? "draft-edit-card selected" : "draft-edit-card"} key={draft.id}>
-                <label className="draft-select-line">
-                  <input
-                    type="checkbox"
-                    checked={draft.selected}
-                    onChange={(event) => updateDraft(draft.id, { selected: event.target.checked })}
-                  />
-                  <span>事件 {index + 1}</span>
-                </label>
-                <div className="draft-edit-grid">
-                  <label className="wide">
-                    事件名称
-                    <input value={draft.title} onChange={(event) => updateDraft(draft.id, { title: event.target.value })} />
-                  </label>
-                  <label>
-                    开始时间
-                    <input
-                      type="datetime-local"
-                      value={draft.start_at ? toLocalInput(draft.start_at) : draft.issued_at ? toLocalInput(draft.issued_at) : ""}
-                      onChange={(event) => updateDraft(draft.id, { start_at: event.target.value ? new Date(event.target.value).toISOString() : null })}
-                    />
-                  </label>
-                  <label>
-                    截止时间
-                    <input
-                      type="datetime-local"
-                      value={draft.deadline_at ? toLocalInput(draft.deadline_at) : ""}
-                      onChange={(event) => updateDraft(draft.id, { deadline_at: event.target.value ? new Date(event.target.value).toISOString() : null })}
-                    />
-                  </label>
-                  <div className="apple-form-field">
-                    <span className="apple-form-field-label">标签</span>
-                    <AppleSelect
-                      value={draft.matched_tag_id ?? ""}
-                      options={buildTagPickerOptions(tags, tagMap, "未分类")}
-                      onChange={(next) => updateDraft(draft.id, { matched_tag_id: next || null })}
-                      title="选择标签"
-                      ariaLabel="选择标签"
-                    />
-                  </div>
-                  <div className="apple-form-field">
-                    <span className="apple-form-field-label">优先级</span>
-                    <AppleSegmentSelect
-                      value={draft.priority}
-                      options={prioritySegmentOptions}
-                      onChange={(next) => updateDraft(draft.id, { priority: next })}
-                      ariaLabel="选择优先级"
-                    />
-                  </div>
-                  <div className="apple-event-reminder-box wide">
-                    <div className="apple-event-reminder-head">
-                      <div>
-                        <strong>开启提醒</strong>
-                        <small>
-                          {draft.reminder_enabled
-                            ? (draft.reminder_at ? "将在设定时间发送提醒" : "未填提醒时间时默认在截止时间提醒")
-                            : "关闭后该事件不提醒"}
-                        </small>
-                      </div>
-                      <label className="apple-switch">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(draft.reminder_enabled)}
-                          onChange={(event) =>
-                            updateDraft(draft.id, {
-                              reminder_enabled: event.target.checked,
-                              reminder_at: event.target.checked ? draft.reminder_at ?? null : null,
-                            })}
-                        />
-                        <span />
-                      </label>
-                    </div>
-                    {draft.reminder_enabled && (
-                      <div className="apple-event-reminder-time">
-                        <label>
-                          <span>提醒时间（可选）</span>
-                          <input
-                            type="datetime-local"
-                            value={draft.reminder_at ? toLocalInput(draft.reminder_at) : ""}
-                            onChange={(event) =>
-                              updateDraft(draft.id, {
-                                reminder_at: event.target.value ? new Date(event.target.value).toISOString() : null,
-                              })}
-                          />
-                        </label>
-                        {draft.reminder_at && (
-                          <button
-                            type="button"
-                            className="apple-reminder-clear-btn"
-                            onClick={() => updateDraft(draft.id, { reminder_at: null })}
-                          >
-                            按截止时间
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                  <label className="wide">
-                    备注
-                    <textarea className="small-textarea" value={draft.notes ?? ""} onChange={(event) => updateDraft(draft.id, { notes: event.target.value })} />
-                  </label>
-                </div>
-                <div className="draft-edit-foot">
-                  <span className="tag-pill" style={{ borderColor: tag?.color ?? "#d8d6d1" }}>
-                    <span className="tag-dot" style={{ background: tag?.color ?? "#8f98a8" }} />
-                    {tag ? formatTagName(tag, tagMap) : `${draft.tag_suggestion?.parent ?? "未分类"}${draft.tag_suggestion?.child ? `：${draft.tag_suggestion.child}` : ""}`}
-                  </span>
-                  {draft.warnings.map((warning) => (
-                    <span className={warning.includes("未识别到具体日期") ? "draft-warning danger-text" : "draft-warning"} key={warning}>
-                      {warning}
-                    </span>
-                  ))}
-                </div>
-              </article>
-            );
-          })}
-          {!drafts.length && (
-            <div className="empty-state">
-              <FileText size={36} />
-              <p>没有解析到可创建事件。</p>
-            </div>
-          )}
-        </div>
-        {message && <p className="warning-line">{message}</p>}
-        <div className="modal-actions">
-          <button className="secondary-button" onClick={onClose}>取消</button>
-          <button className="primary-button" onClick={() => void createSelected()} disabled={loading || saving || !drafts.length}>
-            {saving ? <Loader2 className="spin" size={18} /> : <Check size={18} />}
-            创建选中事件
-          </button>
-        </div>
-      </section>
-    </div>,
-    document.body,
   );
 }
 

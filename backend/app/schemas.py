@@ -326,6 +326,12 @@ class ButlerGeneratedFileRead(BaseModel):
     download_url: str
 
 
+class ButlerAttachmentRead(BaseModel):
+    name: str
+    kind: str = "file"
+    source_id: Optional[str] = None
+
+
 class ButlerMessageRead(BaseModel):
     id: str
     conversation_id: str
@@ -334,6 +340,8 @@ class ButlerMessageRead(BaseModel):
     model_profile_id: Optional[str]
     created_at: datetime
     files: list[ButlerGeneratedFileRead] = Field(default_factory=list)
+    attachments: list[ButlerAttachmentRead] = Field(default_factory=list)
+    created_events: list[EventRead] = Field(default_factory=list)
 
 
 class ButlerChatResponse(BaseModel):
@@ -342,6 +350,7 @@ class ButlerChatResponse(BaseModel):
     assistant_message: ButlerMessageRead
     warnings: list[str] = Field(default_factory=list)
     referenced_event_count: int = 0
+    created_events: list[EventRead] = Field(default_factory=list)
 
 
 class ButlerSuggestionsRead(BaseModel):
