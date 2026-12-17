@@ -36,7 +36,7 @@ class Settings(BaseSettings):
     backup_git_branch: str = "data-backup"
     backup_git_token: str = ""
     backup_git_work_dir: str = ""
-    sqlite_busy_timeout_seconds: int = 5
+    sqlite_busy_timeout_seconds: int = 15
     sqlite_snapshot_interval_seconds: float = 1.0
     asr_model_path: str = "models/vosk-model-small-cn-0.22"
     admin_username: str = "admin"
@@ -44,10 +44,10 @@ class Settings(BaseSettings):
     knowledge_embedding_model: str = ""
     knowledge_chunk_size: int = 520
     knowledge_chunk_overlap: int = 80
-    app_update_version: str = "0.0.11"
-    app_update_version_code: int = 18
+    app_update_version: str = "0.0.12"
+    app_update_version_code: int = 19
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.11：悬浮 AI 改为页面级临时任务，不保留历史会话；底部非模态任务窗实时显示修改结果；事件管家页不再显示悬浮助手；按当前页面限制 AI 操作并增加执行约束。"
+    app_update_notes: str = "事件管家 0.0.12：悬浮 AI 的发送消息气泡立即显示，关闭窗口后任务继续在后台执行，再次打开同一页面可查看回复；各页面任务上下文独立互不影响；SQLite 启用 WAL 并发读写，同一账户多端可同时操作。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

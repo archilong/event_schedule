@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from sqlmodel import Session, col, select
 
@@ -61,7 +61,7 @@ from app.schemas import (
     NoteUpdate,
     PageAssistantMessageCreate,
     PageAssistantTaskCreate,
-    PageAssistantTaskRead,
+    PageAssistantTaskStateRead,
     SourceRead,
     StatsRead,
     TagCreate,
@@ -92,14 +92,13 @@ from app.services.notes import (
     search_knowledge,
 )
 from app.services.page_assistant import (
-    PAGE_SKILLS,
+    PAGE_TASK_MANAGER,
     PAGE_TASK_STORE,
-    PAGE_TASK_TTL_SECONDS,
     PageAssistantError,
-    PageAssistantModelError,
-    PageAssistantRunner,
+    PageAssistantTaskBusy,
     PageAssistantTaskNotFound,
     create_ephemeral_page_task,
+    page_task_snapshot,
 )
 from app.utils import dumps_json, ensure_aware, loads_json, urgency_for, hash_password, verify_password
 from app.config import get_settings
@@ -119,7 +118,7 @@ def _optional_regex(value: str) -> str | None:
     stripped = value.strip()
     return stripped or None
 
-app = FastAPI(title="事件管家 API", version="0.0.11")
+app = FastAPI(title="事件管家 API", version="0.0.12")
 
 app.add_middleware(
     CORSMiddleware,
@@ -162,6 +161,7 @@ def on_startup() -> None:
 
 @app.on_event("shutdown")
 async def on_shutdown() -> None:
+    await PAGE_TASK_MANAGER.shutdown()
     flush_runtime_sqlite_persistence()
     await close_http_client()
 
@@ -631,12 +631,12 @@ def event_butler_suggestions(user: CurrentUser) -> ButlerSuggestionsRead:
     return ButlerSuggestionsRead(questions=list(DEFAULT_SUGGESTED_QUESTIONS))
 
 
-@app.post("/page-assistant/tasks", response_model=PageAssistantTaskRead)
+@app.post("/page-assistant/tasks", response_model=PageAssistantTaskStateRead)
 def create_page_assistant_task(
     payload: PageAssistantTaskCreate,
     session: SessionDep,
     user: CurrentUser,
-) -> PageAssistantTaskRead:
+) -> PageAssistantTaskStateRead:
     try:
         task = create_ephemeral_page_task(
             PAGE_TASK_STORE,
@@ -651,32 +651,40 @@ def create_page_assistant_task(
         )
     except PageAssistantError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    skill = PAGE_SKILLS[task.skill_id]
-    return PageAssistantTaskRead(
-        task_id=task.id,
-        skill=skill.id,
-        title=skill.title,
-        label=task.page_label,
-        expires_in_seconds=PAGE_TASK_TTL_SECONDS,
-    )
+    return PageAssistantTaskStateRead.model_validate(page_task_snapshot(task))
+
+
+@app.get("/page-assistant/tasks/{task_id}", response_model=PageAssistantTaskStateRead)
+def get_page_assistant_task(
+    task_id: str,
+    user: CurrentUser,
+) -> PageAssistantTaskStateRead:
+    try:
+        snapshot = PAGE_TASK_STORE.snapshot(user.id, task_id)
+    except PageAssistantTaskNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return PageAssistantTaskStateRead.model_validate(snapshot)
 
 
 @app.delete("/page-assistant/tasks/{task_id}")
 def delete_page_assistant_task(task_id: str, user: CurrentUser) -> dict[str, str]:
+    PAGE_TASK_MANAGER.cancel_task(user.id, task_id)
     PAGE_TASK_STORE.delete(user.id, task_id)
     return {"status": "deleted"}
 
 
-@app.post("/page-assistant/tasks/{task_id}/messages")
+@app.post(
+    "/page-assistant/tasks/{task_id}/messages",
+    response_model=PageAssistantTaskStateRead,
+)
 async def send_page_assistant_message(
     task_id: str,
     payload: PageAssistantMessageCreate,
-    request: Request,
     session: SessionDep,
     user: CurrentUser,
-) -> StreamingResponse:
+) -> PageAssistantTaskStateRead:
     try:
-        task = PAGE_TASK_STORE.get(user.id, task_id)
+        PAGE_TASK_STORE.get(user.id, task_id)
     except PageAssistantTaskNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     profile = get_default_profile(session, user.id, payload.model_profile_id)
@@ -684,27 +692,21 @@ async def send_page_assistant_message(
         raise HTTPException(status_code=400, detail="没有可用的对话模型")
     if not profile.api_key or not profile.supports_text:
         raise HTTPException(status_code=400, detail="当前模型未配置可用的文本对话能力")
-    runner = PageAssistantRunner(profile)
-
-    async def event_stream():
-        async for event in runner.stream(
-            session=session,
-            task=task,
-            question=payload.content,
-            is_disconnected=request.is_disconnected,
-        ):
-            if await request.is_disconnected():
-                break
-            yield json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n"
-
-    return StreamingResponse(
-        event_stream(),
-        media_type="application/x-ndjson",
-        headers={
-            "Cache-Control": "no-cache, no-transform",
-            "X-Accel-Buffering": "no",
-        },
-    )
+    try:
+        snapshot = PAGE_TASK_MANAGER.start_turn(
+            user_id=user.id,
+            task_id=task_id,
+            content=payload.content,
+            model_profile_id=profile.id,
+            client_turn_id=payload.client_turn_id,
+        )
+    except PageAssistantTaskBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except PageAssistantTaskNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PageAssistantError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return PageAssistantTaskStateRead.model_validate(snapshot)
 
 
 @app.get("/event-butler/conversations", response_model=list[ButlerConversationRead])

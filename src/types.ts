@@ -127,6 +127,37 @@ export interface PageAssistantTask {
   title: string;
   label: string;
   expires_in_seconds: number;
+  revision: number;
+  status: "idle" | "running" | "completed" | "error";
+  running_turn_id: string | null;
+  turns: PageAssistantTurn[];
+}
+
+export interface PageAssistantStep {
+  id: number;
+  kind: "working" | "success" | "error";
+  text: string;
+}
+
+export interface PageAssistantResourceUpdate {
+  event_id: string;
+  type: "resource.updated";
+  resource_type: "note" | "event";
+  action: "created" | "updated";
+  summary: string;
+  resource: NoteItem | EventItem;
+}
+
+export interface PageAssistantTurn {
+  id: string;
+  content: string;
+  status: "running" | "completed" | "error";
+  steps: PageAssistantStep[];
+  resources: PageAssistantResourceUpdate[];
+  result: string;
+  error: string;
+  created_at: number;
+  updated_at: number;
 }
 
 export type PageAssistantStreamEvent =

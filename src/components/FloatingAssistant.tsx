@@ -1,12 +1,14 @@
-import { Check, Loader2, Send, Sparkles, X } from "lucide-react";
+import { Check, Loader2, RefreshCw, Send, Sparkles, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { api } from "../api";
+import { api, ApiError } from "../api";
 import type {
   EventItem,
   ModelProfile,
   NoteItem,
-  PageAssistantStreamEvent,
+  PageAssistantStep,
+  PageAssistantTask,
+  PageAssistantTurn,
 } from "../types";
 import { resolveDefaultModel } from "../utils/appHelpers";
 import { ButlerAvatarOrb } from "./ButlerIcon";
@@ -37,6 +39,7 @@ export interface PreparedPageAssistantTask {
 }
 
 interface FloatingAssistantProps {
+  accountId: string;
   models: ModelProfile[];
   context: AssistantContext;
   openRequest: AssistantOpenRequest | null;
@@ -45,18 +48,26 @@ interface FloatingAssistantProps {
   onNoteUpdated: (note: NoteItem) => void;
   onNoteCreated: (note: NoteItem) => void;
   onEventUpdated: (event: EventItem) => void;
-  onTaskBusyChange: (busy: boolean) => void;
+  onTaskBusyChange: (contextKey: string, busy: boolean) => void;
 }
 
-interface TaskStep {
-  id: number;
-  kind: "working" | "success" | "error";
-  text: string;
+interface PageAssistantSession {
+  taskId: string | null;
+  label: string;
+  turns: PageAssistantTurn[];
+  loading: boolean;
+  submitting: boolean;
+  error: string | null;
 }
 
 const ORB_POSITION_KEY = "event_schedule_floating_ai_orb";
+const TASK_STORAGE_PREFIX = "event_schedule_page_ai_tasks_v3";
 const SHEET_MIN_HEIGHT = 220;
 const SHEET_MAX_VIEWPORT_RATIO = 0.52;
+
+export function buildAssistantContextKey(context: AssistantContext) {
+  return `${context.view}:${context.pageKind ?? ""}:${context.note?.id ?? ""}:${context.eventId ?? ""}`;
+}
 
 function clampSheetHeight(value: number) {
   const maximum = Math.max(SHEET_MIN_HEIGHT, Math.floor(window.innerHeight * SHEET_MAX_VIEWPORT_RATIO));
@@ -105,7 +116,56 @@ function suggestionsFor(context: AssistantContext) {
   return [];
 }
 
+function storageKey(accountId: string) {
+  return `${TASK_STORAGE_PREFIX}:${accountId || "anonymous"}`;
+}
+
+function readTaskMap(accountId: string): Record<string, string> {
+  try {
+    const raw = window.localStorage.getItem(storageKey(accountId));
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    return Object.fromEntries(
+      Object.entries(parsed as Record<string, unknown>).filter(
+        (entry): entry is [string, string] => typeof entry[1] === "string" && Boolean(entry[1]),
+      ),
+    );
+  } catch {
+    return {};
+  }
+}
+
+function readStoredTaskId(accountId: string, contextKey: string) {
+  return readTaskMap(accountId)[contextKey] ?? null;
+}
+
+function writeStoredTaskId(accountId: string, contextKey: string, taskId: string | null) {
+  try {
+    const current = readTaskMap(accountId);
+    if (taskId) current[contextKey] = taskId;
+    else delete current[contextKey];
+    const key = storageKey(accountId);
+    if (Object.keys(current).length) window.localStorage.setItem(key, JSON.stringify(current));
+    else window.localStorage.removeItem(key);
+  } catch {
+    // Task state still remains available for the current app session.
+  }
+}
+
+function createSession(label = ""): PageAssistantSession {
+  return {
+    taskId: null,
+    label,
+    turns: [],
+    loading: false,
+    submitting: false,
+    error: null,
+  };
+}
+
 export function FloatingAssistant({
+  accountId,
   models,
   context,
   openRequest,
@@ -117,20 +177,17 @@ export function FloatingAssistant({
   onTaskBusyChange,
 }: FloatingAssistantProps) {
   const [open, setOpen] = useState(false);
-  const [, setTaskId] = useState<string | null>(null);
-  const [taskLabel, setTaskLabel] = useState(context.label);
-  const [input, setInput] = useState("");
-  const [sending, setSending] = useState(false);
-  const [steps, setSteps] = useState<TaskStep[]>([]);
-  const [result, setResult] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [sessions, setSessions] = useState<Record<string, PageAssistantSession>>({});
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [position, setPosition] = useState(orbInitialPosition);
   const [sheetHeight, setSheetHeight] = useState(initialSheetHeight);
   const [keyboardInset, setKeyboardInset] = useState(0);
-  const taskIdRef = useRef<string | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
-  const sendingRef = useRef(false);
-  const stepSequenceRef = useRef(0);
+  const sessionsRef = useRef(sessions);
+  sessionsRef.current = sessions;
+  const refreshingRef = useRef<Set<string>>(new Set());
+  const startingKeysRef = useRef<Set<string>>(new Set());
+  const appliedResourcesRef = useRef<Set<string>>(new Set());
+  const previousBusyRef = useRef<Map<string, boolean>>(new Map());
   const dragStateRef = useRef<{
     startX: number;
     startY: number;
@@ -141,44 +198,242 @@ export function FloatingAssistant({
   const dragMovedRef = useRef(false);
   const sheetDragRef = useRef<{ startY: number; startHeight: number } | null>(null);
   const previousContextKeyRef = useRef("");
+  const contentRef = useRef<HTMLDivElement | null>(null);
   const defaultModel = useMemo(() => resolveDefaultModel(models), [models]);
-  const contextKey = `${context.view}:${context.pageKind ?? ""}:${context.note?.id ?? ""}:${context.eventId ?? ""}`;
+  const contextKey = buildAssistantContextKey(context);
   const isButler = context.view === "butler";
+  const activeSession = sessions[contextKey] ?? createSession(context.label);
+  const activeDraft = drafts[contextKey] ?? "";
+  const activeRunning = activeSession.submitting
+    || activeSession.turns.some((turn) => turn.status === "running");
 
-  const appendStep = useCallback((kind: TaskStep["kind"], text: string) => {
-    const clean = text.trim();
-    if (!clean) return;
-    stepSequenceRef.current += 1;
-    const next: TaskStep = {
-      id: stepSequenceRef.current,
-      kind,
-      text: clean.slice(0, 260),
-    };
-    setSteps((current) => [...current.slice(-9), next]);
+  const updateSession = useCallback((
+    key: string,
+    fallbackLabel: string,
+    updater: (current: PageAssistantSession) => PageAssistantSession,
+  ) => {
+    setSessions((current) => {
+      const base = current[key] ?? createSession(fallbackLabel);
+      const next = updater(base);
+      const all = { ...current, [key]: next };
+      sessionsRef.current = all;
+      return all;
+    });
   }, []);
 
-  const clearTaskState = useCallback((deleteRemote = true) => {
-    abortRef.current?.abort();
-    abortRef.current = null;
-    const previousTaskId = taskIdRef.current;
-    taskIdRef.current = null;
-    if (deleteRemote && previousTaskId) {
-      void api.deletePageAssistantTask(previousTaskId).catch(() => undefined);
+  const applySnapshot = useCallback((
+    key: string,
+    fallbackLabel: string,
+    snapshot: PageAssistantTask,
+  ) => {
+    const applied = appliedResourcesRef.current;
+    for (const turn of snapshot.turns) {
+      for (let index = 0; index < turn.resources.length; index += 1) {
+        const resourceEvent = turn.resources[index];
+        const eventId = resourceEvent.event_id || `${snapshot.task_id}:${turn.id}:${index}`;
+        if (applied.has(eventId)) continue;
+        applied.add(eventId);
+        if (resourceEvent.resource_type === "note") {
+          const note = resourceEvent.resource as NoteItem;
+          if (resourceEvent.action === "created") onNoteCreated(note);
+          else onNoteUpdated(note);
+        } else {
+          onEventUpdated(resourceEvent.resource as EventItem);
+        }
+      }
     }
-    setTaskId(null);
-    setSteps([]);
-    setResult("");
-    setInput("");
-    setError(null);
-    setSending(false);
-    sendingRef.current = false;
-    onTaskBusyChange(false);
-  }, [onTaskBusyChange]);
+    writeStoredTaskId(accountId, key, snapshot.task_id);
+    updateSession(key, fallbackLabel, (current) => ({
+      ...current,
+      taskId: snapshot.task_id,
+      label: snapshot.label || current.label || fallbackLabel,
+      turns: current.submitting
+        ? [
+            ...snapshot.turns,
+            ...current.turns.filter((turn) => (
+              turn.status === "running"
+              && !snapshot.turns.some((remote) => remote.id === turn.id)
+            )),
+          ]
+        : snapshot.turns,
+      loading: false,
+      error: null,
+    }));
+  }, [accountId, onEventUpdated, onNoteCreated, onNoteUpdated, updateSession]);
+
+  const fetchTask = useCallback(async (key: string, taskId: string, quiet = false) => {
+    const guardKey = `${key}:${taskId}`;
+    if (refreshingRef.current.has(guardKey)) return;
+    refreshingRef.current.add(guardKey);
+    if (!quiet) {
+      updateSession(key, sessionsRef.current[key]?.label ?? "", (current) => ({
+        ...current,
+        taskId,
+        loading: true,
+      }));
+    }
+    try {
+      const snapshot = await api.getPageAssistantTask(taskId);
+      applySnapshot(key, snapshot.label, snapshot);
+    } catch (reason) {
+      if (reason instanceof ApiError && reason.status === 404) {
+        writeStoredTaskId(accountId, key, null);
+        appliedResourcesRef.current = new Set(
+          [...appliedResourcesRef.current].filter((item) => !item.startsWith(`${taskId}:`)),
+        );
+        updateSession(key, sessionsRef.current[key]?.label ?? "", (current) => ({
+          ...current,
+          taskId: null,
+          turns: [],
+          loading: false,
+          error: "本页任务已过期，请重新发送。",
+        }));
+      } else if (!quiet) {
+        const message = reason instanceof Error ? reason.message : "页面任务加载失败";
+        updateSession(key, sessionsRef.current[key]?.label ?? "", (current) => ({
+          ...current,
+          loading: false,
+          error: message,
+        }));
+      }
+    } finally {
+      refreshingRef.current.delete(guardKey);
+    }
+  }, [accountId, applySnapshot, updateSession]);
+
+  const ensureTask = useCallback(async (
+    key: string,
+    targetLabel: string,
+    forceNew = false,
+  ) => {
+    const existing = forceNew
+      ? null
+      : sessionsRef.current[key]?.taskId ?? readStoredTaskId(accountId, key);
+    if (existing) return existing;
+    const prepared = await onPrepareTask();
+    const created = await api.createPageAssistantTask(prepared);
+    writeStoredTaskId(accountId, key, created.task_id);
+    updateSession(key, created.label || targetLabel, (current) => ({
+      ...current,
+      taskId: created.task_id,
+      label: created.label || current.label || targetLabel,
+      loading: false,
+      error: null,
+    }));
+    return created.task_id;
+  }, [accountId, onPrepareTask, updateSession]);
+
+  const sendMessage = useCallback(async (overrideText?: string) => {
+    const targetKey = contextKey;
+    const targetLabel = context.label;
+    const text = (overrideText !== undefined ? overrideText : drafts[targetKey] ?? "").trim();
+    if (!text || startingKeysRef.current.has(targetKey)) return;
+    if (sessionsRef.current[targetKey]?.turns.some((turn) => turn.status === "running")) return;
+    startingKeysRef.current.add(targetKey);
+    setDrafts((current) => ({ ...current, [targetKey]: "" }));
+
+    const turnId = `page-turn-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const nowSeconds = Date.now() / 1000;
+    const optimisticTurn: PageAssistantTurn = {
+      id: turnId,
+      content: text,
+      status: "running",
+      steps: [],
+      resources: [],
+      result: "",
+      error: "",
+      created_at: nowSeconds,
+      updated_at: nowSeconds,
+    };
+    updateSession(targetKey, targetLabel, (current) => ({
+      ...current,
+      label: current.label || targetLabel,
+      turns: [...current.turns, optimisticTurn],
+      submitting: true,
+      error: null,
+    }));
+
+    try {
+      let taskId = sessionsRef.current[targetKey]?.taskId
+        ?? readStoredTaskId(accountId, targetKey);
+      if (!taskId) taskId = await ensureTask(targetKey, targetLabel);
+      let snapshot: PageAssistantTask;
+      try {
+        snapshot = await api.sendPageAssistantMessage(
+          taskId,
+          text,
+          defaultModel?.id,
+          turnId,
+        );
+      } catch (reason) {
+        if (!(reason instanceof ApiError) || reason.status !== 404) throw reason;
+        writeStoredTaskId(accountId, targetKey, null);
+        appliedResourcesRef.current = new Set(
+          [...appliedResourcesRef.current].filter((item) => !item.startsWith(`${taskId}:`)),
+        );
+        updateSession(targetKey, targetLabel, (current) => ({
+          ...current,
+          taskId: null,
+          turns: [],
+        }));
+        const freshTaskId = await ensureTask(targetKey, targetLabel, true);
+        snapshot = await api.sendPageAssistantMessage(
+          freshTaskId,
+          text,
+          defaultModel?.id,
+          turnId,
+        );
+      }
+      applySnapshot(targetKey, targetLabel, snapshot);
+    } catch (reason) {
+      const message = reason instanceof Error ? reason.message : "页面助手执行失败";
+      if (reason instanceof ApiError && reason.status === 404) {
+        writeStoredTaskId(accountId, targetKey, null);
+      }
+      updateSession(targetKey, targetLabel, (current) => ({
+        ...current,
+        taskId: reason instanceof ApiError && reason.status === 404 ? null : current.taskId,
+        turns: current.turns.map((turn) => (
+          turn.id === turnId
+            ? { ...turn, status: "error", error: message, updated_at: Date.now() / 1000 }
+            : turn
+        )),
+      }));
+    } finally {
+      startingKeysRef.current.delete(targetKey);
+      updateSession(targetKey, targetLabel, (current) => ({
+        ...current,
+        submitting: false,
+      }));
+    }
+  }, [
+    accountId,
+    applySnapshot,
+    context.label,
+    contextKey,
+    defaultModel?.id,
+    drafts,
+    ensureTask,
+    updateSession,
+  ]);
 
   const closeAssistant = useCallback(() => {
-    clearTaskState(true);
     setOpen(false);
-  }, [clearTaskState]);
+  }, []);
+
+  const resetActiveTask = useCallback(async () => {
+    const key = contextKey;
+    const taskId = sessionsRef.current[key]?.taskId ?? readStoredTaskId(accountId, key);
+    if (taskId) {
+      await api.deletePageAssistantTask(taskId).catch(() => undefined);
+      appliedResourcesRef.current = new Set(
+        [...appliedResourcesRef.current].filter((item) => !item.startsWith(`${taskId}:`)),
+      );
+    }
+    writeStoredTaskId(accountId, key, null);
+    setDrafts((current) => ({ ...current, [key]: "" }));
+    updateSession(key, context.label, () => createSession(context.label));
+  }, [accountId, context.label, contextKey, updateSession]);
 
   useEffect(() => {
     if (!previousContextKeyRef.current) {
@@ -187,8 +442,31 @@ export function FloatingAssistant({
     }
     if (previousContextKeyRef.current === contextKey) return;
     previousContextKeyRef.current = contextKey;
-    if (open) closeAssistant();
-  }, [closeAssistant, contextKey, open]);
+    setOpen(false);
+  }, [contextKey]);
+
+  useEffect(() => {
+    if (!open || isButler) return;
+    const existing = sessionsRef.current[contextKey];
+    if (existing?.taskId) {
+      void fetchTask(contextKey, existing.taskId, existing.turns.length > 0);
+      return;
+    }
+    const storedTaskId = readStoredTaskId(accountId, contextKey);
+    if (storedTaskId) {
+      updateSession(contextKey, context.label, (current) => ({
+        ...current,
+        taskId: storedTaskId,
+        label: current.label || context.label,
+      }));
+      void fetchTask(contextKey, storedTaskId);
+      return;
+    }
+    updateSession(contextKey, context.label, (current) => ({
+      ...current,
+      label: current.label || context.label,
+    }));
+  }, [accountId, context.label, contextKey, fetchTask, isButler, open, updateSession]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -228,115 +506,93 @@ export function FloatingAssistant({
     };
   }, []);
 
+  useEffect(() => {
+    const currentBusy = new Map<string, boolean>();
+    for (const [key, session] of Object.entries(sessions)) {
+      const busy = session.submitting
+        || session.turns.some((turn) => turn.status === "running");
+      currentBusy.set(key, busy);
+      if (previousBusyRef.current.get(key) !== busy) {
+        onTaskBusyChange(key, busy);
+      }
+    }
+    for (const [key, busy] of previousBusyRef.current) {
+      if (busy && !currentBusy.get(key)) onTaskBusyChange(key, false);
+    }
+    previousBusyRef.current = currentBusy;
+  }, [onTaskBusyChange, sessions]);
+
   useEffect(() => () => {
-    abortRef.current?.abort();
-    const previousTaskId = taskIdRef.current;
-    if (previousTaskId) void api.deletePageAssistantTask(previousTaskId).catch(() => undefined);
-    onTaskBusyChange(false);
+    for (const key of previousBusyRef.current.keys()) {
+      onTaskBusyChange(key, false);
+    }
   }, [onTaskBusyChange]);
-
-  const ensureTask = async () => {
-    if (taskIdRef.current) return taskIdRef.current;
-    const prepared = await onPrepareTask();
-    const created = await api.createPageAssistantTask(prepared);
-    taskIdRef.current = created.task_id;
-    setTaskId(created.task_id);
-    setTaskLabel(created.label);
-    return created.task_id;
-  };
-
-  const handleStreamEvent = useCallback((event: PageAssistantStreamEvent) => {
-    if (event.type === "task.started") {
-      setTaskLabel(event.label);
-      return;
-    }
-    if (event.type === "status") {
-      appendStep(event.level === "error" ? "error" : "working", event.message);
-      return;
-    }
-    if (event.type === "resource.updated") {
-      appendStep("success", event.summary);
-      if (event.resource_type === "note") {
-        const note = event.resource as NoteItem;
-        if (event.action === "created") onNoteCreated(note);
-        else onNoteUpdated(note);
-      } else {
-        onEventUpdated(event.resource as EventItem);
-      }
-      return;
-    }
-    if (event.type === "task.completed") {
-      setSteps((current) => current.map((step) => step.kind === "working" ? { ...step, kind: "success" } : step));
-      setResult(event.message);
-      return;
-    }
-    if (event.type === "task.error") {
-      setSteps((current) => current.map((step) => step.kind === "working" ? { ...step, kind: "error" } : step));
-      setError(event.message);
-    }
-  }, [appendStep, onEventUpdated, onNoteCreated, onNoteUpdated]);
-
-  const sendMessage = useCallback(async (overrideText?: string) => {
-    const text = (overrideText ?? input).trim();
-    if (!text || sendingRef.current) return;
-    sendingRef.current = true;
-    setSending(true);
-    setError(null);
-    setResult("");
-    setSteps([]);
-    onTaskBusyChange(true);
-    const controller = new AbortController();
-    abortRef.current = controller;
-    let terminal = false;
-    try {
-      const activeTaskId = await ensureTask();
-      await api.streamPageAssistantMessage(
-        activeTaskId,
-        text,
-        defaultModel?.id,
-        (event) => {
-          if (event.type === "task.completed" || event.type === "task.error") terminal = true;
-          handleStreamEvent(event);
-        },
-        controller.signal,
-      );
-      if (!terminal && !controller.signal.aborted) {
-        setError("任务提前结束，请重试。");
-      }
-      if (!overrideText && !controller.signal.aborted) setInput("");
-    } catch (reason) {
-      if (!(reason instanceof DOMException && reason.name === "AbortError")) {
-        const message = reason instanceof Error ? reason.message : "页面助手执行失败";
-        setError(message);
-        if (message.includes("临时任务已结束")) {
-          taskIdRef.current = null;
-          setTaskId(null);
-        }
-      }
-    } finally {
-      if (abortRef.current === controller) abortRef.current = null;
-      if (!controller.signal.aborted) {
-        sendingRef.current = false;
-        setSending(false);
-        onTaskBusyChange(false);
-      }
-    }
-  }, [defaultModel?.id, handleStreamEvent, input, onTaskBusyChange]);
 
   useEffect(() => {
     if (!openRequest || isButler) return;
-    if (open) clearTaskState(true);
     setOpen(true);
-    setTaskLabel(context.label);
     if (openRequest.prompt) {
       if (openRequest.autoSend) {
-        setInput("");
+        setDrafts((current) => ({ ...current, [contextKey]: "" }));
         void sendMessage(openRequest.prompt);
       } else {
-        setInput(openRequest.prompt);
+        setDrafts((current) => ({ ...current, [contextKey]: openRequest.prompt ?? "" }));
       }
     }
   }, [openRequest?.id]);
+
+  const runningSignature = useMemo(
+    () => Object.entries(sessions)
+      .filter(([, session]) => (
+        session.taskId
+        && !session.submitting
+        && session.turns.some((turn) => turn.status === "running")
+      ))
+      .map(([key, session]) => `${key}@${session.taskId}`)
+      .join("|"),
+    [sessions],
+  );
+
+  useEffect(() => {
+    if (!runningSignature) return undefined;
+    let cancelled = false;
+    let timer = 0;
+    const tick = async () => {
+      if (cancelled) return;
+      const running = Object.entries(sessionsRef.current).filter(([, session]) => (
+        session.taskId
+        && !session.submitting
+        && session.turns.some((turn) => turn.status === "running")
+      ));
+      await Promise.all(
+        running.map(([key, session]) => fetchTask(key, session.taskId as string, true)),
+      );
+      if (cancelled) return;
+      const activeIsRunning = sessionsRef.current[contextKey]?.turns.some(
+        (turn) => turn.status === "running",
+      );
+      timer = window.setTimeout(tick, open && activeIsRunning ? 450 : 1000);
+    };
+    timer = window.setTimeout(tick, 350);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [contextKey, fetchTask, open, runningSignature]);
+
+  const lastTurn = activeSession.turns[activeSession.turns.length - 1];
+  useEffect(() => {
+    if (!open) return;
+    const node = contentRef.current;
+    if (node) node.scrollTop = node.scrollHeight;
+  }, [
+    activeSession.turns.length,
+    contextKey,
+    lastTurn?.status,
+    lastTurn?.steps.length,
+    lastTurn?.updated_at,
+    open,
+  ]);
 
   const onOrbPointerDown = (event: React.PointerEvent<HTMLButtonElement>) => {
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -398,6 +654,7 @@ export function FloatingAssistant({
   if (isButler) return null;
 
   const suggestions = suggestionsFor(context);
+  const canSend = Boolean(activeDraft.trim()) && !activeRunning;
 
   return (
     <>
@@ -414,11 +671,7 @@ export function FloatingAssistant({
             return;
           }
           if (open) closeAssistant();
-          else {
-            clearTaskState(true);
-            setTaskLabel(context.label);
-            setOpen(true);
-          }
+          else setOpen(true);
         }}
         aria-label="唤起页面临时任务助手"
         title="页面临时任务助手（可拖动）"
@@ -453,41 +706,52 @@ export function FloatingAssistant({
                 <ButlerAvatarOrb size={28} />
                 <div>
                   <strong>页面临时任务</strong>
-                  <span>关闭后清空，不保留会话</span>
+                  <span>各页面独立 · 收起后后台继续</span>
                 </div>
               </div>
-              <div className="page-ai-context" title={taskLabel}>
+              <div className="page-ai-context" title={activeSession.label || context.label}>
                 <Sparkles size={12} />
-                {taskLabel}
+                {activeSession.label || context.label}
               </div>
-              <button className="page-ai-close" title="关闭并取消" onClick={closeAssistant}>
-                <X size={18} />
-              </button>
+              <div className="page-ai-header-actions">
+                <button
+                  className="page-ai-close"
+                  title="为本页开启新任务"
+                  onClick={() => void resetActiveTask()}
+                >
+                  <RefreshCw size={16} />
+                </button>
+                <button
+                  className="page-ai-close"
+                  title="收起（任务继续在后台执行）"
+                  onClick={closeAssistant}
+                >
+                  <X size={18} />
+                </button>
+              </div>
             </header>
 
-            <div className="page-ai-content">
-              {steps.length > 0 && (
-                <div className="page-ai-steps" aria-live="polite">
-                  {steps.map((step) => (
-                    <div key={step.id} className={`page-ai-step ${step.kind}`}>
-                      {step.kind === "working"
-                        ? <Loader2 className="spin" size={13} />
-                        : step.kind === "success"
-                          ? <Check size={13} />
-                          : <X size={13} />}
-                      <span>{step.text}</span>
-                    </div>
-                  ))}
+            <div className="page-ai-content" ref={contentRef}>
+              {activeSession.loading && activeSession.turns.length === 0 && (
+                <div className="page-ai-empty">
+                  <Loader2 className="spin" size={16} />
+                  <p>正在恢复本页任务…</p>
                 </div>
               )}
 
-              {!result && steps.length === 0 && (
+              {!activeSession.loading && activeSession.turns.length === 0 && (
                 <div className="page-ai-empty">
-                  <p>只处理当前页面，修改会直接显示在底层界面中。</p>
+                  <p>只处理当前页面，回复会在后台完成，实时修改会直接显示在底层界面中。</p>
                   {suggestions.length > 0 && (
                     <div className="page-ai-suggestions">
                       {suggestions.map((suggestion) => (
-                        <button key={suggestion} onClick={() => setInput(suggestion)}>
+                        <button
+                          key={suggestion}
+                          onClick={() => setDrafts((current) => ({
+                            ...current,
+                            [contextKey]: suggestion,
+                          }))}
+                        >
                           {suggestion}
                         </button>
                       ))}
@@ -496,29 +760,65 @@ export function FloatingAssistant({
                 </div>
               )}
 
-              {result && <div className="page-ai-result">{result}</div>}
-              {error && <div className="page-ai-error">{error}</div>}
+              {activeSession.turns.map((turn) => (
+                <div className="page-ai-turn" key={turn.id}>
+                  <div className="page-ai-user-row">
+                    <div className="page-ai-user-bubble">{turn.content}</div>
+                  </div>
+                  <div className="page-ai-assistant-row">
+                    {turn.steps.length > 0 && (
+                      <div className="page-ai-steps" aria-live="polite">
+                        {turn.steps.map((step: PageAssistantStep) => (
+                          <div key={step.id} className={`page-ai-step ${step.kind}`}>
+                            {step.kind === "working"
+                              ? <Loader2 className="spin" size={13} />
+                              : step.kind === "success"
+                                ? <Check size={13} />
+                                : <X size={13} />}
+                            <span>{step.text}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {turn.status === "running" && (
+                      <div className="page-ai-typing" aria-live="polite">
+                        <Loader2 className="spin" size={14} />
+                        <span>正在后台处理，收起窗口不会中断</span>
+                      </div>
+                    )}
+                    {turn.result && <div className="page-ai-result">{turn.result}</div>}
+                    {turn.error && <div className="page-ai-error">{turn.error}</div>}
+                  </div>
+                </div>
+              ))}
+
+              {activeSession.error && (
+                <div className="page-ai-error">{activeSession.error}</div>
+              )}
             </div>
 
             <div className="page-ai-composer">
               <textarea
-                value={input}
-                onChange={(event) => setInput(event.target.value)}
+                value={activeDraft}
+                onChange={(event) => setDrafts((current) => ({
+                  ...current,
+                  [contextKey]: event.target.value,
+                }))}
                 onKeyDown={(event) => {
                   if (event.key === "Enter" && !event.shiftKey) {
                     event.preventDefault();
-                    void sendMessage();
+                    if (canSend) void sendMessage();
                   }
                 }}
                 rows={1}
                 placeholder={context.note ? `修改《${context.note.title}》…` : `操作当前${context.label}…`}
               />
               <button
-                title={sending ? "正在执行" : "发送"}
-                disabled={sending || !input.trim()}
+                title={activeRunning ? "正在后台执行" : "发送"}
+                disabled={!canSend}
                 onClick={() => void sendMessage()}
               >
-                {sending ? <Loader2 className="spin" size={17} /> : <Send size={17} />}
+                {activeRunning ? <Loader2 className="spin" size={17} /> : <Send size={17} />}
               </button>
             </div>
           </section>

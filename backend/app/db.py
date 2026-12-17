@@ -4,6 +4,7 @@ import logging
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import threading
 
 from sqlalchemy import event
@@ -44,7 +45,39 @@ def _prepare_runtime_sqlite_database() -> None:
     runtime_path.parent.mkdir(parents=True, exist_ok=True)
     persistent_path.parent.mkdir(parents=True, exist_ok=True)
     if persistent_path.exists():
+        for suffix in ("-wal", "-shm"):
+            Path(f"{runtime_path}{suffix}").unlink(missing_ok=True)
         shutil.copyfile(persistent_path, runtime_path)
+
+
+def snapshot_sqlite_database(source_path: Path, target_path: Path) -> None:
+    source_path = source_path.resolve()
+    target_path = target_path.resolve()
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = target_path.with_name(
+        f".{target_path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+    )
+    source_connection = None
+    target_connection = None
+    try:
+        source_connection = sqlite3.connect(
+            source_path,
+            timeout=max(1, settings.sqlite_busy_timeout_seconds),
+        )
+        target_connection = sqlite3.connect(temporary_path)
+        source_connection.backup(target_connection)
+        target_connection.commit()
+        target_connection.close()
+        target_connection = None
+        source_connection.close()
+        source_connection = None
+        os.replace(temporary_path, target_path)
+    finally:
+        if target_connection is not None:
+            target_connection.close()
+        if source_connection is not None:
+            source_connection.close()
+        temporary_path.unlink(missing_ok=True)
 
 
 def _persist_runtime_sqlite_database() -> None:
@@ -52,13 +85,7 @@ def _persist_runtime_sqlite_database() -> None:
     persistent_path = _persistent_sqlite_path()
     if not runtime_path or not persistent_path or runtime_path == persistent_path or not runtime_path.exists():
         return
-    persistent_path.parent.mkdir(parents=True, exist_ok=True)
-    temporary_path = persistent_path.with_name(f".{persistent_path.name}.{os.getpid()}.tmp")
-    try:
-        shutil.copyfile(runtime_path, temporary_path)
-        os.replace(temporary_path, persistent_path)
-    finally:
-        temporary_path.unlink(missing_ok=True)
+    snapshot_sqlite_database(runtime_path, persistent_path)
 
 
 if is_sqlite:
@@ -174,13 +201,14 @@ def flush_runtime_sqlite_persistence(*, force: bool = False) -> bool:
     return True
 
 
-def configure_sqlite_database() -> None:
+def configure_sqlite_database(target_engine=None) -> None:  # noqa: ANN001
     if not is_sqlite:
         return
+    database_engine = target_engine or engine
     timeout_ms = max(1, settings.sqlite_busy_timeout_seconds) * 1000
-    with engine.begin() as connection:
+    with database_engine.begin() as connection:
         connection.execute(text(f"PRAGMA busy_timeout={timeout_ms}"))
-        connection.execute(text("PRAGMA journal_mode=DELETE"))
+        connection.execute(text("PRAGMA journal_mode=WAL"))
         connection.execute(text("PRAGMA synchronous=NORMAL"))
 
 

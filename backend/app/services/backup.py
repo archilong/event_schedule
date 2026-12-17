@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 from sqlmodel import Session, select
 
 from app.config import get_settings
-from app.db import engine
+from app.db import engine, snapshot_sqlite_database
 from app.models import ButlerConversation, ButlerGeneratedFile, ButlerMessage, Event, ExtractionJob, FreeModelConfig, KnowledgeCard, KnowledgeChunk, ModelProfile, Note, NoteAsset, NoteRevision, Source, SourceType, Tag, User
 
 
@@ -178,7 +178,7 @@ def _copy_sqlite_database(backup_dir: Path) -> None:
     if not db_path.is_absolute():
         db_path = Path.cwd() / db_path
     if db_path.exists():
-        shutil.copy2(db_path, backup_dir / "event_schedule.db")
+        snapshot_sqlite_database(db_path, backup_dir / "event_schedule.db")
 
 
 def _copy_uploads(backup_dir: Path) -> None:

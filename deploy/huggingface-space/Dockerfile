@@ -23,12 +23,12 @@ ENV BACKUP_GIT_REPO=https://github.com/archilong/event_schedule_basement.git
 ENV BACKUP_GIT_BRANCH=data-backup
 ENV BACKUP_GIT_WORK_DIR=/tmp/event-schedule-backup-git
 ENV ASR_MODEL_PATH=/app/models/vosk-model-small-cn-0.22
-ENV APP_UPDATE_VERSION=0.0.11
-ENV APP_UPDATE_VERSION_CODE=18
+ENV APP_UPDATE_VERSION=0.0.12
+ENV APP_UPDATE_VERSION_CODE=19
 ENV APP_UPDATE_APK_URL=https://yulongcao1616-event-schedule-api.hf.space/app/apk
-ENV APP_UPDATE_NOTES="事件管家 0.0.11：悬浮 AI 改为页面级临时任务，不保留历史会话；底部非模态任务窗实时显示修改结果；事件管家页不再显示悬浮助手；按当前页面限制 AI 操作并增加执行约束。"
+ENV APP_UPDATE_NOTES="事件管家 0.0.12：悬浮 AI 的发送消息气泡立即显示，关闭窗口后任务继续在后台执行，再次打开同一页面可查看回复；各页面任务上下文独立互不影响；SQLite 启用 WAL 并发读写，同一账户多端可同时操作。"
 ENV APP_UPDATE_REQUIRED=false
-ENV SQLITE_BUSY_TIMEOUT_SECONDS=5
+ENV SQLITE_BUSY_TIMEOUT_SECONDS=15
 ENV WEB_CONCURRENCY=1
 
 WORKDIR /app

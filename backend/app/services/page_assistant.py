@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import copy
 import html as html_lib
 import json
 import re
@@ -15,6 +17,7 @@ import httpx
 from sqlmodel import Session, col, select
 
 from app.config import get_settings
+from app.db import engine
 from app.models import (
     Event,
     EventStatus,
@@ -38,8 +41,8 @@ from app.services.notes import (
 from app.utils import dumps_json, ensure_aware, loads_json
 
 
-PAGE_TASK_TTL_SECONDS = 15 * 60
-PAGE_TASK_MAX_LIFETIME_SECONDS = 30 * 60
+PAGE_TASK_TTL_SECONDS = 30 * 60
+PAGE_TASK_MAX_LIFETIME_SECONDS = 2 * 60 * 60
 PAGE_TASK_MAX_HISTORY_MESSAGES = 12
 PAGE_TASK_MAX_MESSAGE_CHARS = 4_000
 PAGE_TASK_MAX_TOOL_ROUNDS = 5
@@ -53,6 +56,10 @@ class PageAssistantError(RuntimeError):
 
 class PageAssistantTaskNotFound(PageAssistantError):
     """Raised when a temporary task expired, was closed, or belongs to another user."""
+
+
+class PageAssistantTaskBusy(PageAssistantError):
+    """Raised when the same page task already has an in-flight turn."""
 
 
 class PageAssistantToolError(PageAssistantError):
@@ -392,6 +399,27 @@ def resolve_page_skill(view: str, page_kind: str | None = None) -> PageSkill:
 
 
 @dataclass
+class PageAssistantStep:
+    id: int
+    kind: str
+    text: str
+
+
+@dataclass
+class PageAssistantTurn:
+    id: str
+    content: str
+    status: str = "running"
+    steps: list[PageAssistantStep] = field(default_factory=list)
+    resources: list[dict[str, Any]] = field(default_factory=list)
+    result: str = ""
+    error: str = ""
+    created_at: float = field(default_factory=time.time)
+    updated_at: float = field(default_factory=time.time)
+    step_sequence: int = 0
+
+
+@dataclass
 class EphemeralPageTask:
     id: str
     user_id: str
@@ -406,6 +434,10 @@ class EphemeralPageTask:
     expires_at: float = field(default_factory=lambda: time.time() + PAGE_TASK_TTL_SECONDS)
     note_revision: str = ""
     mutation_count: int = 0
+    turns: list[PageAssistantTurn] = field(default_factory=list)
+    running_turn_id: str | None = None
+    revision: int = 0
+    resource_sequence: int = 0
 
     def touch(self) -> None:
         now = time.time()
@@ -416,10 +448,49 @@ class EphemeralPageTask:
         )
 
 
+def page_task_snapshot(task: EphemeralPageTask) -> dict[str, Any]:
+    skill = PAGE_SKILLS[task.skill_id]
+    turns = []
+    for turn in task.turns:
+        turns.append(
+            {
+                "id": turn.id,
+                "content": turn.content,
+                "status": turn.status,
+                "steps": [
+                    {"id": step.id, "kind": step.kind, "text": step.text}
+                    for step in turn.steps
+                ],
+                "resources": copy.deepcopy(turn.resources),
+                "result": turn.result,
+                "error": turn.error,
+                "created_at": turn.created_at,
+                "updated_at": turn.updated_at,
+            }
+        )
+    if task.running_turn_id:
+        status = "running"
+    elif task.turns:
+        status = task.turns[-1].status
+    else:
+        status = "idle"
+    return {
+        "task_id": task.id,
+        "skill": skill.id,
+        "title": skill.title,
+        "label": task.page_label,
+        "expires_in_seconds": max(0, int(task.expires_at - time.time())),
+        "revision": task.revision,
+        "status": status,
+        "running_turn_id": task.running_turn_id,
+        "turns": turns,
+    }
+
+
 class EphemeralPageTaskStore:
     def __init__(self) -> None:
         self._tasks: dict[str, EphemeralPageTask] = {}
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
 
     def create(self, task: EphemeralPageTask) -> EphemeralPageTask:
         with self._lock:
@@ -436,6 +507,111 @@ class EphemeralPageTaskStore:
             task.touch()
             return task
 
+    def snapshot(self, user_id: str, task_id: str) -> dict[str, Any]:
+        with self._lock:
+            task = self.get(user_id, task_id)
+            return page_task_snapshot(task)
+
+    def start_turn(
+        self,
+        user_id: str,
+        task_id: str,
+        content: str,
+        client_turn_id: str | None = None,
+    ) -> tuple[EphemeralPageTask, PageAssistantTurn, bool]:
+        with self._lock:
+            task = self.get(user_id, task_id)
+            if task.running_turn_id:
+                raise PageAssistantTaskBusy("当前页面的任务仍在执行，请等待完成后再继续。")
+            clean_content = _safe_text(content, PAGE_TASK_MAX_MESSAGE_CHARS)
+            if not clean_content:
+                raise PageAssistantError("请输入要执行的操作。")
+            clean_turn_id = _safe_text(client_turn_id, 80) or f"turn-{secrets.token_urlsafe(12)}"
+            existing = next((turn for turn in task.turns if turn.id == clean_turn_id), None)
+            if existing is not None:
+                return task, existing, False
+            turn = PageAssistantTurn(
+                id=clean_turn_id,
+                content=clean_content,
+            )
+            task.turns.append(turn)
+            task.running_turn_id = turn.id
+            task.mutation_count = 0
+            task.revision += 1
+            task.touch()
+            return task, turn, True
+
+    def apply_event(
+        self,
+        user_id: str,
+        task_id: str,
+        turn_id: str,
+        event: Mapping[str, Any],
+    ) -> None:
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if not task or task.user_id != user_id:
+                return
+            turn = next((item for item in task.turns if item.id == turn_id), None)
+            if turn is None:
+                return
+            event_type = str(event.get("type") or "")
+            now = time.time()
+            if event_type == "status":
+                text = _safe_text(event.get("message"), 260)
+                if text:
+                    turn.step_sequence += 1
+                    turn.steps.append(
+                        PageAssistantStep(
+                            id=turn.step_sequence,
+                            kind="error" if event.get("level") == "error" else "working",
+                            text=text,
+                        )
+                    )
+            elif event_type == "resource.updated":
+                summary = _safe_text(event.get("summary"), 260)
+                if summary:
+                    turn.step_sequence += 1
+                    turn.steps.append(
+                        PageAssistantStep(
+                            id=turn.step_sequence,
+                            kind="success",
+                            text=summary,
+                        )
+                    )
+                task.resource_sequence += 1
+                resource_event = copy.deepcopy(dict(event))
+                resource_event["event_id"] = f"{task.id}:{task.resource_sequence}"
+                turn.resources.append(resource_event)
+            elif event_type == "task.completed":
+                turn.status = "completed"
+                turn.result = str(event.get("message") or "")[:12_000]
+                for step in turn.steps:
+                    if step.kind == "working":
+                        step.kind = "success"
+                if task.running_turn_id == turn.id:
+                    task.running_turn_id = None
+            elif event_type == "task.error":
+                turn.status = "error"
+                turn.error = _safe_text(event.get("message"), 1_000) or "页面助手执行失败"
+                for step in turn.steps:
+                    if step.kind == "working":
+                        step.kind = "error"
+                if task.running_turn_id == turn.id:
+                    task.running_turn_id = None
+            else:
+                return
+            turn.updated_at = now
+            task.revision += 1
+            task.touch()
+
+    def running_turn_id(self, user_id: str, task_id: str) -> str | None:
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if not task or task.user_id != user_id:
+                return None
+            return task.running_turn_id
+
     def delete(self, user_id: str, task_id: str) -> None:
         with self._lock:
             task = self._tasks.get(task_id)
@@ -448,12 +624,128 @@ class EphemeralPageTaskStore:
 
     def _purge_locked(self) -> None:
         now = time.time()
-        expired = [task_id for task_id, task in self._tasks.items() if task.expires_at <= now]
+        expired = [
+            task_id
+            for task_id, task in self._tasks.items()
+            if task.expires_at <= now and not task.running_turn_id
+        ]
         for task_id in expired:
             self._tasks.pop(task_id, None)
 
 
 PAGE_TASK_STORE = EphemeralPageTaskStore()
+
+
+class PageAssistantTaskManager:
+    def __init__(self, store: EphemeralPageTaskStore) -> None:
+        self.store = store
+        self._jobs: dict[str, asyncio.Task[None]] = {}
+        self._job_lock = threading.Lock()
+
+    def start_turn(
+        self,
+        *,
+        user_id: str,
+        task_id: str,
+        content: str,
+        model_profile_id: str,
+        client_turn_id: str | None = None,
+    ) -> dict[str, Any]:
+        task, turn, created = self.store.start_turn(
+            user_id,
+            task_id,
+            content,
+            client_turn_id,
+        )
+        if created:
+            job = asyncio.create_task(
+                self._run_turn(
+                    user_id=user_id,
+                    task_id=task.id,
+                    turn_id=turn.id,
+                    content=turn.content,
+                    model_profile_id=model_profile_id,
+                )
+            )
+            job_key = f"{task.id}:{turn.id}"
+            with self._job_lock:
+                self._jobs[job_key] = job
+
+            def discard_job(_: asyncio.Task[None], key: str = job_key) -> None:
+                with self._job_lock:
+                    if self._jobs.get(key) is job:
+                        self._jobs.pop(key, None)
+
+            job.add_done_callback(discard_job)
+        return page_task_snapshot(task)
+
+    async def _run_turn(
+        self,
+        *,
+        user_id: str,
+        task_id: str,
+        turn_id: str,
+        content: str,
+        model_profile_id: str,
+    ) -> None:
+        terminal = False
+        try:
+            with Session(engine) as session:
+                task = self.store.get(user_id, task_id)
+                profile_row = session.get(ModelProfile, model_profile_id)
+                if not profile_row or profile_row.user_id != user_id:
+                    raise PageAssistantModelError("当前模型配置不属于该任务账户。")
+                profile = ModelProfile.model_validate(profile_row.model_dump())
+                runner = PageAssistantRunner(profile)
+                async for event in runner.stream(
+                    session=session,
+                    task=task,
+                    question=content,
+                ):
+                    if event.get("type") in {"task.completed", "task.error"}:
+                        terminal = True
+                    self.store.apply_event(user_id, task_id, turn_id, event)
+        except asyncio.CancelledError:
+            self.store.apply_event(
+                user_id,
+                task_id,
+                turn_id,
+                {"type": "task.error", "message": "任务已取消。"},
+            )
+            raise
+        except Exception as exc:  # noqa: BLE001
+            if not terminal:
+                self.store.apply_event(
+                    user_id,
+                    task_id,
+                    turn_id,
+                    {"type": "task.error", "message": f"页面助手执行失败：{exc}"},
+                )
+
+    def cancel_task(self, user_id: str, task_id: str) -> None:
+        turn_id = self.store.running_turn_id(user_id, task_id)
+        if turn_id:
+            job_key = f"{task_id}:{turn_id}"
+            with self._job_lock:
+                job = self._jobs.get(job_key)
+            if job is not None:
+                loop = job.get_loop()
+                if loop.is_running():
+                    loop.call_soon_threadsafe(job.cancel)
+                else:
+                    job.cancel()
+
+    async def shutdown(self) -> None:
+        with self._job_lock:
+            jobs = list(self._jobs.values())
+            self._jobs.clear()
+        for job in jobs:
+            job.cancel()
+        if jobs:
+            await asyncio.gather(*jobs, return_exceptions=True)
+
+
+PAGE_TASK_MANAGER = PageAssistantTaskManager(PAGE_TASK_STORE)
 
 
 def create_ephemeral_page_task(
@@ -700,6 +992,7 @@ class PageToolbox:
         summary: str,
         mutator: Callable[[Note], None],
     ) -> dict[str, Any]:
+        self.session.rollback()
         note = self._require_current_note()
         current_revision = _revision(note.updated_at)
         if self.task.note_revision and current_revision != self.task.note_revision:
@@ -831,6 +1124,7 @@ class PageToolbox:
         return result.model_dump(mode="json")
 
     def _tool_create_personal_note(self, args: dict[str, Any]) -> dict[str, Any]:
+        self.session.rollback()
         title = _safe_text(args.get("title"), 200) or "未命名笔记"
         markdown = _safe_text(args.get("content_markdown"), 100_000)
         if not markdown:
@@ -924,6 +1218,7 @@ class PageToolbox:
         )
 
     def _tool_create_event(self, args: dict[str, Any]) -> dict[str, Any]:
+        self.session.rollback()
         title = _safe_text(args.get("title"), 200)
         if not title:
             raise PageAssistantToolError("事件标题不能为空。")
@@ -963,6 +1258,7 @@ class PageToolbox:
         return {"status": "created", "event": self._event_context(event)}
 
     def _tool_update_event(self, args: dict[str, Any]) -> dict[str, Any]:
+        self.session.rollback()
         event = self._event_for_mutation(str(args.get("event_id") or ""))
         changed: list[str] = []
         title = _safe_text(args.get("title"), 200)
@@ -1014,6 +1310,7 @@ class PageToolbox:
         return {"status": "applied", "summary": summary, "event": self._event_context(event)}
 
     def _tool_complete_event(self, args: dict[str, Any]) -> dict[str, Any]:
+        self.session.rollback()
         event = self._event_for_mutation(str(args.get("event_id") or ""))
         event.status = EventStatus.done
         event.updated_at = utc_now()

@@ -623,17 +623,6 @@ export function ButlerModule({
     if (options?.textOverride === undefined) setInput("");
     if (!options?.filesOverride) setPendingAttachments([]);
 
-    let conversationId = activeConversationIdRef.current;
-    if (!conversationId) {
-      const created = await startConversation(false);
-      conversationId = created?.id ?? null;
-    }
-    if (!conversationId) {
-      sendingRef.current = false;
-      setSending(false);
-      return;
-    }
-
     const displayContent =
       text
       || (attachedFiles.length > 1
@@ -643,7 +632,7 @@ export function ButlerModule({
     const temporaryId = `pending-${Date.now()}`;
     const temporaryMessage: ButlerMessage = {
       id: temporaryId,
-      conversation_id: conversationId,
+      conversation_id: activeConversationIdRef.current ?? "pending",
       role: "user",
       content: displayContent,
       model_profile_id: defaultModel?.id ?? null,
@@ -654,6 +643,20 @@ export function ButlerModule({
     const optimisticMessages = [...messagesRef.current, temporaryMessage];
     messagesRef.current = optimisticMessages;
     setMessages(optimisticMessages);
+
+    let conversationId = activeConversationIdRef.current;
+    if (!conversationId) {
+      const created = await startConversation(false);
+      conversationId = created?.id ?? null;
+    }
+    if (!conversationId) {
+      const reverted = messagesRef.current.filter((item) => item.id !== temporaryId);
+      messagesRef.current = reverted;
+      setMessages(reverted);
+      sendingRef.current = false;
+      setSending(false);
+      return;
+    }
 
     try {
       const result = attachedFiles.length

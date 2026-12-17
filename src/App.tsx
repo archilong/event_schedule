@@ -34,7 +34,7 @@ import { API_REQUEST_ACTIVITY_EVENT, api, getStoredAuthUser, hasApiToken, isAuth
 import { AppleSegmentSelect, AppleSelect, type ApplePickerOption } from "./components/ApplePicker";
 import { ButlerIcon } from "./components/ButlerIcon";
 import { ButlerModule as ButlerModuleComponent } from "./components/ButlerModule";
-import { FloatingAssistant, type AssistantContext, type AssistantOpenRequest } from "./components/FloatingAssistant";
+import { buildAssistantContextKey, FloatingAssistant, type AssistantContext, type AssistantOpenRequest } from "./components/FloatingAssistant";
 import type { NotesPageAiBridge } from "./components/NotesModule";
 import type { ActiveNoteContext } from "./components/NotesModule";
 import type { EventsPageAiBridge } from "./components/EventsModule";
@@ -479,7 +479,7 @@ function App() {
   const [initialNoteId, setInitialNoteId] = useState<string | null>(null);
   const [activeNoteContext, setActiveNoteContext] = useState<ActiveNoteContext | null>(null);
   const [assistantRequest, setAssistantRequest] = useState<AssistantOpenRequest | null>(null);
-  const [assistantEditingNote, setAssistantEditingNote] = useState(false);
+  const [assistantBusyKeys, setAssistantBusyKeys] = useState<Set<string>>(() => new Set());
   const notesAiBridgeRef = useRef<NotesPageAiBridge | null>(null);
   const eventsAiBridgeRef = useRef<EventsPageAiBridge | null>(null);
   const [knowledgeAutoRefine, setKnowledgeAutoRefine] = useState(true);
@@ -971,6 +971,10 @@ function App() {
       eventTitle: selectedEvent?.title ?? null,
     };
   }, [activeNoteContext, selectedEvent, view]);
+  const assistantContextKey = useMemo(
+    () => buildAssistantContextKey(assistantContext),
+    [assistantContext],
+  );
 
   const openAssistant = useCallback((prompt?: string, autoSend = Boolean(prompt)) => {
     if (view === "butler") return;
@@ -984,7 +988,6 @@ function App() {
   useEffect(() => {
     if (view === "butler") {
       setAssistantRequest(null);
-      setAssistantEditingNote(false);
     }
   }, [view]);
 
@@ -1043,8 +1046,15 @@ function App() {
     setNotesRefreshToken((token) => token + 1);
   }, []);
 
-  const handleAssistantTaskBusyChange = useCallback((busy: boolean) => {
-    setAssistantEditingNote(busy);
+  const handleAssistantTaskBusyChange = useCallback((contextKey: string, busy: boolean) => {
+    setAssistantBusyKeys((current) => {
+      const hasKey = current.has(contextKey);
+      if (busy === hasKey) return current;
+      const next = new Set(current);
+      if (busy) next.add(contextKey);
+      else next.delete(contextKey);
+      return next;
+    });
   }, []);
 
   const openView = useCallback((nextView: View) => {
@@ -1175,7 +1185,7 @@ function App() {
               refreshToken={notesRefreshToken}
               initialNoteId={initialNoteId}
               aiBridgeRef={notesAiBridgeRef}
-              aiBusy={assistantEditingNote}
+              aiBusy={view === "notes" && assistantBusyKeys.has(assistantContextKey)}
               onActiveNoteChange={setActiveNoteContext}
               onOpenAi={(prompt) => openAssistant(prompt, Boolean(prompt))}
               onNotesChanged={handleNotesChanged}
@@ -1368,6 +1378,7 @@ function App() {
         />
       )}
       <FloatingAssistant
+        accountId={authUser?.id ?? ""}
         models={models}
         context={assistantContext}
         openRequest={assistantRequest}

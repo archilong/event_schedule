@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -431,9 +431,35 @@ class PageAssistantTaskRead(BaseModel):
     expires_in_seconds: int
 
 
+class PageAssistantStepRead(BaseModel):
+    id: int
+    kind: Literal["working", "success", "error"]
+    text: str
+
+
+class PageAssistantTurnRead(BaseModel):
+    id: str
+    content: str
+    status: Literal["running", "completed", "error"]
+    steps: list[PageAssistantStepRead] = Field(default_factory=list)
+    resources: list[dict[str, Any]] = Field(default_factory=list)
+    result: str = ""
+    error: str = ""
+    created_at: float
+    updated_at: float
+
+
+class PageAssistantTaskStateRead(PageAssistantTaskRead):
+    revision: int = 0
+    status: Literal["idle", "running", "completed", "error"] = "idle"
+    running_turn_id: Optional[str] = None
+    turns: list[PageAssistantTurnRead] = Field(default_factory=list)
+
+
 class PageAssistantMessageCreate(BaseModel):
     content: str = Field(min_length=1, max_length=4000)
     model_profile_id: Optional[str] = None
+    client_turn_id: Optional[str] = Field(default=None, max_length=80)
 
 
 class ButlerGeneratedFileRead(BaseModel):

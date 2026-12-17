@@ -1,4 +1,4 @@
-import type { AppUpdateInfo, AuthResponse, AuthUser, ButlerChatResponse, ButlerConversation, ButlerMessage, Draft, EventItem, ExtractResponse, KnowledgeOverview, KnowledgeSearchResult, ModelProfile, NoteAsset, NoteItem, NoteRevision, PageAssistantStreamEvent, PageAssistantTask, Source, Stats, Tag } from "./types";
+import type { AppUpdateInfo, AuthResponse, AuthUser, ButlerChatResponse, ButlerConversation, ButlerMessage, Draft, EventItem, ExtractResponse, KnowledgeOverview, KnowledgeSearchResult, ModelProfile, NoteAsset, NoteItem, NoteRevision, PageAssistantTask, Source, Stats, Tag } from "./types";
 
 const rawApiBase = import.meta.env.VITE_API_BASE || (import.meta.env.DEV ? "http://127.0.0.1:8000" : window.location.origin);
 export const API_BASE = rawApiBase.replace(/\/+$/, "");
@@ -221,63 +221,26 @@ export const api = {
     `/page-assistant/tasks/${encodeURIComponent(taskId)}`,
     { method: "DELETE" },
   ),
-  streamPageAssistantMessage: async (
+  getPageAssistantTask: (taskId: string) => request<PageAssistantTask>(
+    `/page-assistant/tasks/${encodeURIComponent(taskId)}`,
+  ),
+  sendPageAssistantMessage: (
     taskId: string,
     content: string,
     modelProfileId: string | undefined,
-    onEvent: (event: PageAssistantStreamEvent) => void,
-    signal?: AbortSignal,
-  ) => {
-    const response = await fetch(
-      `${API_BASE}/page-assistant/tasks/${encodeURIComponent(taskId)}/messages`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-        },
-        body: JSON.stringify({
-          content,
-          model_profile_id: modelProfileId || null,
-        }),
-        signal,
-      },
-    );
-    if (!response.ok) {
-      const body = await response.text();
-      throw new ApiError(response.status, parseApiErrorMessage(body, response.statusText));
-    }
-    if (!response.body) {
-      throw new ApiError(0, "服务器未返回可读取的任务流");
-    }
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-    const emitLines = (flush = false) => {
-      const lines = buffer.split("\n");
-      buffer = flush ? "" : lines.pop() ?? "";
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        try {
-          onEvent(JSON.parse(trimmed) as PageAssistantStreamEvent);
-        } catch {
-          throw new ApiError(0, "页面助手返回了无法解析的任务状态");
-        }
-      }
-    };
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      emitLines();
-    }
-    buffer += decoder.decode();
-    if (buffer.trim()) {
-      buffer += "\n";
-      emitLines(true);
-    }
-  },
+    clientTurnId?: string,
+  ) => request<PageAssistantTask>(
+    `/page-assistant/tasks/${encodeURIComponent(taskId)}/messages`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        content,
+        model_profile_id: modelProfileId || null,
+        client_turn_id: clientTurnId || null,
+      }),
+      timeoutMs: 30_000,
+    },
+  ),
   butlerSuggestions: () => request<{ questions: string[] }>("/event-butler/suggestions"),
   butlerConversations: () => request<ButlerConversation[]>("/event-butler/conversations"),
   createButlerConversation: (title = "新对话") => request<ButlerConversation>("/event-butler/conversations", {

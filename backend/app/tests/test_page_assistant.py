@@ -1,14 +1,19 @@
 import asyncio
 import json
+import time
 from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlmodel import Session, SQLModel, create_engine, select
 
+from app import main
 from app.models import ButlerConversation, Event, ModelProfile, Note, User
 from app.services import page_assistant
 from app.services.page_assistant import (
     EphemeralPageTaskStore,
+    PageAssistantTaskManager,
     PageAssistantRunner,
     PageAssistantToolError,
     PageToolbox,
@@ -291,3 +296,238 @@ def test_closed_task_is_removed_from_memory_store():
         store.delete(user.id, task.id)
         with pytest.raises(page_assistant.PageAssistantTaskNotFound):
             store.get(user.id, task.id)
+
+
+def test_page_tasks_keep_independent_turns_and_snapshots_after_ui_and_background_events():
+    engine = _engine()
+    store = EphemeralPageTaskStore()
+    with Session(engine) as session:
+        user = _user(session, "independent-page-user")
+        first_note = _note(session, user, html="<p>第一页</p>")
+        second_note = _note(session, user, html="<p>第二页</p>")
+        first_task = create_ephemeral_page_task(
+            store,
+            session,
+            user_id=user.id,
+            view="notes",
+            resource_id=first_note.id,
+        )
+        second_task = create_ephemeral_page_task(
+            store,
+            session,
+            user_id=user.id,
+            view="notes",
+            resource_id=second_note.id,
+        )
+
+        task, turn, created = store.start_turn(
+            user.id,
+            first_task.id,
+            "修改第一页",
+            "client-turn-1",
+        )
+        assert created is True
+        assert turn.id == "client-turn-1"
+        running = store.snapshot(user.id, first_task.id)
+        assert running["status"] == "running"
+        assert running["turns"][0]["content"] == "修改第一页"
+
+        store.apply_event(
+            user.id,
+            task.id,
+            turn.id,
+            {"type": "status", "message": "正在修改当前笔记"},
+        )
+        store.apply_event(
+            user.id,
+            task.id,
+            turn.id,
+            {"type": "task.completed", "message": "第一页已处理"},
+        )
+        completed = store.snapshot(user.id, first_task.id)
+        assert completed["status"] == "completed"
+        assert completed["turns"][0]["status"] == "completed"
+        assert completed["turns"][0]["result"] == "第一页已处理"
+
+        untouched = store.snapshot(user.id, second_task.id)
+        assert untouched["status"] == "idle"
+        assert untouched["turns"] == []
+
+
+def test_page_task_manager_runs_turn_in_background_after_request_returns(monkeypatch, tmp_path):
+    database_path = tmp_path / "page-assistant.db"
+    engine = create_engine(
+        f"sqlite:///{database_path}",
+        connect_args={"check_same_thread": False},
+    )
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        user = _user(session, "background-page-user")
+        note = _note(session, user, html="<p>后台内容</p>")
+        profile = ModelProfile(
+            user_id=user.id,
+            name="test",
+            provider="openai",
+            base_url="https://example.com/v1",
+            model_id="test-model",
+            api_key="test-key",
+        )
+        session.add(profile)
+        session.commit()
+        session.refresh(profile)
+        store = EphemeralPageTaskStore()
+        task = create_ephemeral_page_task(
+            store,
+            session,
+            user_id=user.id,
+            view="notes",
+            resource_id=note.id,
+        )
+        user_id = user.id
+        profile_id = profile.id
+        task_id = task.id
+
+    monkeypatch.setattr(page_assistant, "engine", engine)
+
+    async def fake_call(profile_arg, messages, tools):
+        del profile_arg, messages, tools
+        await asyncio.sleep(0.02)
+        return {"content": "后台处理完成。"}
+
+    monkeypatch.setattr(page_assistant, "_call_chat_model", fake_call)
+    manager = PageAssistantTaskManager(store)
+
+    async def scenario():
+        initial = manager.start_turn(
+            user_id=user_id,
+            task_id=task_id,
+            content="请处理当前笔记",
+            model_profile_id=profile_id,
+            client_turn_id="background-turn-1",
+        )
+        assert initial["status"] == "running"
+        assert initial["turns"][0]["content"] == "请处理当前笔记"
+        await asyncio.sleep(0.08)
+        completed = store.snapshot(user_id, task_id)
+        assert completed["status"] == "completed"
+        assert completed["turns"][0]["result"] == "后台处理完成。"
+        await manager.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_page_assistant_api_returns_immediately_and_polling_returns_background_reply(monkeypatch, tmp_path):
+    engine = create_engine(
+        f"sqlite:///{tmp_path / 'page-api.db'}",
+        connect_args={"check_same_thread": False},
+    )
+    SQLModel.metadata.create_all(engine)
+    monkeypatch.setattr(main, "init_db", lambda: None)
+    monkeypatch.setattr(main, "seed_defaults", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(main, "start_backup_scheduler", lambda: None)
+    monkeypatch.setattr(page_assistant, "engine", engine)
+
+    def override_session():
+        with Session(engine) as session:
+            yield session
+
+    main.app.dependency_overrides[main.get_session] = override_session
+
+    async def fake_call(profile_arg, messages, tools):
+        del profile_arg, messages, tools
+        await asyncio.sleep(0.5)
+        return {"content": "后台回复已经完成。"}
+
+    monkeypatch.setattr(page_assistant, "_call_chat_model", fake_call)
+    username = f"page-api-{uuid4().hex}"
+    try:
+        with TestClient(main.app) as client:
+            registered = client.post(
+                "/auth/register",
+                json={"username": username, "password": "{{SECRET_6a5b1a8e}}"},
+            )
+            assert registered.status_code == 200
+            token = registered.json()["token"]
+            headers = {"Authorization": f"Bearer {token}"}
+            with Session(engine) as session:
+                user = session.exec(select(User).where(User.username == username)).one()
+                note = Note(
+                    user_id=user.id,
+                    title="接口测试笔记",
+                    content_html="<p>原有内容</p>",
+                    plain_text="原有内容",
+                    knowledge_enabled=False,
+                )
+                profile = ModelProfile(
+                    user_id=user.id,
+                    name="test",
+                    provider="openai",
+                    base_url="https://example.com/v1",
+                    model_id="test-model",
+                    api_key="test-key",
+                )
+                session.add(note)
+                session.add(profile)
+                session.commit()
+                session.refresh(note)
+                note_id = note.id
+                profile_id = profile.id
+
+            created = client.post(
+                "/page-assistant/tasks",
+                headers=headers,
+                json={
+                    "view": "notes",
+                    "resource_id": note_id,
+                    "page_label": "接口测试笔记",
+                },
+            )
+            assert created.status_code == 200
+            task_id = created.json()["task_id"]
+            assert created.json()["turns"] == []
+
+            submitted = client.post(
+                f"/page-assistant/tasks/{task_id}/messages",
+                headers=headers,
+                json={
+                    "content": "请处理当前笔记",
+                    "client_turn_id": "api-turn-1",
+                    "model_profile_id": profile_id,
+                },
+            )
+            assert submitted.status_code == 200, submitted.text
+            submitted_payload = submitted.json()
+            assert submitted_payload["status"] == "running"
+            assert submitted_payload["turns"][0]["id"] == "api-turn-1"
+            assert submitted_payload["turns"][0]["content"] == "请处理当前笔记"
+
+            patched = client.patch(
+                f"/notes/{note_id}",
+                headers=headers,
+                json={"title": "多端并发修改标题"},
+            )
+            assert patched.status_code == 200
+            still_running = client.get(
+                f"/page-assistant/tasks/{task_id}",
+                headers=headers,
+            )
+            assert still_running.status_code == 200
+            assert still_running.json()["status"] == "running"
+
+            completed_payload = None
+            for _ in range(20):
+                polled = client.get(
+                    f"/page-assistant/tasks/{task_id}",
+                    headers=headers,
+                )
+                assert polled.status_code == 200
+                completed_payload = polled.json()
+                if completed_payload["status"] == "completed":
+                    break
+                time.sleep(0.05)
+            assert completed_payload is not None
+            assert completed_payload["status"] == "completed"
+            assert completed_payload["turns"][0]["result"] == "后台回复已经完成。"
+    finally:
+        main.app.dependency_overrides.pop(main.get_session, None)
+        main.PAGE_TASK_STORE.clear()
