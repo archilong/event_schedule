@@ -24,7 +24,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { API_BASE, api } from "../api";
 import type {
   KnowledgeCard,
@@ -33,6 +33,13 @@ import type {
   NoteItem,
   NoteRevision,
 } from "../types";
+import {
+  createEmptyNotesCache,
+  loadNotesCache,
+  searchCachedNotes,
+  writeNotesCache,
+  type NotesLocalCache,
+} from "../utils/notesCache";
 
 export interface ActiveNoteContext {
   id: string;
@@ -47,6 +54,7 @@ export interface NotesPageAiBridge {
 }
 
 interface NotesModuleProps {
+  accountId: string;
   refreshToken: number;
   initialNoteId?: string | null;
   aiBridgeRef?: MutableRefObject<NotesPageAiBridge | null>;
@@ -89,6 +97,7 @@ function toStoredAssetUrls(html: string) {
 }
 
 export function NotesModule({
+  accountId,
   refreshToken,
   initialNoteId = null,
   aiBridgeRef,
@@ -118,12 +127,15 @@ export function NotesModule({
   const [knowledgeHits, setKnowledgeHits] = useState<KnowledgeSearchHit[]>([]);
   const [knowledgeSearching, setKnowledgeSearching] = useState(false);
   const [editorRevision, setEditorRevision] = useState(0);
+  const [cacheReady, setCacheReady] = useState(false);
   const editorRef = useRef<HTMLDivElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const savingRef = useRef(false);
   const saveWaitersRef = useRef<Array<() => void>>([]);
   const savedRangeRef = useRef<Range | null>(null);
   const dirtyRef = useRef(false);
+  const cacheRef = useRef<NotesLocalCache | null>(null);
+  const cacheReadyRef = useRef(false);
   const handledInitialNoteRef = useRef<string | null>(null);
   const activeRef = useRef({
     id: null as string | null,
@@ -158,6 +170,19 @@ export function NotesModule({
     setMessage(value);
     window.setTimeout(() => setMessage((current) => current === value ? null : current), 2600);
   };
+
+  const persistCache = useCallback((patch: Partial<NotesLocalCache>) => {
+    if (!cacheReadyRef.current) return;
+    const base = cacheRef.current ?? createEmptyNotesCache();
+    const next: NotesLocalCache = {
+      ...base,
+      ...patch,
+      version: 1,
+      updatedAt: Date.now(),
+    };
+    cacheRef.current = next;
+    writeNotesCache(accountId, next);
+  }, [accountId]);
 
   const applyNoteToEditor = (note: NoteItem | null) => {
     setSelectedId(note?.id ?? null);
@@ -230,16 +255,22 @@ export function NotesModule({
   const applyNoteToEditorRef = useRef(applyNoteToEditor);
   applyNoteToEditorRef.current = applyNoteToEditor;
 
-  const loadNotes = async (preferredId?: string | null) => {
-    setLoading(true);
+  const loadNotes = async (preferredId?: string | null, background = false) => {
+    if (!background) setLoading(true);
     try {
       const result = await api.notes();
       setNotes(result);
       const wanted = preferredId || initialNoteId || activeRef.current.id;
       const next = result.find((note) => note.id === wanted) ?? result[0] ?? null;
-      applyNoteToEditor(next);
+      if (!dirtyRef.current || activeRef.current.id !== next?.id) {
+        applyNoteToEditor(next);
+      }
     } catch (error) {
-      showMessage(error instanceof Error ? error.message : "加载笔记失败");
+      if (background && cacheRef.current) {
+        showMessage("网络不可用，已显示本地缓存");
+      } else {
+        showMessage(error instanceof Error ? error.message : "加载笔记失败");
+      }
     } finally {
       setLoading(false);
     }
@@ -249,7 +280,11 @@ export function NotesModule({
     try {
       setKnowledgeOverview(await api.knowledgeOverview());
     } catch (error) {
-      showMessage(error instanceof Error ? error.message : "加载知识库失败");
+      if (cacheRef.current?.knowledgeOverview) {
+        showMessage("网络不可用，已显示缓存知识库");
+      } else {
+        showMessage(error instanceof Error ? error.message : "加载知识库失败");
+      }
     }
   };
 
@@ -262,8 +297,48 @@ export function NotesModule({
   };
 
   useEffect(() => {
-    void loadNotes(initialNoteId);
-  }, []);
+    let cancelled = false;
+    void (async () => {
+      const cached = await loadNotesCache(accountId);
+      if (cancelled) return;
+      const initialCache = cached ?? createEmptyNotesCache();
+      cacheRef.current = initialCache;
+      cacheReadyRef.current = true;
+      if (cached) {
+        setNotes(cached.notes);
+        setMode(cached.mode);
+        setKnowledgeOverview(cached.knowledgeOverview);
+        setKnowledgeQuery(cached.knowledgeQuery);
+        setKnowledgeHits(cached.knowledgeHits);
+        const wanted = initialNoteId || cached.selectedNoteId;
+        const next = cached.notes.find((note) => note.id === wanted)
+          ?? cached.notes[0]
+          ?? null;
+        applyNoteToEditor(next);
+        setLoading(false);
+      }
+      setCacheReady(true);
+      await loadNotes(initialNoteId || cached?.selectedNoteId || null, Boolean(cached));
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [accountId]);
+
+  useEffect(() => {
+    if (!cacheReady) return;
+    persistCache({ notes });
+  }, [cacheReady, notes, persistCache]);
+
+  useEffect(() => {
+    if (!cacheReady) return;
+    persistCache({ selectedNoteId: selectedId, mode });
+  }, [cacheReady, mode, persistCache, selectedId]);
+
+  useEffect(() => {
+    if (!cacheReady) return;
+    persistCache({ knowledgeOverview });
+  }, [cacheReady, knowledgeOverview, persistCache]);
 
   useEffect(() => {
     if (refreshToken > 0) {
@@ -493,17 +568,32 @@ export function NotesModule({
     const query = (queryOverride ?? knowledgeQuery).trim();
     if (!query) {
       setKnowledgeHits([]);
+      persistCache({ knowledgeQuery: "", knowledgeHits: [] });
       return;
     }
     setKnowledgeSearching(true);
     try {
       const result = await api.searchKnowledge(query);
       setKnowledgeHits(result.hits);
-    } catch (error) {
-      showMessage(error instanceof Error ? error.message : "检索失败");
+      persistCache({ knowledgeQuery: query, knowledgeHits: result.hits });
+    } catch {
+      const cachedQuery = cacheRef.current?.knowledgeQuery.trim();
+      const cachedHits = cachedQuery === query && cacheRef.current?.knowledgeHits.length
+        ? cacheRef.current.knowledgeHits
+        : searchCachedNotes(notes, query);
+      setKnowledgeHits(cachedHits);
+      persistCache({ knowledgeQuery: query, knowledgeHits: cachedHits });
+      showMessage(cachedHits.length
+        ? "网络不可用，已显示本地缓存检索结果"
+        : "网络不可用，本地缓存中没有匹配内容");
     } finally {
       setKnowledgeSearching(false);
     }
+  };
+
+  const clearKnowledgeResults = () => {
+    setKnowledgeHits([]);
+    persistCache({ knowledgeQuery: "", knowledgeHits: [] });
   };
 
   const askAi = (prompt?: string, autoSend = Boolean(prompt)) => {
@@ -738,7 +828,7 @@ export function NotesModule({
             <div className="knowledge-results">
               <div className="knowledge-section-heading">
                 <h3>检索结果</h3>
-                <button onClick={() => setKnowledgeHits([])}><X size={15} /> 清除</button>
+                <button onClick={clearKnowledgeResults}><X size={15} /> 清除</button>
               </div>
               {knowledgeHits.map((hit, index) => (
                 <button

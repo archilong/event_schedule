@@ -1185,6 +1185,7 @@ function App() {
           />
           {view === "notes" && (
             <NotesModule
+              accountId={authUser.id}
               refreshToken={notesRefreshToken}
               initialNoteId={initialNoteId}
               aiBridgeRef={notesAiBridgeRef}

@@ -48,10 +48,10 @@ class Settings(BaseSettings):
     ai_tokens_per_point: int = 10_000
     ai_usage_retention_days: int = 90
     ai_quota_reservation_seconds: int = 600
-    app_update_version: str = "0.0.14"
-    app_update_version_code: int = 21
+    app_update_version: str = "0.0.15"
+    app_update_version_code: int = 22
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.14：新增 AI 用量明细与月度积分，每账户每月 1000 积分对应 1000 万 token，输入输出合并计算，积分用完自动停用 AI；同时减少重复上下文和工具结果、延迟合并知识库提炼并复用未变化内容，新增笔记分段读取与 AI 缓存命中记录。"
+    app_update_notes: str = "事件管家 0.0.15：笔记与个人知识库新增 APP 端账户隔离缓存，断网或弱网时可快速查看已缓存笔记正文、知识库概览和上次检索结果；知识库检索离线时自动使用本地缓存笔记进行匹配，联网后自动刷新。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
