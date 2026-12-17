@@ -28,12 +28,14 @@ import {
 import { App as CapacitorApp } from "@capacitor/app";
 import { Capacitor, registerPlugin } from "@capacitor/core";
 import type { ComponentType, PointerEvent as ReactPointerEvent } from "react";
-import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { createPortal } from "react-dom";
 import { API_REQUEST_ACTIVITY_EVENT, api, getStoredAuthUser, hasApiToken, isAuthError, setApiToken } from "./api";
 import { AppleSegmentSelect, AppleSelect, type ApplePickerOption } from "./components/ApplePicker";
 import { ButlerIcon } from "./components/ButlerIcon";
 import { ButlerModule as ButlerModuleComponent } from "./components/ButlerModule";
+import { FloatingAssistant, type AssistantContext, type AssistantOpenRequest } from "./components/FloatingAssistant";
+import type { ActiveNoteContext } from "./components/NotesModule";
 import type { SettingsSection } from "./components/SettingsModule";
 import { loadSourceImageBlob } from "./sourceImageCache";
 import type { AuthUser, EventItem, ModelProfile, Priority, Source, Stats, Tag } from "./types";
@@ -48,10 +50,14 @@ import {
 } from "./utils/appHelpers";
 
 const ButlerModule = memo(ButlerModuleComponent);
-const EventsModule = lazy(() => import("./components/EventsModule").then((module) => ({ default: module.EventsModule })));
-const SettingsModule = lazy(() => import("./components/SettingsModule").then((module) => ({ default: module.SettingsModule })));
+const loadEventsModule = () => import("./components/EventsModule");
+const loadSettingsModule = () => import("./components/SettingsModule");
+const loadNotesModule = () => import("./components/NotesModule");
+const EventsModule = lazy(() => loadEventsModule().then((module) => ({ default: module.EventsModule })));
+const SettingsModule = lazy(() => loadSettingsModule().then((module) => ({ default: module.SettingsModule })));
+const NotesModule = lazy(() => loadNotesModule().then((module) => ({ default: module.NotesModule })));
 
-type View = "butler" | "events" | "calendar" | "gantt" | "settings";
+type View = "butler" | "notes" | "events" | "calendar" | "gantt" | "settings";
 type ThemeMode = "light" | "deep";
 type StatusFilter = "all" | "active" | "done" | "overdue";
 type EventQuickFilter = StatusFilter;
@@ -85,6 +91,7 @@ type NavItem = { id: View; label: string; icon: ComponentType<{ size?: number }>
 
 const navItems: NavItem[] = [
   { id: "butler", label: "事件管家", icon: ButlerIcon },
+  { id: "notes", label: "笔记", icon: FileText },
   { id: "events", label: "事件总览", icon: ListChecks },
   { id: "calendar", label: "事件日历", icon: CalendarDays },
   { id: "settings", label: "设置", icon: Settings },
@@ -92,13 +99,15 @@ const navItems: NavItem[] = [
 
 const featureItems: Array<NavItem & { id: PrimaryView }> = [
   { id: "butler", label: "事件管家", icon: ButlerIcon },
+  { id: "notes", label: "笔记", icon: FileText },
   { id: "events", label: "事件总览", icon: ListChecks },
   { id: "calendar", label: "事件日历", icon: CalendarDays },
 ];
 
-const primaryViews: PrimaryView[] = ["butler", "events", "calendar"];
+const primaryViews: PrimaryView[] = ["butler", "notes", "events", "calendar"];
 const defaultFeatureVisibility: FeatureVisibility = {
   butler: true,
+  notes: true,
   events: true,
   calendar: true,
 };
@@ -169,10 +178,11 @@ function readStoredFeatureVisibility(): FeatureVisibility {
     const stored = JSON.parse(window.localStorage.getItem("event_schedule_features") ?? "{}") as Partial<FeatureVisibility>;
     const next: FeatureVisibility = {
       butler: typeof stored.butler === "boolean" ? stored.butler : defaultFeatureVisibility.butler,
+      notes: typeof stored.notes === "boolean" ? stored.notes : defaultFeatureVisibility.notes,
       events: typeof stored.events === "boolean" ? stored.events : defaultFeatureVisibility.events,
       calendar: typeof stored.calendar === "boolean" ? stored.calendar : defaultFeatureVisibility.calendar,
     };
-    if (!next.butler && !next.events && !next.calendar) {
+    if (!next.butler && !next.notes && !next.events && !next.calendar) {
       return defaultFeatureVisibility;
     }
     return next;
@@ -260,6 +270,17 @@ type EventScheduleNativePlugin = {
   lockPortrait: () => Promise<void>;
   scheduleSystemAlarms: (payload: { alarms: SystemAlarmPayload[] }) => Promise<{ scheduled: number; exactAllowed: boolean; fullScreenAllowed: boolean }>;
   cancelSystemAlarms: () => Promise<void>;
+  startAlarmVibration: () => Promise<void>;
+  stopAlarmVibration: () => Promise<void>;
+  testAlarmVibration: () => Promise<void>;
+  ensureReminderNotificationChannel: () => Promise<void>;
+  syncPersistentNotification: (payload: {
+    todayCount: number;
+    pendingCount: number;
+    overdueCount: number;
+    items: Array<{ title: string; time: string }>;
+  }) => Promise<{ shown: boolean }>;
+  clearPersistentNotification: () => Promise<void>;
   getPermissionStatus: () => Promise<NativePermissionStatus>;
   requestStartupPermissions: () => Promise<NativePermissionStatus>;
   openSystemAlarmSettings: () => Promise<void>;
@@ -376,6 +397,13 @@ function useAsyncButtonFeedback() {
       const target = event.target;
       const button = target instanceof Element ? target.closest("button") : null;
       if (!(button instanceof HTMLButtonElement) || button.disabled) return;
+      if (
+        button.matches(".nav-item, [role='tab'], [data-no-async-feedback]")
+        || button.closest(".sidebar, .notes-mode-switch, .floating-ai-header-actions")
+      ) {
+        candidate = null;
+        return;
+      }
       candidate = { button, expiresAt: Date.now() + 300 };
     };
 
@@ -420,6 +448,7 @@ function useAsyncButtonFeedback() {
 
 function App() {
   useAsyncButtonFeedback();
+  const [, startNavigation] = useTransition();
   const [authUser, setAuthUser] = useState<AuthUser | null>(() => getStoredAuthUser());
   const [authChecking, setAuthChecking] = useState(() => hasApiToken() && !getStoredAuthUser());
   const [bootstrapCacheUserId, setBootstrapCacheUserId] = useState(() => getStoredAuthUser()?.id ?? "");
@@ -444,6 +473,11 @@ function App() {
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => readStoredTheme());
   const [featureVisibility, setFeatureVisibility] = useState<FeatureVisibility>(() => readStoredFeatureVisibility());
   const [reminderSettings, setReminderSettings] = useState<ReminderSettings>(() => readStoredReminderSettings());
+  const [notesRefreshToken, setNotesRefreshToken] = useState(0);
+  const [initialNoteId, setInitialNoteId] = useState<string | null>(null);
+  const [activeNoteContext, setActiveNoteContext] = useState<ActiveNoteContext | null>(null);
+  const [assistantRequest, setAssistantRequest] = useState<AssistantOpenRequest | null>(null);
+  const [knowledgeAutoRefine, setKnowledgeAutoRefine] = useState(true);
   const eventsRef = useRef(events);
   const tagsRef = useRef(tags);
   const modelsRef = useRef(models);
@@ -492,6 +526,9 @@ function App() {
     if (!authUser) return;
     if (refreshInFlightRef.current) return;
     const clearAuthState = () => {
+      if (isAndroidBuild && Capacitor.isNativePlatform()) {
+        void EventScheduleNative.clearPersistentNotification().catch(() => undefined);
+      }
       setApiToken("");
       setAuthUser(null);
       setEvents([]);
@@ -808,6 +845,146 @@ function App() {
     () => navItems.filter((item) => item.id === "settings" || (item.id !== "gantt" && featureVisibility[item.id])),
     [featureVisibility],
   );
+
+  useEffect(() => {
+    if (view !== "notes") {
+      setActiveNoteContext(null);
+      setInitialNoteId(null);
+    }
+  }, [view]);
+
+  useEffect(() => {
+    if (!authUser) return undefined;
+    let cancelled = false;
+    const preload = () => {
+      if (cancelled) return;
+      void loadEventsModule();
+      void loadSettingsModule();
+      void loadNotesModule();
+    };
+    const idleWindow = window as typeof window & {
+      requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number;
+      cancelIdleCallback?: (handle: number) => void;
+    };
+    if (typeof idleWindow.requestIdleCallback === "function") {
+      const handle = idleWindow.requestIdleCallback(preload, { timeout: 1200 });
+      return () => {
+        cancelled = true;
+        idleWindow.cancelIdleCallback?.(handle);
+      };
+    }
+    const timer = window.setTimeout(preload, 450);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [authUser?.id]);
+
+  useEffect(() => {
+    if (!authUser) return;
+    void api.preferences().then((preferences) => {
+      setKnowledgeAutoRefine(preferences.knowledge_auto_refine);
+    }).catch(() => undefined);
+  }, [authUser?.id]);
+
+  useEffect(() => {
+    if (!isAndroidBuild || !Capacitor.isNativePlatform() || !authUser) return undefined;
+    const timer = window.setTimeout(() => {
+      const formatter = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Shanghai",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      });
+      const todayKey = formatter.format(new Date());
+      const timeFormatter = new Intl.DateTimeFormat("zh-CN", {
+        timeZone: "Asia/Shanghai",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      });
+      const todayEvents = events
+        .filter((event) =>
+          eventNeedsAction(event)
+          && formatter.format(new Date(event.deadline_at)) === todayKey)
+        .sort((left, right) => compareEvents(left, right, "deadline"));
+      void EventScheduleNative.syncPersistentNotification({
+        todayCount: todayEvents.length,
+        pendingCount: displayedStats.pending,
+        overdueCount: displayedStats.overdue,
+        items: todayEvents.slice(0, 20).map((event) => ({
+          title: event.title,
+          time: timeFormatter.format(new Date(event.deadline_at)),
+        })),
+      }).catch(() => undefined);
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [authUser?.id, events, displayedStats.pending, displayedStats.overdue]);
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return undefined;
+    const handleNotificationAction = (event: Event) => {
+      const detail = (event as CustomEvent<{
+        openView?: string;
+        openAssistant?: boolean;
+        openNotes?: boolean;
+      }>).detail ?? {};
+      if (detail.openView === "events" || detail.openView === "notes" || detail.openView === "butler") {
+        startNavigation(() => setView(detail.openView as View));
+      }
+      if (detail.openNotes) startNavigation(() => setView("notes"));
+      if (detail.openAssistant) {
+        setAssistantRequest({ id: Date.now(), autoSend: false });
+      }
+    };
+    window.addEventListener("event-schedule-notification-action", handleNotificationAction);
+    const pendingAction = (window as typeof window & {
+      __eventSchedulePendingAction?: CustomEvent["detail"];
+    }).__eventSchedulePendingAction;
+    if (pendingAction) {
+      handleNotificationAction(new CustomEvent("event-schedule-notification-action", { detail: pendingAction }));
+      delete (window as typeof window & { __eventSchedulePendingAction?: unknown }).__eventSchedulePendingAction;
+    }
+    return () => window.removeEventListener("event-schedule-notification-action", handleNotificationAction);
+  }, []);
+
+  const assistantContext = useMemo<AssistantContext>(() => {
+    const labels: Record<View, string> = {
+      butler: "事件管家",
+      notes: "笔记",
+      events: "事件总览",
+      calendar: "事件日历",
+      gantt: "时间轴",
+      settings: "设置",
+    };
+    return {
+      view,
+      label: selectedEvent ? `事件：${selectedEvent.title}` : labels[view],
+      note: view === "notes" ? activeNoteContext : null,
+      eventTitle: selectedEvent?.title ?? null,
+    };
+  }, [activeNoteContext, selectedEvent, view]);
+
+  const openAssistant = useCallback((prompt?: string, autoSend = Boolean(prompt)) => {
+    setAssistantRequest({
+      id: Date.now(),
+      prompt,
+      autoSend,
+    });
+  }, []);
+
+  const handleNotesChanged = useCallback(() => {
+    setNotesRefreshToken((token) => token + 1);
+  }, []);
+
+  const openView = useCallback((nextView: View) => {
+    if (nextView === "butler") {
+      setButlerMounted(true);
+      startNavigation(() => setView(nextView));
+      return;
+    }
+    startNavigation(() => setView(nextView));
+  }, [startNavigation]);
   const openStatsEventList = (title: string, filteredEvents: EventItem[]) => {
     setEventNameModal({ title, events: filteredEvents });
   };
@@ -831,6 +1008,9 @@ function App() {
       // Local logout should still work if the network is unavailable.
     }
     clearRefreshRetry();
+    if (isAndroidBuild && Capacitor.isNativePlatform()) {
+      void EventScheduleNative.clearPersistentNotification().catch(() => undefined);
+    }
     setApiToken("");
     setAuthUser(null);
     setEvents([]);
@@ -841,7 +1021,7 @@ function App() {
   };
 
   if (authChecking) {
-    return <div className="auth-shell"><div className="auth-card glass"><Loader2 className="spin" size={22} /> 正在进入事件计划</div></div>;
+    return <div className="auth-shell"><div className="auth-card glass"><Loader2 className="spin" size={22} /> 正在进入事件管家</div></div>;
   }
 
   if (!authUser) {
@@ -858,8 +1038,8 @@ function App() {
             <AppIcon />
           </div>
           <div>
-            <strong>事件计划</strong>
-            <span>AI Event OS</span>
+            <strong>事件管家</strong>
+            <span>AI Event & Notes</span>
           </div>
         </div>
         <nav className="nav-list">
@@ -869,10 +1049,10 @@ function App() {
               <button
                 key={item.id}
                 className={view === item.id ? "nav-item active" : "nav-item"}
+                data-no-async-feedback
                 onClick={() => {
                   setSelectedEvent(null);
-                  if (item.id === "butler") setButlerMounted(true);
-                  setView(item.id);
+                  openView(item.id);
                 }}
               >
                 <Icon size={18} />
@@ -914,7 +1094,21 @@ function App() {
             nativeBridge={EventScheduleNative}
             formatDateTime={formatDateTime}
             formatTagName={formatTagName}
+            onNotesChanged={handleNotesChanged}
+            onOpenNote={(noteId) => {
+              setInitialNoteId(noteId);
+              openView("notes");
+            }}
           />}
+          {view === "notes" && (
+            <NotesModule
+              refreshToken={notesRefreshToken}
+              initialNoteId={initialNoteId}
+              onActiveNoteChange={setActiveNoteContext}
+              onOpenAi={(prompt) => openAssistant(prompt, Boolean(prompt))}
+              onNotesChanged={handleNotesChanged}
+            />
+          )}
           {view === "events" && (
             <EventsModule
               events={events}
@@ -968,6 +1162,24 @@ function App() {
             onFeatureVisibilityChange={setFeatureVisibility}
             reminderSettings={reminderSettings}
             onReminderSettingsChange={setReminderSettings}
+            knowledgeAutoRefine={knowledgeAutoRefine}
+            onKnowledgeAutoRefineChange={async (enabled) => {
+              const previous = knowledgeAutoRefine;
+              setKnowledgeAutoRefine(enabled);
+              try {
+                const saved = await api.updatePreferences({ knowledge_auto_refine: enabled });
+                setKnowledgeAutoRefine(saved.knowledge_auto_refine);
+              } catch {
+                setKnowledgeAutoRefine(previous);
+              }
+            }}
+            onTestVibration={async () => {
+              if (isAndroidBuild && Capacitor.isNativePlatform()) {
+                await EventScheduleNative.testAlarmVibration().catch(() => undefined);
+                return;
+              }
+              navigator.vibrate?.([420, 180, 420, 180, 720]);
+            }}
             permissionStatus={permissionStatus}
             refreshNativePermissions={refreshNativePermissions}
             openNativePermission={async (method) => {
@@ -1082,6 +1294,23 @@ function App() {
           }}
         />
       )}
+      <FloatingAssistant
+        user={authUser}
+        models={models}
+        context={assistantContext}
+        openRequest={assistantRequest}
+        onEventsCreated={upsertEvents}
+        onNotesChanged={handleNotesChanged}
+        onOpenNote={(noteId) => {
+          setInitialNoteId(noteId);
+          setSelectedEvent(null);
+          openView("notes");
+        }}
+        onOpenFull={() => {
+          setSelectedEvent(null);
+          openView("butler");
+        }}
+      />
     </div>
   );
 }
@@ -1155,13 +1384,13 @@ function LoginView({ onLoggedIn }: { onLoggedIn: (user: AuthUser) => void }) {
             <AppIcon />
           </div>
           <div>
-            <strong>事件计划</strong>
+            <strong>事件管家</strong>
             <span>AI Event OS</span>
           </div>
         </div>
         <div className="auth-heading">
           <p className="eyebrow">Account</p>
-          <h1>{mode === "login" ? "登录事件计划" : "创建新账户"}</h1>
+          <h1>{mode === "login" ? "登录事件管家" : "创建新账户"}</h1>
           <span>{mode === "login" ? "欢迎回来，请登录后继续。" : "请设置账户信息完成注册。"}</span>
         </div>
         <div className="auth-mode-switch" role="tablist" aria-label="账户操作">
@@ -3337,7 +3566,14 @@ function AlarmOverlay({
   }, [onClose]);
 
   useEffect(() => {
-    if (settings.vibration && "vibrate" in navigator) {
+    if (!settings.vibration) return undefined;
+    if (isAndroidBuild && Capacitor.isNativePlatform()) {
+      void EventScheduleNative.startAlarmVibration().catch(() => undefined);
+      return () => {
+        void EventScheduleNative.stopAlarmVibration().catch(() => undefined);
+      };
+    }
+    if ("vibrate" in navigator) {
       const vibrate = navigator.vibrate as (pattern: number | number[]) => boolean;
       vibrate([420, 180, 420, 180, 720]);
       return () => {
@@ -3452,6 +3688,7 @@ async function scheduleEventReminders(events: EventItem[], settings: ReminderSet
 
     await EventScheduleNative.cancelSystemAlarms().catch(() => undefined);
     if (!notificationsAllowed) return;
+    await EventScheduleNative.ensureReminderNotificationChannel().catch(() => undefined);
     const notifications = buildReminderNotifications(events, settings);
     if (notifications.length) {
       await LocalNotifications.schedule({ notifications });
@@ -3475,6 +3712,7 @@ type ReminderPlan = {
 function buildReminderNotifications(events: EventItem[], settings: ReminderSettings) {
   return buildReminderPlans(events, settings).map((plan) => ({
     id: plan.id,
+    channelId: "event_butler_reminder_v1",
     title: plan.title,
     body: plan.body,
     schedule: { at: plan.at, repeats: plan.repeatsDaily, every: plan.repeatsDaily ? "day" as const : undefined },
@@ -3667,17 +3905,19 @@ function getStatEvents(events: EventItem[], kind: "pending" | "overdue" | "dueSo
 function buildLocalStats(events: EventItem[]): Stats {
   const now = new Date();
   const actionable = (event: EventItem) => !["done", "archived", "trashed"].includes(event.status);
-  const sameUtcDay = (date: Date) => (
-    date.getUTCFullYear() === now.getUTCFullYear()
-    && date.getUTCMonth() === now.getUTCMonth()
-    && date.getUTCDate() === now.getUTCDate()
-  );
+  const dateKey = (date: Date) => new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Shanghai",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(date);
+  const todayKey = dateKey(now);
   return {
     total: events.length,
     pending: events.filter((event) => event.status === "pending" || event.status === "in_progress").length,
     done: events.filter((event) => event.status === "done" || event.status === "archived").length,
     overdue: events.filter((event) => actionable(event) && new Date(event.deadline_at).getTime() < now.getTime()).length,
-    due_today: events.filter((event) => actionable(event) && sameUtcDay(new Date(event.deadline_at))).length,
+    due_today: events.filter((event) => actionable(event) && dateKey(new Date(event.deadline_at)) === todayKey).length,
     due_soon: events.filter((event) => {
       const remaining = new Date(event.deadline_at).getTime() - now.getTime();
       return actionable(event) && remaining >= 0 && remaining <= 3 * 24 * 60 * 60 * 1000;

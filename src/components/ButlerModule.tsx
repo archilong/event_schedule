@@ -39,6 +39,7 @@ import type {
   ButlerMessage,
   EventItem,
   ModelProfile,
+  NoteItem,
   Tag,
 } from "../types";
 import { resolveDefaultModel } from "../utils/appHelpers";
@@ -93,6 +94,8 @@ interface ButlerModuleProps {
   tags: Tag[];
   tagMap: Map<string, Tag>;
   onEventsCreated: (events: EventItem[]) => void;
+  onNotesChanged?: () => void;
+  onOpenNote?: (noteId: string) => void;
   onSelectEvent: (event: EventItem) => void;
   renderCreateModal: (props: {
     onClose: () => void;
@@ -183,6 +186,8 @@ export function ButlerModule({
   user,
   tagMap,
   onEventsCreated,
+  onNotesChanged,
+  onOpenNote,
   onSelectEvent,
   renderCreateModal,
   nativeBridge,
@@ -699,6 +704,9 @@ export function ButlerModule({
       if (created.length > 0) {
         onEventsCreated(created);
       }
+      if (result.created_notes?.length || result.updated_notes?.length) {
+        onNotesChanged?.();
+      }
       if (result.warnings.length) {
         setMessage(result.warnings.join("；"));
       }
@@ -1118,6 +1126,27 @@ export function ButlerModule({
                           </button>
                         );
                       })}
+                    </div>
+                  )}
+                  {[...(item.created_notes ?? []), ...(item.updated_notes ?? [])].length > 0 && (
+                    <div className="apple-butler-created-events">
+                      {[...(item.created_notes ?? []), ...(item.updated_notes ?? [])].map((note: NoteItem) => (
+                        <button
+                          type="button"
+                          key={`${item.id}-${note.id}`}
+                          className="apple-butler-event-card"
+                          onClick={() => onOpenNote?.(note.id)}
+                        >
+                          <span className="apple-butler-event-check">
+                            <FileText size={18} />
+                          </span>
+                          <span className="apple-butler-event-info">
+                            <strong>{note.title}</strong>
+                            <small>{item.created_notes?.some((created) => created.id === note.id) ? "AI 已创建笔记" : "AI 已修改笔记"} · 点击打开</small>
+                          </span>
+                          <ChevronRight size={16} className="apple-chevron" />
+                        </button>
+                      ))}
                     </div>
                   )}
 

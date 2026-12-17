@@ -11,6 +11,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.VibrationEffect;
+import android.os.VibrationAttributes;
 import android.os.Vibrator;
 import android.os.VibratorManager;
 import android.view.Gravity;
@@ -81,7 +82,7 @@ public class SystemAlarmActivity extends AppCompatActivity {
         root.setBackgroundColor(0xFFF7F7F5);
 
         TextView badge = new TextView(this);
-        badge.setText("事件计划强提醒");
+        badge.setText("事件管家强提醒");
         badge.setTextColor(0xFFEF4444);
         badge.setTextSize(14);
         badge.setGravity(Gravity.CENTER);
@@ -110,7 +111,7 @@ public class SystemAlarmActivity extends AppCompatActivity {
         eventList.setOrientation(LinearLayout.VERTICAL);
         String[] titles = parseEventTitles(intent.getStringExtra(SystemAlarmReceiver.EXTRA_EVENT_TITLES));
         if (titles.length == 0) {
-            addEventRow(eventList, "查看事件计划中的提醒详情");
+            addEventRow(eventList, "查看事件管家中的提醒详情");
         } else {
             for (String item : titles) {
                 addEventRow(eventList, item);
@@ -129,7 +130,7 @@ public class SystemAlarmActivity extends AppCompatActivity {
         root.addView(stopButton, new LinearLayout.LayoutParams(-1, dp(54)));
 
         Button openAppButton = new Button(this);
-        openAppButton.setText("打开事件计划");
+        openAppButton.setText("打开事件管家");
         openAppButton.setTextSize(16);
         openAppButton.setAllCaps(false);
         openAppButton.setOnClickListener((view) -> {
@@ -204,8 +205,17 @@ public class SystemAlarmActivity extends AppCompatActivity {
         }
         if (vibrator == null) return;
         long[] pattern = new long[] { 0, 700, 250, 700, 250, 1000 };
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            vibrator.vibrate(VibrationEffect.createWaveform(pattern, 0));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            VibrationAttributes attributes = new VibrationAttributes.Builder()
+                .setUsage(VibrationAttributes.USAGE_ALARM)
+                .build();
+            vibrator.vibrate(VibrationEffect.createWaveform(pattern, 0), attributes);
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            AudioAttributes attributes = new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ALARM)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build();
+            vibrator.vibrate(VibrationEffect.createWaveform(pattern, 0), attributes);
         } else {
             vibrator.vibrate(pattern, 0);
         }

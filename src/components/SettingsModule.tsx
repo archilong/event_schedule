@@ -22,6 +22,7 @@ import {
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Sun,
   Tag as TagIcon,
   Trash2,
@@ -50,7 +51,7 @@ export type SettingsSection =
   | "updates";
 
 export type ThemeMode = "light" | "deep";
-export type PrimaryViewId = "butler" | "events" | "calendar";
+export type PrimaryViewId = "butler" | "notes" | "events" | "calendar";
 export type FeatureVisibility = Record<PrimaryViewId, boolean>;
 export type ReminderRuleKey = "overdueDaily" | "todayAgendaDaily";
 export type ReminderRule = { enabled: boolean; days: number; time: string };
@@ -107,6 +108,9 @@ interface SettingsModuleProps {
   onFeatureVisibilityChange: (visibility: FeatureVisibility) => void;
   reminderSettings: ReminderSettings;
   onReminderSettingsChange: (settings: ReminderSettings) => void;
+  knowledgeAutoRefine: boolean;
+  onKnowledgeAutoRefineChange: (enabled: boolean) => Promise<void> | void;
+  onTestVibration?: () => Promise<void>;
   permissionStatus: NativePermissionStatus | null;
   refreshNativePermissions: () => Promise<NativePermissionStatus | null>;
   openNativePermission: (method: string) => Promise<void>;
@@ -152,6 +156,9 @@ export function SettingsModule({
   onFeatureVisibilityChange,
   reminderSettings,
   onReminderSettingsChange,
+  knowledgeAutoRefine,
+  onKnowledgeAutoRefineChange,
+  onTestVibration,
   permissionStatus,
   refreshNativePermissions,
   openNativePermission,
@@ -488,7 +495,7 @@ export function SettingsModule({
           )}
 
           {!isAndroidBuild && (
-            <p className="apple-settings-footnote">事件计划 v{liveVersion}</p>
+            <p className="apple-settings-footnote">事件管家 v{liveVersion}</p>
           )}
         </div>
       ) : (
@@ -526,6 +533,8 @@ export function SettingsModule({
                 featureItems={featureItems}
                 featureVisibility={featureVisibility}
                 onChange={onFeatureVisibilityChange}
+                knowledgeAutoRefine={knowledgeAutoRefine}
+                onKnowledgeAutoRefineChange={onKnowledgeAutoRefineChange}
               />
             )}
 
@@ -562,6 +571,7 @@ export function SettingsModule({
                 permissionStatus={permissionStatus}
                 focusPermissionsToken={focusPermissionsToken}
                 renderPermissionChecklist={renderPermissionChecklist}
+                onTestVibration={onTestVibration}
               />
             )}
 
@@ -675,10 +685,14 @@ function FeatureSwitchesSubpage({
   featureItems,
   featureVisibility,
   onChange,
+  knowledgeAutoRefine,
+  onKnowledgeAutoRefineChange,
 }: {
   featureItems: FeatureNavDescriptor[];
   featureVisibility: FeatureVisibility;
   onChange: (next: FeatureVisibility) => void;
+  knowledgeAutoRefine: boolean;
+  onKnowledgeAutoRefineChange: (enabled: boolean) => Promise<void> | void;
 }) {
   const [hint, setHint] = useState<string | null>(null);
   const enabledCount = featureItems.filter((item) => featureVisibility[item.id]).length;
@@ -730,6 +744,28 @@ function FeatureSwitchesSubpage({
           {hint ?? "隐藏不常用的模块可以让底部导航更简洁；至少保留一个主功能页面。"}
         </p>
       </div>
+      <div className="apple-group-section">
+        <span className="apple-group-label">AI 与个人知识库</span>
+        <div className="apple-group-card">
+          <div className="apple-list-row static">
+            <span className="apple-row-icon blue">
+              <Sparkles size={16} />
+            </span>
+            <div className="apple-row-text">
+              <span className="apple-row-title">后台自动提炼知识卡片</span>
+              <small className="apple-row-sub">笔记内容变化后自动生成摘要、主题与关键词；关闭后仍会实时更新本地全文检索</small>
+            </div>
+            <label className="apple-switch">
+              <input
+                type="checkbox"
+                checked={knowledgeAutoRefine}
+                onChange={(event) => void onKnowledgeAutoRefineChange(event.target.checked)}
+              />
+              <span />
+            </label>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }
@@ -740,12 +776,14 @@ function AppleRemindersSubpage({
   permissionStatus,
   focusPermissionsToken,
   renderPermissionChecklist,
+  onTestVibration,
 }: {
   settings: ReminderSettings;
   onChange: (next: ReminderSettings) => void;
   permissionStatus: NativePermissionStatus | null;
   focusPermissionsToken: number;
   renderPermissionChecklist: (compact?: boolean) => ReactNode;
+  onTestVibration?: () => Promise<void>;
 }) {
   const missingCount = countMissingRequiredPermissions(permissionStatus);
   const [permissionsExpanded, setPermissionsExpanded] = useState(
@@ -906,6 +944,23 @@ function AppleRemindersSubpage({
               />
               <span />
             </label>
+          </div>
+          <div className="apple-list-row static">
+            <span className="apple-row-icon red">
+              <Bell size={16} />
+            </span>
+            <div className="apple-row-text">
+              <span className="apple-row-title">测试提醒震动</span>
+              <small className="apple-row-sub">立即触发一次闹钟级震动，确认系统未拦截</small>
+            </div>
+            <button
+              type="button"
+              className="settings-inline-action"
+              disabled={!settings.alarm.vibration || !onTestVibration}
+              onClick={() => void onTestVibration?.()}
+            >
+              测试
+            </button>
           </div>
         </div>
       </div>
@@ -1495,7 +1550,7 @@ function AppleUpdatesSubpage({
     const status = await refreshNativePermissions().catch(() => null);
     if (!status?.installPackages) {
       setPendingInstallUrl(update.apk_url);
-      setMessage("请先允许事件计划安装应用，返回后将自动继续下载");
+      setMessage("请先允许事件管家安装应用，返回后将自动继续下载");
       await openNativePermission("openInstallPermissionSettings");
       return;
     }
@@ -1506,7 +1561,7 @@ function AppleUpdatesSubpage({
     <div className="apple-subpage-stack">
       <div className="apple-group-card apple-version-hero">
         <div className="apple-version-badge">v{version}</div>
-        <strong>事件计划</strong>
+        <strong>事件管家</strong>
         <span>内部版本号 {versionCode}</span>
       </div>
 

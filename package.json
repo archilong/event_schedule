@@ -1,6 +1,6 @@
 {
   "name": "event-schedule",
-  "version": "1.6.9",
+  "version": "0.0.10",
   "private": true,
   "type": "module",
   "scripts": {

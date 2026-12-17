@@ -1,11 +1,11 @@
 ---
-title: Event Schedule API
+title: Event Butler API
 sdk: docker
 app_port: 7860
 ---
 
-# Event Schedule API
+# Event Butler API
 
-FastAPI backend for the Event Schedule app.
+FastAPI backend for the Event Butler app.
 
 Open `/docs` for the API documentation and `/health` for the health check.

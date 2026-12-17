@@ -53,6 +53,7 @@ class User(SQLModel, table=True):
     id: str = Field(default_factory=new_id, primary_key=True)
     username: str = Field(index=True, unique=True)
     password_hash: str
+    knowledge_auto_refine: bool = Field(default=True)
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)
 
@@ -156,6 +157,7 @@ class ModelProfile(SQLModel, table=True):
     supports_json: bool = True
     use_ocr: bool = True
     use_asr: bool = True
+    embedding_model_id: Optional[str] = None
     is_default: bool = False
     timeout_seconds: int = 60
     temperature: float = 0.1
@@ -203,3 +205,67 @@ class ExtractionJob(SQLModel, table=True):
     raw_output: str = Field(default="", sa_column=Column(Text))
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)
+
+
+class Note(SQLModel, table=True):
+    id: str = Field(default_factory=new_id, primary_key=True)
+    user_id: str = Field(foreign_key="user.id", index=True)
+    title: str = Field(default="未命名笔记", index=True)
+    content_html: str = Field(default="", sa_column=Column(Text))
+    plain_text: str = Field(default="", sa_column=Column(Text))
+    tags_json: str = Field(default="[]", sa_column=Column(Text))
+    linked_event_id: Optional[str] = Field(default=None, index=True)
+    pinned: bool = Field(default=False, index=True)
+    knowledge_enabled: bool = Field(default=True, index=True)
+    deleted_at: Optional[datetime] = Field(default=None, index=True)
+    created_at: datetime = Field(default_factory=utc_now, index=True)
+    updated_at: datetime = Field(default_factory=utc_now, index=True)
+
+
+class NoteAsset(SQLModel, table=True):
+    id: str = Field(default_factory=new_id, primary_key=True)
+    user_id: str = Field(foreign_key="user.id", index=True)
+    note_id: Optional[str] = Field(default=None, index=True)
+    access_token: str = Field(index=True, unique=True)
+    file_name: str = "image"
+    stored_path: str
+    mime_type: str = "application/octet-stream"
+    size_bytes: int = 0
+    created_at: datetime = Field(default_factory=utc_now, index=True)
+
+
+class NoteRevision(SQLModel, table=True):
+    id: str = Field(default_factory=new_id, primary_key=True)
+    user_id: str = Field(foreign_key="user.id", index=True)
+    note_id: str = Field(foreign_key="note.id", index=True)
+    title: str = Field(default="")
+    content_html: str = Field(default="", sa_column=Column(Text))
+    plain_text: str = Field(default="", sa_column=Column(Text))
+    source: str = Field(default="manual", index=True)
+    created_at: datetime = Field(default_factory=utc_now, index=True)
+
+
+class KnowledgeChunk(SQLModel, table=True):
+    id: str = Field(default_factory=new_id, primary_key=True)
+    user_id: str = Field(foreign_key="user.id", index=True)
+    note_id: str = Field(foreign_key="note.id", index=True)
+    heading_path: str = Field(default="")
+    chunk_text: str = Field(default="", sa_column=Column(Text))
+    content_hash: str = Field(default="", index=True)
+    embedding_json: str = Field(default="", sa_column=Column(Text))
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now, index=True)
+
+
+class KnowledgeCard(SQLModel, table=True):
+    id: str = Field(default_factory=new_id, primary_key=True)
+    user_id: str = Field(foreign_key="user.id", index=True)
+    note_id: str = Field(foreign_key="note.id", index=True, unique=True)
+    title: str = Field(default="")
+    summary: str = Field(default="", sa_column=Column(Text))
+    topics_json: str = Field(default="[]", sa_column=Column(Text))
+    keywords_json: str = Field(default="[]", sa_column=Column(Text))
+    status: str = Field(default="fallback", index=True)
+    error_message: Optional[str] = Field(default=None, sa_column=Column(Text))
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now, index=True)

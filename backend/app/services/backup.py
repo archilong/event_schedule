@@ -18,7 +18,7 @@ from sqlmodel import Session, select
 
 from app.config import get_settings
 from app.db import engine
-from app.models import ButlerConversation, ButlerGeneratedFile, ButlerMessage, Event, ExtractionJob, FreeModelConfig, ModelProfile, Source, SourceType, Tag, User
+from app.models import ButlerConversation, ButlerGeneratedFile, ButlerMessage, Event, ExtractionJob, FreeModelConfig, KnowledgeCard, KnowledgeChunk, ModelProfile, Note, NoteAsset, NoteRevision, Source, SourceType, Tag, User
 
 
 logger = logging.getLogger(__name__)
@@ -221,6 +221,11 @@ def _export_json(backup_dir: Path) -> None:
             "butler_generated_files": [
                 item.model_dump(mode="json") for item in session.exec(select(ButlerGeneratedFile)).all()
             ],
+            "notes": [item.model_dump(mode="json") for item in session.exec(select(Note)).all()],
+            "note_assets": [item.model_dump(mode="json") for item in session.exec(select(NoteAsset)).all()],
+            "note_revisions": [item.model_dump(mode="json") for item in session.exec(select(NoteRevision)).all()],
+            "knowledge_chunks": [item.model_dump(mode="json") for item in session.exec(select(KnowledgeChunk)).all()],
+            "knowledge_cards": [item.model_dump(mode="json") for item in session.exec(select(KnowledgeCard)).all()],
         }
     (backup_dir / "export.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -243,11 +248,16 @@ def _write_backup_manifest(backup_dir: Path, backup_date: str, timestamp: str) -
         "free_models": 0,
         "butler_conversations": 0,
         "butler_messages": 0,
+        "notes": 0,
+        "note_assets": 0,
+        "note_revisions": 0,
+        "knowledge_chunks": 0,
+        "knowledge_cards": 0,
         "uploaded_files": sum(1 for item in files if item["path"].startswith("uploads/")),
     }
     if export_path.exists():
         payload = json.loads(export_path.read_text(encoding="utf-8"))
-        for key in ("users", "events", "sources", "tags", "model_profiles", "free_models", "butler_conversations", "butler_messages"):
+        for key in ("users", "events", "sources", "tags", "model_profiles", "free_models", "butler_conversations", "butler_messages", "notes", "note_assets", "note_revisions", "knowledge_chunks", "knowledge_cards"):
             counts[key] = len(payload.get(key) or [])
     manifest = {
         "date": backup_date,
@@ -283,6 +293,11 @@ def _render_manifest_markdown(manifest: dict[str, object]) -> str:
         f"- 免费模型数：`{counts['free_models']}`",
         f"- 事件管家对话数：`{counts['butler_conversations']}`",
         f"- 事件管家消息数：`{counts['butler_messages']}`",
+        f"- 笔记数：`{counts.get('notes', 0)}`",
+        f"- 笔记图片数：`{counts.get('note_assets', 0)}`",
+        f"- 笔记历史版本数：`{counts.get('note_revisions', 0)}`",
+        f"- 知识块数：`{counts.get('knowledge_chunks', 0)}`",
+        f"- 知识卡片数：`{counts.get('knowledge_cards', 0)}`",
         f"- 上传文件数：`{counts['uploaded_files']}`",
         f"- 文件总大小：`{manifest['total_bytes']}` bytes",
         "",
@@ -345,7 +360,7 @@ def _write_repository_backup_index(data_dir: Path) -> None:
 
 def _render_repository_index_markdown(index: dict[str, object]) -> str:
     lines = [
-        "# 事件计划异地备份索引",
+        "# 事件管家异地备份索引",
         "",
         "这里按日期归档每日备份，方便快速查看每天保存了哪些数据和文件。",
         "",

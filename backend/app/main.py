@@ -4,16 +4,17 @@ from pathlib import Path
 import re
 import secrets
 import asyncio
-from typing import Annotated, Optional
+from typing import Annotated, Any, Optional
+from zoneinfo import ZoneInfo
 
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from sqlmodel import Session, col, select
 
 from app.db import flush_runtime_sqlite_persistence, get_session, init_db
-from app.models import AdminSession, AuthSession, ButlerConversation, ButlerGeneratedFile, ButlerMessage, Event, EventStatus, ExtractionJob, ExtractionMethod, FreeModelConfig, ModelProfile, Priority, Source, SourceType, Tag, User, utc_now
+from app.models import AdminSession, AuthSession, ButlerConversation, ButlerGeneratedFile, ButlerMessage, Event, EventStatus, ExtractionJob, ExtractionMethod, FreeModelConfig, KnowledgeCard, KnowledgeChunk, ModelProfile, Note, NoteAsset, NoteRevision, Priority, Source, SourceType, Tag, User, new_id, utc_now
 from app.schemas import (
     AdminFreeModelCreate,
     AdminFreeModelRead,
@@ -45,15 +46,25 @@ from app.schemas import (
     EventUpdate,
     ExtractResponse,
     ExtractTextRequest,
+    KnowledgeCardRead,
+    KnowledgeOverviewRead,
+    KnowledgeSearchRead,
     LoginRequest,
     ModelProfileCreate,
     ModelProfileRead,
     ModelProfileUpdate,
+    NoteAssetRead,
+    NoteCreate,
+    NoteRead,
+    NoteRevisionRead,
+    NoteUpdate,
     SourceRead,
     StatsRead,
     TagCreate,
     TagRead,
     TagUpdate,
+    UserPreferencesRead,
+    UserPreferencesUpdate,
 )
 from app.seed import normalize_free_model_defaults, seed_defaults, seed_user_workspace, sync_free_models_for_all_users
 from app.serializers import read_event, read_free_model, read_profile, read_source, read_tag
@@ -64,6 +75,18 @@ from app.services.documents import extract_text_from_file
 from app.services.event_butler import CreatedEventSpec, DEFAULT_SUGGESTED_QUESTIONS, EventButlerError, EventButlerModelError, EventButlerService, EventButlerUnavailableError, GeneratedArtifact
 from app.services.http_client import close_http_client
 from app.services.ocr import extract_text_from_image
+from app.services.notes import (
+    add_note_revision,
+    knowledge_overview,
+    markdown_to_html,
+    plain_text_from_html,
+    read_card,
+    read_note,
+    refresh_note_knowledge_index,
+    refresh_note_knowledge_with_ai,
+    sanitize_note_html,
+    search_knowledge,
+)
 from app.utils import dumps_json, ensure_aware, loads_json, urgency_for, hash_password, verify_password
 from app.config import get_settings
 
@@ -82,7 +105,7 @@ def _optional_regex(value: str) -> str | None:
     stripped = value.strip()
     return stripped or None
 
-app = FastAPI(title="Event Schedule API", version="0.1.0")
+app = FastAPI(title="事件管家 API", version="0.0.10")
 
 app.add_middleware(
     CORSMiddleware,
@@ -95,6 +118,7 @@ app.add_middleware(
 
 UPLOAD_DIR = Path(settings.upload_dir)
 BUTLER_FILE_DIR = Path(settings.butler_file_dir)
+NOTE_ASSET_DIR = UPLOAD_DIR / "notes"
 ADMIN_STATIC_DIR = Path(__file__).parent / "admin_static"
 WEB_STATIC_DIR = Path(__file__).parent / "web_static"
 APK_DOWNLOAD_PATH = Path(__file__).parent / "downloads" / "event-schedule.apk"
@@ -115,6 +139,7 @@ if WEB_STATIC_DIR.exists():
 def on_startup() -> None:
     init_db()
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    NOTE_ASSET_DIR.mkdir(parents=True, exist_ok=True)
     BUTLER_FILE_DIR.mkdir(parents=True, exist_ok=True)
     with next(get_session()) as session:
         seed_defaults(session)
@@ -265,6 +290,24 @@ def register(payload: LoginRequest, session: SessionDep) -> AuthResponse:
 @app.get("/auth/me", response_model=AuthUserRead)
 def me(user: CurrentUser) -> AuthUserRead:
     return AuthUserRead(id=user.id, username=user.username)
+
+
+@app.get("/settings/preferences", response_model=UserPreferencesRead)
+def get_user_preferences(user: CurrentUser) -> UserPreferencesRead:
+    return UserPreferencesRead(knowledge_auto_refine=bool(user.knowledge_auto_refine))
+
+
+@app.patch("/settings/preferences", response_model=UserPreferencesRead)
+def update_user_preferences(
+    payload: UserPreferencesUpdate,
+    session: SessionDep,
+    user: CurrentUser,
+) -> UserPreferencesRead:
+    user.knowledge_auto_refine = payload.knowledge_auto_refine
+    user.updated_at = utc_now()
+    session.add(user)
+    session.commit()
+    return UserPreferencesRead(knowledge_auto_refine=bool(user.knowledge_auto_refine))
 
 
 @app.post("/auth/logout")
@@ -542,7 +585,26 @@ def admin_delete_user(user_id: str, session: SessionDep, admin: CurrentAdmin) ->
     for generated_file in session.exec(select(ButlerGeneratedFile).where(ButlerGeneratedFile.user_id == user.id)).all():
         _delete_butler_file_from_disk(generated_file)
         session.delete(generated_file)
-    for model in (ButlerMessage, ButlerConversation, Event, Tag, Source, ModelProfile):
+    for asset in session.exec(select(NoteAsset).where(NoteAsset.user_id == user.id)).all():
+        try:
+            path = Path(asset.stored_path).resolve()
+            if path.is_relative_to(NOTE_ASSET_DIR.resolve()):
+                path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        session.delete(asset)
+    for model in (
+        KnowledgeChunk,
+        KnowledgeCard,
+        NoteRevision,
+        Note,
+        ButlerMessage,
+        ButlerConversation,
+        Event,
+        Tag,
+        Source,
+        ModelProfile,
+    ):
         for row in session.exec(select(model).where(model.user_id == user.id)).all():
             session.delete(row)
     session.delete(user)
@@ -661,6 +723,49 @@ def _persist_butler_created_events(
     return created_reads
 
 
+def _persist_butler_note_operations(
+    *,
+    session: Session,
+    user_id: str,
+    specs: tuple[Any, ...],
+    updated: bool,
+) -> list[NoteRead]:
+    saved: list[NoteRead] = []
+    for spec in specs:
+        if not updated:
+            content_html = markdown_to_html(spec.content_markdown)
+            note = Note(
+                user_id=user_id,
+                title=spec.title[:200] or "未命名笔记",
+                content_html=content_html,
+                plain_text=plain_text_from_html(content_html),
+                knowledge_enabled=True,
+            )
+            session.add(note)
+            session.flush()
+        else:
+            note = session.get(Note, spec.note_id)
+            if not note or note.user_id != user_id or note.deleted_at:
+                continue
+            add_note_revision(session, note, "ai")
+            addition_html = markdown_to_html(spec.content_markdown)
+            addition_text = plain_text_from_html(addition_html)
+            if spec.mode == "append":
+                note.content_html = f"{note.content_html}{addition_html}"
+                note.plain_text = "\n\n".join(part for part in (note.plain_text, addition_text) if part)
+            else:
+                note.content_html = addition_html
+                note.plain_text = addition_text
+            if spec.title:
+                note.title = spec.title[:200]
+            note.updated_at = utc_now()
+            session.add(note)
+            session.flush()
+        card = refresh_note_knowledge_index(session, note)
+        saved.append(read_note(note, card))
+    return saved
+
+
 async def _run_butler_turn(
     *,
     session: Session,
@@ -673,6 +778,8 @@ async def _run_butler_turn(
     image_data_urls: list[str] | None = None,
     primary_source: Source | None = None,
     extra_warnings: list[str] | None = None,
+    page_context: dict[str, object] | None = None,
+    background_tasks: BackgroundTasks | None = None,
 ) -> ButlerChatResponse:
     history = session.exec(
         select(ButlerMessage)
@@ -694,6 +801,30 @@ async def _run_butler_turn(
             select(Tag).where(Tag.user_id == user.id, Tag.deleted_at == None)  # noqa: E711
         ).all()
     )
+    notes = list(
+        session.exec(
+            select(Note).where(Note.user_id == user.id, Note.deleted_at == None)  # noqa: E711
+        ).all()
+    )
+    note_titles = {note.id: note.title for note in notes}
+    note_ids = set(note_titles)
+    knowledge_chunks = [
+        {
+            "user_id": chunk.user_id,
+            "note_id": chunk.note_id,
+            "note_title": note_titles.get(chunk.note_id, ""),
+            "heading_path": chunk.heading_path,
+            "chunk_text": chunk.chunk_text,
+            "updated_at": chunk.updated_at,
+        }
+        for chunk in session.exec(
+            select(KnowledgeChunk)
+            .where(KnowledgeChunk.user_id == user.id)
+            .order_by(col(KnowledgeChunk.updated_at).desc())
+            .limit(1000)
+        ).all()
+        if chunk.note_id in note_ids
+    ]
 
     try:
         reply = await EventButlerService(profile).chat(
@@ -704,6 +835,9 @@ async def _run_butler_turn(
             history=history,
             timezone_name=settings.app_timezone,
             image_data_urls=image_data_urls or (),
+            notes=notes,
+            knowledge=knowledge_chunks,
+            page_context=page_context,
         )
     except EventButlerUnavailableError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -749,6 +883,18 @@ async def _run_butler_turn(
         tags=tags,
         primary_source=primary_source,
     )
+    created_notes = _persist_butler_note_operations(
+        session=session,
+        user_id=user.id,
+        specs=reply.created_notes,
+        updated=False,
+    )
+    updated_notes = _persist_butler_note_operations(
+        session=session,
+        user_id=user.id,
+        specs=reply.updated_notes,
+        updated=True,
+    )
     combined_warnings = [*(extra_warnings or []), *reply.warnings]
     assistant_message.metadata_json = dumps_json(
         {
@@ -762,6 +908,8 @@ async def _run_butler_turn(
             "created_events": [
                 item.model_dump(mode="json") for item in created_events
             ],
+            "created_notes": [item.model_dump(mode="json") for item in created_notes],
+            "updated_notes": [item.model_dump(mode="json") for item in updated_notes],
         }
     )
     if conversation.title == "新对话":
@@ -775,6 +923,10 @@ async def _run_butler_turn(
     session.refresh(user_message)
     session.refresh(assistant_message)
     session.refresh(conversation)
+    if background_tasks is not None:
+        for note in [*created_notes, *updated_notes]:
+            if note.knowledge_enabled and user.knowledge_auto_refine:
+                background_tasks.add_task(refresh_note_knowledge_with_ai, note.id, user.id)
     return ButlerChatResponse(
         conversation=_read_butler_conversation(conversation),
         user_message=_read_butler_message(user_message),
@@ -782,6 +934,8 @@ async def _run_butler_turn(
         warnings=combined_warnings,
         referenced_event_count=min(len(events), 200),
         created_events=created_events,
+        created_notes=created_notes,
+        updated_notes=updated_notes,
     )
 
 
@@ -789,6 +943,7 @@ async def _run_butler_turn(
 async def send_event_butler_message(
     conversation_id: str,
     payload: ButlerMessageCreate,
+    background_tasks: BackgroundTasks,
     session: SessionDep,
     user: CurrentUser,
 ) -> ButlerChatResponse:
@@ -806,16 +961,20 @@ async def send_event_butler_message(
         profile=profile,
         display_question=question,
         model_question=question,
+        page_context=payload.page_context,
+        background_tasks=background_tasks,
     )
 
 
 @app.post("/event-butler/conversations/{conversation_id}/messages/upload", response_model=ButlerChatResponse)
 async def send_event_butler_message_upload(
     conversation_id: str,
+    background_tasks: BackgroundTasks,
     session: SessionDep,
     user: CurrentUser,
     content: str = Form(default=""),
     model_profile_id: Optional[str] = Form(default=None),
+    page_context: Optional[str] = Form(default=None),
     files: list[UploadFile] = File(default=[]),
 ) -> ButlerChatResponse:
     conversation = _require_butler_conversation(session, user.id, conversation_id)
@@ -925,6 +1084,14 @@ async def send_event_butler_message_upload(
             + "\n\n".join(extracted_sections)
         )
     model_question = "\n\n".join(prompt_parts)
+    parsed_page_context: dict[str, object] | None = None
+    if page_context:
+        try:
+            candidate = loads_json(page_context, {})
+            if isinstance(candidate, dict):
+                parsed_page_context = candidate
+        except Exception:
+            parsed_page_context = None
 
     return await _run_butler_turn(
         session=session,
@@ -937,6 +1104,8 @@ async def send_event_butler_message_upload(
         image_data_urls=image_data_urls,
         primary_source=primary_source,
         extra_warnings=extra_warnings,
+        page_context=parsed_page_context,
+        background_tasks=background_tasks,
     )
 
 
@@ -1374,8 +1543,309 @@ def bootstrap(session: SessionDep, user: CurrentUser) -> BootstrapRead:
     )
 
 
+def _require_note(session: Session, user_id: str, note_id: str) -> Note:
+    note = session.get(Note, note_id)
+    if not note or note.user_id != user_id or note.deleted_at:
+        raise HTTPException(status_code=404, detail="笔记不存在")
+    return note
+
+
+def _note_card(session: Session, note_id: str) -> KnowledgeCard | None:
+    return session.exec(select(KnowledgeCard).where(KnowledgeCard.note_id == note_id)).first()
+
+
+def _clean_note_tags(tags: list[str] | None) -> list[str]:
+    cleaned: list[str] = []
+    for item in tags or []:
+        value = str(item).strip()[:40]
+        if value and value not in cleaned:
+            cleaned.append(value)
+        if len(cleaned) >= 12:
+            break
+    return cleaned
+
+
+def _validate_note_event_link(session: Session, user_id: str, event_id: str | None) -> None:
+    if not event_id:
+        return
+    event = session.get(Event, event_id)
+    if not event or event.user_id != user_id:
+        raise HTTPException(status_code=404, detail="关联事件不存在")
+
+
+@app.get("/notes", response_model=list[NoteRead])
+def list_notes(
+    session: SessionDep,
+    user: CurrentUser,
+    q: Optional[str] = None,
+    limit: int = 200,
+) -> list[NoteRead]:
+    notes = list(
+        session.exec(
+            select(Note).where(Note.user_id == user.id, Note.deleted_at == None)  # noqa: E711
+        ).all()
+    )
+    query = (q or "").strip().casefold()
+    if query:
+        notes = [
+            note
+            for note in notes
+            if query in note.title.casefold() or query in note.plain_text.casefold()
+        ]
+    notes.sort(key=lambda note: ensure_aware(note.updated_at), reverse=True)
+    notes.sort(key=lambda note: note.pinned, reverse=True)
+    cards = {
+        card.note_id: card
+        for card in session.exec(select(KnowledgeCard).where(KnowledgeCard.user_id == user.id)).all()
+    }
+    return [read_note(note, cards.get(note.id)) for note in notes[: max(1, min(limit, 500))]]
+
+
+@app.post("/notes", response_model=NoteRead)
+def create_note(
+    payload: NoteCreate,
+    background_tasks: BackgroundTasks,
+    session: SessionDep,
+    user: CurrentUser,
+) -> NoteRead:
+    _validate_note_event_link(session, user.id, payload.linked_event_id)
+    content_html = sanitize_note_html(payload.content_html)
+    note = Note(
+        user_id=user.id,
+        title=payload.title.strip()[:200] or "未命名笔记",
+        content_html=content_html,
+        plain_text=plain_text_from_html(content_html) or payload.plain_text.strip()[:1_000_000],
+        tags_json=dumps_json(_clean_note_tags(payload.tags)),
+        linked_event_id=payload.linked_event_id,
+        pinned=payload.pinned,
+        knowledge_enabled=payload.knowledge_enabled,
+    )
+    session.add(note)
+    session.flush()
+    card = refresh_note_knowledge_index(session, note)
+    session.commit()
+    session.refresh(note)
+    if note.knowledge_enabled and user.knowledge_auto_refine:
+        background_tasks.add_task(refresh_note_knowledge_with_ai, note.id, user.id)
+    return read_note(note, card)
+
+
+@app.get("/notes/{note_id}", response_model=NoteRead)
+def get_note(note_id: str, session: SessionDep, user: CurrentUser) -> NoteRead:
+    note = _require_note(session, user.id, note_id)
+    return read_note(note, _note_card(session, note.id))
+
+
+@app.patch("/notes/{note_id}", response_model=NoteRead)
+def update_note(
+    note_id: str,
+    payload: NoteUpdate,
+    background_tasks: BackgroundTasks,
+    session: SessionDep,
+    user: CurrentUser,
+) -> NoteRead:
+    note = _require_note(session, user.id, note_id)
+    data = payload.model_dump(exclude_unset=True)
+    source = str(data.pop("source", "manual") or "manual")[:32]
+    if "linked_event_id" in data:
+        _validate_note_event_link(session, user.id, data["linked_event_id"])
+    if "tags" in data:
+        data["tags_json"] = dumps_json(_clean_note_tags(data.pop("tags")))
+    if "title" in data:
+        data["title"] = str(data["title"] or "").strip()[:200] or "未命名笔记"
+    if "content_html" in data:
+        sanitized = sanitize_note_html(str(data["content_html"] or ""))
+        data["content_html"] = sanitized
+        data["plain_text"] = plain_text_from_html(sanitized) or str(data.pop("plain_text", "") or "")[:1_000_000]
+    else:
+        data.pop("plain_text", None)
+    content_changed = any(
+        key in data and getattr(note, key) != value
+        for key, value in data.items()
+        if key in {"title", "content_html", "plain_text"}
+    )
+    knowledge_input_changed = any(
+        key in data and getattr(note, key) != value
+        for key, value in data.items()
+        if key in {"title", "content_html", "plain_text", "knowledge_enabled"}
+    )
+    if content_changed and (note.content_html or note.plain_text or note.title):
+        add_note_revision(session, note, source)
+    for key, value in data.items():
+        setattr(note, key, value)
+    note.updated_at = utc_now()
+    session.add(note)
+    session.flush()
+    card = refresh_note_knowledge_index(session, note)
+    session.commit()
+    session.refresh(note)
+    if note.knowledge_enabled and user.knowledge_auto_refine and knowledge_input_changed:
+        background_tasks.add_task(refresh_note_knowledge_with_ai, note.id, user.id)
+    return read_note(note, card)
+
+
+@app.delete("/notes/{note_id}")
+def delete_note(note_id: str, session: SessionDep, user: CurrentUser) -> dict[str, str]:
+    note = _require_note(session, user.id, note_id)
+    note.deleted_at = utc_now()
+    note.updated_at = utc_now()
+    session.add(note)
+    refresh_note_knowledge_index(session, note)
+    session.commit()
+    return {"status": "deleted"}
+
+
+@app.get("/notes/{note_id}/revisions", response_model=list[NoteRevisionRead])
+def list_note_revisions(note_id: str, session: SessionDep, user: CurrentUser) -> list[NoteRevisionRead]:
+    note = _require_note(session, user.id, note_id)
+    revisions = session.exec(
+        select(NoteRevision)
+        .where(NoteRevision.note_id == note.id, NoteRevision.user_id == user.id)
+        .order_by(col(NoteRevision.created_at).desc())
+        .limit(30)
+    ).all()
+    return [
+        NoteRevisionRead(
+            id=item.id,
+            note_id=item.note_id,
+            title=item.title,
+            content_html=item.content_html,
+            plain_text=item.plain_text,
+            source=item.source,
+            created_at=ensure_aware(item.created_at),
+        )
+        for item in revisions
+    ]
+
+
+@app.post("/notes/{note_id}/revisions/{revision_id}/restore", response_model=NoteRead)
+def restore_note_revision(
+    note_id: str,
+    revision_id: str,
+    background_tasks: BackgroundTasks,
+    session: SessionDep,
+    user: CurrentUser,
+) -> NoteRead:
+    note = _require_note(session, user.id, note_id)
+    revision = session.get(NoteRevision, revision_id)
+    if not revision or revision.user_id != user.id or revision.note_id != note.id:
+        raise HTTPException(status_code=404, detail="历史版本不存在")
+    add_note_revision(session, note, "before_restore")
+    note.title = revision.title
+    note.content_html = revision.content_html
+    note.plain_text = revision.plain_text
+    note.updated_at = utc_now()
+    session.add(note)
+    session.flush()
+    card = refresh_note_knowledge_index(session, note)
+    session.commit()
+    session.refresh(note)
+    if note.knowledge_enabled and user.knowledge_auto_refine:
+        background_tasks.add_task(refresh_note_knowledge_with_ai, note.id, user.id)
+    return read_note(note, card)
+
+
+@app.post("/notes/assets", response_model=NoteAssetRead)
+async def upload_note_asset(
+    session: SessionDep,
+    user: CurrentUser,
+    file: UploadFile = File(...),
+) -> NoteAssetRead:
+    filename = Path(file.filename or "image").name[:160]
+    mime = (file.content_type or "").lower()
+    allowed_image_mimes = {
+        "image/png": ".png",
+        "image/jpeg": ".jpg",
+        "image/webp": ".webp",
+        "image/gif": ".gif",
+        "image/bmp": ".bmp",
+    }
+    if mime not in allowed_image_mimes:
+        raise HTTPException(status_code=400, detail="笔记图片仅支持 PNG、JPEG、WebP、GIF 或 BMP")
+    raw = await _read_upload_limited(file, max_bytes=15 * 1024 * 1024, label=f"图片「{filename}」")
+    if not raw:
+        raise HTTPException(status_code=400, detail="图片内容为空")
+    extension = allowed_image_mimes[mime]
+    asset_id = new_id()
+    access_token = secrets.token_urlsafe(24)
+    NOTE_ASSET_DIR.mkdir(parents=True, exist_ok=True)
+    destination = NOTE_ASSET_DIR / f"{asset_id}{extension}"
+    await asyncio.to_thread(destination.write_bytes, raw)
+    asset = NoteAsset(
+        id=asset_id,
+        user_id=user.id,
+        access_token=access_token,
+        file_name=filename,
+        stored_path=str(destination),
+        mime_type=mime,
+        size_bytes=len(raw),
+    )
+    session.add(asset)
+    session.commit()
+    session.refresh(asset)
+    return NoteAssetRead(
+        id=asset.id,
+        file_name=asset.file_name,
+        mime_type=asset.mime_type,
+        size_bytes=asset.size_bytes,
+        url=f"/notes/assets/{asset.id}/{asset.access_token}",
+    )
+
+
+@app.get("/notes/assets/{asset_id}/{access_token}")
+def get_note_asset(asset_id: str, access_token: str, session: SessionDep) -> FileResponse:
+    asset = session.get(NoteAsset, asset_id)
+    if not asset or not secrets.compare_digest(asset.access_token, access_token):
+        raise HTTPException(status_code=404, detail="图片不存在")
+    path = Path(asset.stored_path).resolve()
+    root = NOTE_ASSET_DIR.resolve()
+    if not path.is_relative_to(root) or not path.is_file():
+        raise HTTPException(status_code=404, detail="图片不存在")
+    return FileResponse(
+        path,
+        media_type=asset.mime_type,
+        headers={
+            "Cache-Control": "private, max-age=31536000, immutable",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@app.get("/knowledge/overview", response_model=KnowledgeOverviewRead)
+def get_knowledge_overview(session: SessionDep, user: CurrentUser) -> KnowledgeOverviewRead:
+    return knowledge_overview(session, user.id)
+
+
+@app.get("/knowledge/search", response_model=KnowledgeSearchRead)
+async def search_personal_knowledge(
+    session: SessionDep,
+    user: CurrentUser,
+    q: str = "",
+    limit: int = 12,
+) -> KnowledgeSearchRead:
+    return await search_knowledge(session, user.id, q, max(1, min(limit, 30)))
+
+
+@app.post("/notes/{note_id}/knowledge/rebuild", response_model=NoteRead)
+def rebuild_note_knowledge(
+    note_id: str,
+    background_tasks: BackgroundTasks,
+    session: SessionDep,
+    user: CurrentUser,
+) -> NoteRead:
+    note = _require_note(session, user.id, note_id)
+    if not note.knowledge_enabled:
+        raise HTTPException(status_code=400, detail="请先开启该笔记的知识库收录")
+    card = refresh_note_knowledge_index(session, note)
+    session.commit()
+    background_tasks.add_task(refresh_note_knowledge_with_ai, note.id, user.id, force=True)
+    return read_note(note, card)
+
+
 def _build_stats(events: list[Event]) -> StatsRead:
     now = datetime.now(timezone.utc)
+    local_zone = ZoneInfo(settings.app_timezone)
+    local_today = now.astimezone(local_zone).date()
     overdue = 0
     due_today = 0
     due_soon = 0
@@ -1384,7 +1854,7 @@ def _build_stats(events: list[Event]) -> StatsRead:
         deadline = ensure_aware(event.deadline_at)
         if event.status not in {"done", "archived", "trashed"} and deadline < now:
             overdue += 1
-        if deadline.date() == now.date() and event.status not in {"done", "archived", "trashed"}:
+        if deadline.astimezone(local_zone).date() == local_today and event.status not in {"done", "archived", "trashed"}:
             due_today += 1
         if 0 <= (deadline - now).total_seconds() <= 3 * 24 * 3600 and event.status not in {"done", "archived", "trashed"}:
             due_soon += 1
@@ -1779,6 +2249,15 @@ def _read_butler_message(message: ButlerMessage) -> ButlerMessageRead:
             created_events.append(EventRead.model_validate(raw_event))
         except Exception:
             continue
+    created_notes: list[NoteRead] = []
+    updated_notes: list[NoteRead] = []
+    for key, target in (("created_notes", created_notes), ("updated_notes", updated_notes)):
+        raw_notes = metadata.get(key, []) if isinstance(metadata, dict) else []
+        for raw_note in raw_notes if isinstance(raw_notes, list) else []:
+            try:
+                target.append(NoteRead.model_validate(raw_note))
+            except Exception:
+                continue
     return ButlerMessageRead(
         id=message.id,
         conversation_id=message.conversation_id,
@@ -1789,6 +2268,8 @@ def _read_butler_message(message: ButlerMessage) -> ButlerMessageRead:
         files=files,
         attachments=attachments,
         created_events=created_events,
+        created_notes=created_notes,
+        updated_notes=updated_notes,
     )
 
 

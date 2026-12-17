@@ -26,10 +26,10 @@ public class SystemAlarmReceiver extends BroadcastReceiver {
     public static final String EXTRA_SOUND = "sound";
     public static final String EXTRA_VIBRATION = "vibration";
     public static final String EXTRA_REPEATS_DAILY = "repeatsDaily";
-    public static final String CHANNEL_ID = "event_schedule_system_alarm_loud_v4";
-    private static final String SOUND_ONLY_CHANNEL_ID = "event_schedule_system_alarm_sound_v4";
-    private static final String VIBRATE_ONLY_CHANNEL_ID = "event_schedule_system_alarm_vibrate_v4";
-    private static final String SILENT_CHANNEL_ID = "event_schedule_system_alarm_silent_v3";
+    public static final String CHANNEL_ID = "event_butler_system_alarm_loud_v5";
+    private static final String SOUND_ONLY_CHANNEL_ID = "event_butler_system_alarm_sound_v5";
+    private static final String VIBRATE_ONLY_CHANNEL_ID = "event_butler_system_alarm_vibrate_v5";
+    private static final String SILENT_CHANNEL_ID = "event_butler_system_alarm_silent_v5";
     static final String EXTRA_AT = "at";
     private static final long DAY_MS = 24L * 60L * 60L * 1000L;
     private static final long[] VIBRATION_PATTERN = new long[] { 0, 700, 250, 700, 250, 1000 };
@@ -75,7 +75,7 @@ public class SystemAlarmReceiver extends BroadcastReceiver {
         }
         if (sound) {
             builder.setSound(Settings.System.DEFAULT_ALARM_ALERT_URI);
-        } else {
+        } else if (!vibration) {
             builder.setSilent(true);
         }
 
@@ -147,10 +147,10 @@ public class SystemAlarmReceiver extends BroadcastReceiver {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
         NotificationChannel loudChannel = new NotificationChannel(
             CHANNEL_ID,
-            "事件计划系统闹钟",
+            "事件管家系统闹钟",
             NotificationManager.IMPORTANCE_HIGH
         );
-        loudChannel.setDescription("用于事件计划的系统级闹钟提醒");
+        loudChannel.setDescription("用于事件管家的系统级闹钟提醒");
         loudChannel.setLockscreenVisibility(NotificationCompat.VISIBILITY_PUBLIC);
         loudChannel.enableVibration(true);
         loudChannel.setVibrationPattern(VIBRATION_PATTERN);
@@ -162,10 +162,10 @@ public class SystemAlarmReceiver extends BroadcastReceiver {
 
         NotificationChannel soundOnlyChannel = new NotificationChannel(
             SOUND_ONLY_CHANNEL_ID,
-            "事件计划系统闹钟（仅声音）",
+            "事件管家系统闹钟（仅声音）",
             NotificationManager.IMPORTANCE_HIGH
         );
-        soundOnlyChannel.setDescription("用于只播放声音的事件计划强提醒");
+        soundOnlyChannel.setDescription("用于只播放声音的事件管家强提醒");
         soundOnlyChannel.setLockscreenVisibility(NotificationCompat.VISIBILITY_PUBLIC);
         soundOnlyChannel.enableVibration(false);
         soundOnlyChannel.setSound(Settings.System.DEFAULT_ALARM_ALERT_URI, new AudioAttributes.Builder()
@@ -176,10 +176,10 @@ public class SystemAlarmReceiver extends BroadcastReceiver {
 
         NotificationChannel vibrateOnlyChannel = new NotificationChannel(
             VIBRATE_ONLY_CHANNEL_ID,
-            "事件计划系统闹钟（仅震动）",
+            "事件管家系统闹钟（仅震动）",
             NotificationManager.IMPORTANCE_HIGH
         );
-        vibrateOnlyChannel.setDescription("用于只震动的事件计划强提醒");
+        vibrateOnlyChannel.setDescription("用于只震动的事件管家强提醒");
         vibrateOnlyChannel.setLockscreenVisibility(NotificationCompat.VISIBILITY_PUBLIC);
         vibrateOnlyChannel.enableVibration(true);
         vibrateOnlyChannel.setVibrationPattern(VIBRATION_PATTERN);
@@ -188,10 +188,10 @@ public class SystemAlarmReceiver extends BroadcastReceiver {
 
         NotificationChannel silentChannel = new NotificationChannel(
             SILENT_CHANNEL_ID,
-            "事件计划系统闹钟（静音）",
+            "事件管家系统闹钟（静音）",
             NotificationManager.IMPORTANCE_HIGH
         );
-        silentChannel.setDescription("用于不播放声音和震动的事件计划强提醒");
+        silentChannel.setDescription("用于不播放声音和震动的事件管家强提醒");
         silentChannel.setLockscreenVisibility(NotificationCompat.VISIBILITY_PUBLIC);
         silentChannel.enableVibration(false);
         silentChannel.setSound(null, null);

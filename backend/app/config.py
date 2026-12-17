@@ -41,10 +41,13 @@ class Settings(BaseSettings):
     asr_model_path: str = "models/vosk-model-small-cn-0.22"
     admin_username: str = "admin"
     admin_password: str = ""
-    app_update_version: str = "1.6.9"
-    app_update_version_code: int = 16
+    knowledge_embedding_model: str = ""
+    knowledge_chunk_size: int = 520
+    knowledge_chunk_overlap: int = 80
+    app_update_version: str = "0.0.10"
+    app_update_version_code: int = 17
     app_update_apk_url: str = ""
-    app_update_notes: str = "修复从其他页面切换到事件管家时图标短暂消失的问题；事件管家改为主包即时加载，事件与设置页面继续按需加载。"
+    app_update_notes: str = "事件管家 0.0.10：新增富文本笔记与图片、个人知识库、全局悬浮 AI 助手、通知栏常驻待办，修复提醒震动与 APP 底栏切换闪烁。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

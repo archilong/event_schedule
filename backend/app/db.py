@@ -248,6 +248,11 @@ def migrate_sqlite() -> None:
             connection.execute(text("ALTER TABLE modelprofile ADD COLUMN use_ocr BOOLEAN DEFAULT 1 NOT NULL"))
         if "use_asr" not in model_columns:
             connection.execute(text("ALTER TABLE modelprofile ADD COLUMN use_asr BOOLEAN DEFAULT 1 NOT NULL"))
+        if "embedding_model_id" not in model_columns:
+            connection.execute(text("ALTER TABLE modelprofile ADD COLUMN embedding_model_id VARCHAR"))
+        user_columns = {column["name"] for column in inspector.get_columns("user")}
+        if "knowledge_auto_refine" not in user_columns:
+            connection.execute(text("ALTER TABLE user ADD COLUMN knowledge_auto_refine BOOLEAN DEFAULT 1 NOT NULL"))
 
 
 def get_session() -> Generator[Session, None, None]:

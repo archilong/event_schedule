@@ -21,6 +21,14 @@ class AuthUserRead(BaseModel):
     username: str
 
 
+class UserPreferencesRead(BaseModel):
+    knowledge_auto_refine: bool = True
+
+
+class UserPreferencesUpdate(BaseModel):
+    knowledge_auto_refine: bool
+
+
 class AuthResponse(BaseModel):
     token: str
     user: AuthUserRead
@@ -301,6 +309,93 @@ class ModelProfileRead(BaseModel):
     updated_at: datetime
 
 
+class NoteCreate(BaseModel):
+    title: str = Field(default="未命名笔记", max_length=200)
+    content_html: str = Field(default="", max_length=2_000_000)
+    plain_text: str = Field(default="", max_length=1_000_000)
+    tags: list[str] = Field(default_factory=list)
+    linked_event_id: Optional[str] = None
+    pinned: bool = False
+    knowledge_enabled: bool = True
+
+
+class NoteUpdate(BaseModel):
+    title: Optional[str] = Field(default=None, max_length=200)
+    content_html: Optional[str] = Field(default=None, max_length=2_000_000)
+    plain_text: Optional[str] = Field(default=None, max_length=1_000_000)
+    tags: Optional[list[str]] = None
+    linked_event_id: Optional[str] = None
+    pinned: Optional[bool] = None
+    knowledge_enabled: Optional[bool] = None
+    source: str = Field(default="manual", max_length=32)
+
+
+class NoteAssetRead(BaseModel):
+    id: str
+    file_name: str
+    mime_type: str
+    size_bytes: int
+    url: str
+
+
+class NoteRead(BaseModel):
+    id: str
+    title: str
+    content_html: str
+    plain_text: str
+    tags: list[str] = Field(default_factory=list)
+    linked_event_id: Optional[str] = None
+    pinned: bool = False
+    knowledge_enabled: bool = True
+    knowledge_status: str = "pending"
+    knowledge_summary: str = ""
+    created_at: datetime
+    updated_at: datetime
+
+
+class NoteRevisionRead(BaseModel):
+    id: str
+    note_id: str
+    title: str
+    content_html: str
+    plain_text: str
+    source: str
+    created_at: datetime
+
+
+class KnowledgeCardRead(BaseModel):
+    id: str
+    note_id: str
+    note_title: str
+    summary: str
+    topics: list[str] = Field(default_factory=list)
+    keywords: list[str] = Field(default_factory=list)
+    status: str
+    updated_at: datetime
+
+
+class KnowledgeOverviewRead(BaseModel):
+    note_count: int
+    chunk_count: int
+    topic_count: int
+    topics: list[dict[str, Any]] = Field(default_factory=list)
+    cards: list[KnowledgeCardRead] = Field(default_factory=list)
+
+
+class KnowledgeSearchHit(BaseModel):
+    note_id: str
+    note_title: str
+    heading_path: str
+    snippet: str
+    score: float
+    updated_at: datetime
+
+
+class KnowledgeSearchRead(BaseModel):
+    query: str
+    hits: list[KnowledgeSearchHit] = Field(default_factory=list)
+
+
 class ButlerConversationCreate(BaseModel):
     title: str = Field(default="新对话", max_length=80)
 
@@ -315,6 +410,8 @@ class ButlerConversationRead(BaseModel):
 class ButlerMessageCreate(BaseModel):
     content: str = Field(min_length=1, max_length=4000)
     model_profile_id: Optional[str] = None
+    page_context: Optional[dict[str, Any]] = None
+    active_note_id: Optional[str] = None
 
 
 class ButlerGeneratedFileRead(BaseModel):
@@ -342,6 +439,8 @@ class ButlerMessageRead(BaseModel):
     files: list[ButlerGeneratedFileRead] = Field(default_factory=list)
     attachments: list[ButlerAttachmentRead] = Field(default_factory=list)
     created_events: list[EventRead] = Field(default_factory=list)
+    created_notes: list[NoteRead] = Field(default_factory=list)
+    updated_notes: list[NoteRead] = Field(default_factory=list)
 
 
 class ButlerChatResponse(BaseModel):
@@ -351,6 +450,8 @@ class ButlerChatResponse(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     referenced_event_count: int = 0
     created_events: list[EventRead] = Field(default_factory=list)
+    created_notes: list[NoteRead] = Field(default_factory=list)
+    updated_notes: list[NoteRead] = Field(default_factory=list)
 
 
 class ButlerSuggestionsRead(BaseModel):

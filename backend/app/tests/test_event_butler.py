@@ -161,7 +161,7 @@ def test_event_analysis_tools_are_read_only_and_bounded():
     upcoming = tools.execute("list_upcoming_events", {"days": 7})
     workload = tools.execute("summarize_workload", {"days": 30})
 
-    assert len(tools.schemas()) == 7
+    assert len(tools.schemas()) == 13
     assert search["count"] == 1
     assert search["events"][0]["id"] == "soon"
     assert upcoming["count"] == 1
@@ -273,7 +273,7 @@ def test_injected_deepagent_runner_is_used_without_network():
 
     assert reply.engine == "deepagents"
     assert captured["profile"] == "profile-a"
-    assert captured["tool_count"] == 7
+    assert captured["tool_count"] == 13
     assert reply.warnings == ()
 
 

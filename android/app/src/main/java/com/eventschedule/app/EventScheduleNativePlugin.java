@@ -2,6 +2,7 @@ package com.eventschedule.app;
 
 import android.Manifest;
 import android.app.AlarmManager;
+import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.content.Context;
 import android.content.Intent;
@@ -9,14 +10,22 @@ import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.media.MediaRecorder;
+import android.media.AudioAttributes;
 import android.net.Uri;
 import android.os.Build;
 import android.os.PowerManager;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.VibrationAttributes;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
 import android.provider.Settings;
 import android.util.Base64;
 import android.webkit.MimeTypeMap;
 
 import androidx.core.content.FileProvider;
+import androidx.core.app.NotificationCompat;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -63,6 +72,7 @@ public class EventScheduleNativePlugin extends Plugin {
     private static final long MAX_MARKDOWN_PREVIEW_BYTES = 2L * 1024L * 1024L;
     private MediaRecorder recorder;
     private File outputFile;
+    private Vibrator alarmVibrator;
     private final List<Integer> scheduledAlarmIds = new ArrayList<>();
 
     @PluginMethod
@@ -214,6 +224,103 @@ public class EventScheduleNativePlugin extends Plugin {
     public void cancelSystemAlarms(PluginCall call) {
         cancelKnownSystemAlarms();
         call.resolve();
+    }
+
+    @PluginMethod
+    public void startAlarmVibration(PluginCall call) {
+        startAlarmVibrationInternal();
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void stopAlarmVibration(PluginCall call) {
+        stopAlarmVibrationInternal();
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void testAlarmVibration(PluginCall call) {
+        startAlarmVibrationInternal();
+        Vibrator activeVibrator = alarmVibrator;
+        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            if (activeVibrator != null && activeVibrator == alarmVibrator) {
+                stopAlarmVibrationInternal();
+            }
+        }, 1800L);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void ensureReminderNotificationChannel(PluginCall call) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationManager manager = getContext().getSystemService(NotificationManager.class);
+            if (manager != null) {
+                NotificationChannel channel = new NotificationChannel(
+                    "event_butler_reminder_v1",
+                    "事件管家待办提醒",
+                    NotificationManager.IMPORTANCE_HIGH
+                );
+                channel.setDescription("用于待办事项的普通提醒，支持声音与震动");
+                channel.enableVibration(true);
+                channel.setVibrationPattern(new long[] { 0, 420, 180, 420, 180, 720 });
+                channel.setSound(
+                    Settings.System.DEFAULT_NOTIFICATION_URI,
+                    new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                );
+                manager.createNotificationChannel(channel);
+            }
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void syncPersistentNotification(PluginCall call) {
+        JSObject payload = call.getData();
+        JSObject result = new JSObject();
+        result.put("shown", PersistentStatusNotification.sync(getContext(), payload));
+        call.resolve(result);
+    }
+
+    @PluginMethod
+    public void clearPersistentNotification(PluginCall call) {
+        PersistentStatusNotification.clear(getContext());
+        call.resolve();
+    }
+
+    private void startAlarmVibrationInternal() {
+        stopAlarmVibrationInternal();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            VibratorManager manager = (VibratorManager) getContext().getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
+            alarmVibrator = manager == null ? null : manager.getDefaultVibrator();
+        } else {
+            alarmVibrator = (Vibrator) getContext().getSystemService(Context.VIBRATOR_SERVICE);
+        }
+        if (alarmVibrator == null || !alarmVibrator.hasVibrator()) return;
+        long[] pattern = new long[] { 0, 700, 250, 700, 250, 1000 };
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            VibrationAttributes attributes = new VibrationAttributes.Builder()
+                .setUsage(VibrationAttributes.USAGE_ALARM)
+                .build();
+            alarmVibrator.vibrate(VibrationEffect.createWaveform(pattern, 0), attributes);
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            AudioAttributes attributes = new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ALARM)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build();
+            alarmVibrator.vibrate(VibrationEffect.createWaveform(pattern, 0), attributes);
+        } else {
+            alarmVibrator.vibrate(pattern, 0);
+        }
+    }
+
+    private void stopAlarmVibrationInternal() {
+        if (alarmVibrator != null) {
+            alarmVibrator.cancel();
+            alarmVibrator = null;
+        }
     }
 
     @PluginMethod

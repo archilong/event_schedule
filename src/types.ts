@@ -106,6 +106,8 @@ export interface ButlerMessage {
   files: ButlerGeneratedFile[];
   attachments?: ButlerAttachment[];
   created_events?: EventItem[];
+  created_notes?: NoteItem[];
+  updated_notes?: NoteItem[];
 }
 
 export interface ButlerChatResponse {
@@ -115,6 +117,74 @@ export interface ButlerChatResponse {
   warnings: string[];
   referenced_event_count: number;
   created_events?: EventItem[];
+  created_notes?: NoteItem[];
+  updated_notes?: NoteItem[];
+}
+
+export interface NoteItem {
+  id: string;
+  title: string;
+  content_html: string;
+  plain_text: string;
+  tags: string[];
+  linked_event_id: string | null;
+  pinned: boolean;
+  knowledge_enabled: boolean;
+  knowledge_status: "pending" | "fallback" | "ready" | "disabled" | string;
+  knowledge_summary: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NoteRevision {
+  id: string;
+  note_id: string;
+  title: string;
+  content_html: string;
+  plain_text: string;
+  source: string;
+  created_at: string;
+}
+
+export interface NoteAsset {
+  id: string;
+  file_name: string;
+  mime_type: string;
+  size_bytes: number;
+  url: string;
+}
+
+export interface KnowledgeCard {
+  id: string;
+  note_id: string;
+  note_title: string;
+  summary: string;
+  topics: string[];
+  keywords: string[];
+  status: string;
+  updated_at: string;
+}
+
+export interface KnowledgeOverview {
+  note_count: number;
+  chunk_count: number;
+  topic_count: number;
+  topics: Array<{ name: string; count: number }>;
+  cards: KnowledgeCard[];
+}
+
+export interface KnowledgeSearchHit {
+  note_id: string;
+  note_title: string;
+  heading_path: string;
+  snippet: string;
+  score: number;
+  updated_at: string;
+}
+
+export interface KnowledgeSearchResult {
+  query: string;
+  hits: KnowledgeSearchHit[];
 }
 
 export interface Draft {

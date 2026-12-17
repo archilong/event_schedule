@@ -1,4 +1,4 @@
-import type { AppUpdateInfo, AuthResponse, AuthUser, ButlerChatResponse, ButlerConversation, ButlerMessage, Draft, EventItem, ExtractResponse, ModelProfile, Source, Stats, Tag } from "./types";
+import type { AppUpdateInfo, AuthResponse, AuthUser, ButlerChatResponse, ButlerConversation, ButlerMessage, Draft, EventItem, ExtractResponse, KnowledgeOverview, KnowledgeSearchResult, ModelProfile, NoteAsset, NoteItem, NoteRevision, Source, Stats, Tag } from "./types";
 
 const rawApiBase = import.meta.env.VITE_API_BASE || (import.meta.env.DEV ? "http://127.0.0.1:8000" : window.location.origin);
 export const API_BASE = rawApiBase.replace(/\/+$/, "");
@@ -183,6 +183,9 @@ export const api = {
   logout: () => request<{ status: string }>("/auth/logout", { method: "POST" }),
   changePassword: (payload: { current_password: string; new_password: string }) =>
     request<{ status: string }>("/auth/password", { method: "POST", body: JSON.stringify(payload) }),
+  preferences: () => request<{ knowledge_auto_refine: boolean }>("/settings/preferences"),
+  updatePreferences: (payload: { knowledge_auto_refine: boolean }) =>
+    request<{ knowledge_auto_refine: boolean }>("/settings/preferences", { method: "PATCH", body: JSON.stringify(payload) }),
   appUpdate: (currentVersion: string, currentVersionCode: number) =>
     request<AppUpdateInfo>(`/app/update?current_version=${encodeURIComponent(currentVersion)}&current_version_code=${currentVersionCode}`),
   tags: () => request<Tag[]>("/tags"),
@@ -210,11 +213,22 @@ export const api = {
     body: JSON.stringify({ title }),
   }),
   butlerMessages: (conversationId: string) => request<ButlerMessage[]>(`/event-butler/conversations/${encodeURIComponent(conversationId)}/messages`),
-  sendButlerMessage: (conversationId: string, content: string, modelProfileId?: string) => request<ButlerChatResponse>(
+  sendButlerMessage: (
+    conversationId: string,
+    content: string,
+    modelProfileId?: string,
+    pageContext?: Record<string, unknown>,
+    activeNoteId?: string | null,
+  ) => request<ButlerChatResponse>(
     `/event-butler/conversations/${encodeURIComponent(conversationId)}/messages`,
     {
       method: "POST",
-      body: JSON.stringify({ content, model_profile_id: modelProfileId || null }),
+      body: JSON.stringify({
+        content,
+        model_profile_id: modelProfileId || null,
+        page_context: pageContext || null,
+        active_note_id: activeNoteId || null,
+      }),
       timeoutMs: 120_000,
     },
   ),
@@ -223,10 +237,12 @@ export const api = {
     content: string,
     files: File[],
     modelProfileId?: string,
+    pageContext?: Record<string, unknown>,
   ): Promise<ButlerChatResponse> => {
     const form = new FormData();
     form.append("content", content);
     if (modelProfileId) form.append("model_profile_id", modelProfileId);
+    if (pageContext) form.append("page_context", JSON.stringify(pageContext));
     for (const file of files) {
       form.append("files", file);
     }
@@ -247,6 +263,38 @@ export const api = {
     return response.json() as Promise<ButlerChatResponse>;
   },
   deleteButlerConversation: (conversationId: string) => request<{ status: string }>(`/event-butler/conversations/${encodeURIComponent(conversationId)}`, { method: "DELETE" }),
+  notes: (q = "") => request<NoteItem[]>(`/notes${q ? `?q=${encodeURIComponent(q)}` : ""}`),
+  createNote: (payload: Partial<Pick<NoteItem, "title" | "content_html" | "plain_text" | "tags" | "linked_event_id" | "pinned" | "knowledge_enabled">>) =>
+    request<NoteItem>("/notes", { method: "POST", body: JSON.stringify(payload) }),
+  updateNote: (id: string, payload: Partial<Pick<NoteItem, "title" | "content_html" | "plain_text" | "tags" | "linked_event_id" | "pinned" | "knowledge_enabled">> & { source?: string }) =>
+    request<NoteItem>(`/notes/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(payload), timeoutMs: 30_000 }),
+  deleteNote: (id: string) => request<{ status: string }>(`/notes/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  noteRevisions: (id: string) => request<NoteRevision[]>(`/notes/${encodeURIComponent(id)}/revisions`),
+  restoreNoteRevision: (noteId: string, revisionId: string) =>
+    request<NoteItem>(`/notes/${encodeURIComponent(noteId)}/revisions/${encodeURIComponent(revisionId)}/restore`, { method: "POST" }),
+  uploadNoteAsset: async (file: File): Promise<NoteAsset> => {
+    const form = new FormData();
+    form.append("file", file);
+    const response = await fetchWithTimeout(
+      "/notes/assets",
+      {
+        method: "POST",
+        headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+        body: form,
+      },
+      UPLOAD_TIMEOUT_MS,
+      0,
+    );
+    if (!response.ok) {
+      throw new ApiError(response.status, parseApiErrorMessage(await response.text(), response.statusText));
+    }
+    return response.json() as Promise<NoteAsset>;
+  },
+  knowledgeOverview: () => request<KnowledgeOverview>("/knowledge/overview"),
+  searchKnowledge: (q: string, limit = 12) =>
+    request<KnowledgeSearchResult>(`/knowledge/search?q=${encodeURIComponent(q)}&limit=${limit}`),
+  rebuildNoteKnowledge: (id: string) =>
+    request<NoteItem>(`/notes/${encodeURIComponent(id)}/knowledge/rebuild`, { method: "POST", timeoutMs: 30_000 }),
   source: (id: string) => request<Source>(`/sources/${id}`),
   sourceFile: async (id: string) => {
     const response = await fetchWithTimeout(`/sources/${id}/file`, {

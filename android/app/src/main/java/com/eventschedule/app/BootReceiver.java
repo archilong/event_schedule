@@ -10,6 +10,7 @@ public class BootReceiver extends BroadcastReceiver {
         String action = intent.getAction();
         if (Intent.ACTION_BOOT_COMPLETED.equals(action) || "android.intent.action.QUICKBOOT_POWERON".equals(action)) {
             EventScheduleNativePlugin.restoreSavedSystemAlarms(context);
+            PersistentStatusNotification.restore(context);
         }
     }
 }
