@@ -307,7 +307,68 @@ class KnowledgeCard(SQLModel, table=True):
     summary: str = Field(default="", sa_column=Column(Text))
     topics_json: str = Field(default="[]", sa_column=Column(Text))
     keywords_json: str = Field(default="[]", sa_column=Column(Text))
+    source_hash: str = Field(default="", index=True)
     status: str = Field(default="fallback", index=True)
     error_message: Optional[str] = Field(default=None, sa_column=Column(Text))
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now, index=True)
+
+
+class AIQuotaPeriod(SQLModel, table=True):
+    __table_args__ = (
+        UniqueConstraint("user_id", "period_key", name="uq_aiquotaperiod_user_period"),
+        Index("ix_aiquotaperiod_period_user", "period_key", "user_id"),
+    )
+
+    id: str = Field(default_factory=new_id, primary_key=True)
+    user_id: str = Field(foreign_key="user.id", index=True)
+    period_key: str = Field(index=True)
+    limit_tokens: int = Field(default=10_000_000)
+    used_tokens: int = Field(default=0)
+    reserved_tokens: int = Field(default=0)
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now, index=True)
+
+
+class AIQuotaReservation(SQLModel, table=True):
+    id: str = Field(default_factory=new_id, primary_key=True)
+    user_id: str = Field(foreign_key="user.id", index=True)
+    period_key: str = Field(index=True)
+    operation_id: str = Field(default="", index=True)
+    feature: str = Field(default="unknown", index=True)
+    reserved_tokens: int = Field(default=0)
+    created_at: datetime = Field(default_factory=utc_now, index=True)
+    expires_at: datetime = Field(index=True)
+
+
+class AIUsageLog(SQLModel, table=True):
+    __table_args__ = (
+        Index("ix_aiusagelog_user_created", "user_id", "created_at"),
+        Index("ix_aiusagelog_user_feature_created", "user_id", "feature", "created_at"),
+        Index("ix_aiusagelog_operation", "user_id", "operation_id"),
+    )
+
+    id: str = Field(default_factory=new_id, primary_key=True)
+    user_id: str = Field(foreign_key="user.id", index=True)
+    operation_id: str = Field(default="", index=True)
+    feature: str = Field(default="unknown", index=True)
+    model_profile_id: Optional[str] = Field(default=None, index=True)
+    provider: str = Field(default="")
+    model_id: str = Field(default="")
+    request_index: int = Field(default=1)
+    status: str = Field(default="completed", index=True)
+    input_tokens: int = Field(default=0)
+    output_tokens: int = Field(default=0)
+    total_tokens: int = Field(default=0)
+    cache_hit_tokens: int = Field(default=0)
+    cache_write_tokens: int = Field(default=0)
+    reasoning_tokens: int = Field(default=0)
+    usage_source: str = Field(default="missing", index=True)
+    estimated_input_tokens: int = Field(default=0)
+    estimated_output_tokens: int = Field(default=0)
+    latency_ms: int = Field(default=0)
+    http_status: Optional[int] = Field(default=None)
+    tool_call_count: int = Field(default=0)
+    is_stream: bool = Field(default=False)
+    raw_usage_json: str = Field(default="{}", sa_column=Column(Text))
+    created_at: datetime = Field(default_factory=utc_now, index=True)

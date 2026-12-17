@@ -11,6 +11,7 @@ from sqlmodel import Session, SQLModel, create_engine, select
 from app import main
 from app.models import ButlerConversation, Event, ModelProfile, Note, User
 from app.services import page_assistant
+from app.services.notes import refresh_note_knowledge_index
 from app.services.page_assistant import (
     EphemeralPageTaskStore,
     PageAssistantTaskManager,
@@ -59,6 +60,192 @@ def test_page_skills_are_scoped_and_butler_has_no_floating_skill():
     with pytest.raises(page_assistant.PageAssistantError):
         page_assistant.resolve_page_skill("butler")
     assert "delete_event" not in PAGE_SKILLS["events.overview.v1"].tools
+
+
+def test_knowledge_tools_list_and_read_only_enabled_notes_for_current_user():
+    engine = _engine()
+    with Session(engine) as session:
+        user = _user(session, "knowledge-user")
+        other = _user(session, "knowledge-other")
+        enabled_text = "项目复盘" + "详细结论。" * 80 + "检索锚点"
+        enabled = Note(
+            user_id=user.id,
+            title="项目复盘",
+            content_html=f"<p>{enabled_text}</p>",
+            plain_text=enabled_text,
+            tags_json='["工作"]',
+            knowledge_enabled=True,
+        )
+        disabled = Note(
+            user_id=user.id,
+            title="未收录笔记",
+            content_html="<p>不应读取</p>",
+            plain_text="不应读取",
+            knowledge_enabled=False,
+        )
+        foreign = Note(
+            user_id=other.id,
+            title="其他账户笔记",
+            content_html="<p>其他账户正文</p>",
+            plain_text="其他账户正文",
+            knowledge_enabled=True,
+        )
+        session.add_all([enabled, disabled, foreign])
+        session.commit()
+        session.refresh(enabled)
+        session.refresh(disabled)
+        session.refresh(foreign)
+        refresh_note_knowledge_index(session, enabled)
+        session.commit()
+
+        task = create_ephemeral_page_task(
+            EphemeralPageTaskStore(),
+            session,
+            user_id=user.id,
+            view="notes",
+            page_kind="knowledge",
+            page_label="个人知识库",
+        )
+        toolbox = PageToolbox(
+            session=session,
+            task=task,
+            skill=PAGE_SKILLS[task.skill_id],
+        )
+        listed = asyncio.run(toolbox.execute("list_personal_knowledge", {}))
+        assert listed["note_count"] == 1
+        assert [note["note_id"] for note in listed["notes"]] == [enabled.id]
+
+        read = asyncio.run(
+            toolbox.execute(
+                "get_personal_knowledge_note",
+                {"note_id": enabled.id},
+            )
+        )
+        assert read["title"] == "项目复盘"
+        assert "详细结论" in read["content"]
+        for blocked_id in (disabled.id, foreign.id):
+            with pytest.raises(PageAssistantToolError):
+                asyncio.run(
+                    toolbox.execute(
+                        "get_personal_knowledge_note",
+                        {"note_id": blocked_id},
+                    )
+                )
+
+        searched = asyncio.run(
+            toolbox.execute(
+                "search_personal_knowledge",
+                {"query": "检索锚点"},
+            )
+        )
+        assert searched["hits"]
+        assert "检索锚点" in searched["hits"][0]["snippet"]
+        assert len(searched["hits"][0]["snippet"]) > 240
+
+
+def test_knowledge_runner_gets_compact_catalog_and_analysis_tools(monkeypatch):
+    engine = _engine()
+    with Session(engine) as session:
+        user = _user(session, "knowledge-runner-user")
+        note = Note(
+            user_id=user.id,
+            title="近期待办与准备清单",
+            content_html="<p>先完成答辩准备，再安排新年礼物。</p>",
+            plain_text="先完成答辩准备，再安排新年礼物。",
+            knowledge_enabled=True,
+        )
+        session.add(note)
+        session.commit()
+        session.refresh(note)
+        refresh_note_knowledge_index(session, note)
+        session.commit()
+        profile = ModelProfile(
+            user_id=user.id,
+            name="test",
+            provider="openai",
+            base_url="https://example.com/v1",
+            model_id="test-model",
+            api_key="test-key",
+        )
+        task = create_ephemeral_page_task(
+            EphemeralPageTaskStore(),
+            session,
+            user_id=user.id,
+            view="notes",
+            page_kind="knowledge",
+            page_label="个人知识库",
+        )
+        calls = 0
+
+        async def fake_call(profile_arg, messages, tools):
+            nonlocal calls
+            del profile_arg
+            calls += 1
+            tool_names = {tool["function"]["name"] for tool in tools}
+            assert {"list_personal_knowledge", "get_personal_knowledge_note"} <= tool_names
+            if calls == 1:
+                initial_context = "\n".join(
+                    str(message.get("content") or "")
+                    for message in messages
+                    if message.get("role") in {"system", "user"}
+                )
+                assert "recent_notes" in initial_context
+                assert "近期待办与准备清单" in initial_context
+                return {
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "knowledge-list-1",
+                            "function": {
+                                "name": "list_personal_knowledge",
+                                "arguments": "{}",
+                            },
+                        }
+                    ],
+                }
+            if calls == 2:
+                tool_results = [
+                    str(message.get("content") or "")
+                    for message in messages
+                    if message.get("role") == "tool"
+                ]
+                assert any(note.id in result for result in tool_results)
+                return {
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "knowledge-read-1",
+                            "function": {
+                                "name": "get_personal_knowledge_note",
+                                "arguments": json.dumps(
+                                    {"note_id": note.id},
+                                    ensure_ascii=False,
+                                ),
+                            },
+                        }
+                    ],
+                }
+            return {"content": "基于《近期待办与准备清单》的分析已完成。"}
+
+        monkeypatch.setattr(page_assistant, "_call_chat_model", fake_call)
+
+        async def collect():
+            runner = PageAssistantRunner(profile)
+            return [
+                event
+                async for event in runner.stream(
+                    session=session,
+                    task=task,
+                    question="请分析我知识库中最近的主要内容",
+                )
+            ]
+
+        events = asyncio.run(collect())
+        completed = next(event for event in events if event["type"] == "task.completed")
+        assert "分析已完成" in completed["message"]
+        assert {"list_personal_knowledge", "get_personal_knowledge_note"} <= set(
+            completed["tools"]
+        )
 
 
 def test_replace_text_preserves_rich_format_and_full_rewrite_keeps_images():

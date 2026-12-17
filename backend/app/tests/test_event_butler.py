@@ -140,6 +140,42 @@ def test_messages_isolate_context_and_drop_untrusted_system_history():
     assert "给我事件安排的建议" in DEFAULT_SUGGESTED_QUESTIONS
 
 
+def test_prompt_context_keeps_only_relevant_events_while_tools_keep_full_scope():
+    events = [
+        _event(
+            f"event-{index}",
+            title=f"普通任务 {index}",
+            deadline_at=NOW + timedelta(days=index + 1),
+        )
+        for index in range(30)
+    ]
+    events.append(
+        _event(
+            "relevant",
+            title="准备论文答辩材料",
+            deadline_at=NOW + timedelta(days=10),
+        )
+    )
+    context = build_event_context(
+        user_id="user-a",
+        events=events,
+        tags=_tags(),
+        now=NOW,
+    )
+    prompt_context = event_butler._select_prompt_event_context(
+        context,
+        "请帮我安排论文答辩准备",
+    )
+    assert len(prompt_context.events) <= 8
+    assert any(event["id"] == "relevant" for event in prompt_context.events)
+    assert prompt_context.summary["total_count"] == 31
+    toolkit = EventAnalysisToolkit(context)
+    assert toolkit.execute(
+        "get_event_details",
+        {"event_id": "event-29"},
+    )["event"]["id"] == "event-29"
+
+
 def test_event_analysis_tools_are_read_only_and_bounded():
     context = build_event_context(
         user_id="user-a",

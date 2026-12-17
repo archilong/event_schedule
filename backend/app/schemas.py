@@ -597,3 +597,64 @@ class BootstrapRead(BaseModel):
     tags: list[TagRead] = Field(default_factory=list)
     models: list[ModelProfileRead] = Field(default_factory=list)
     stats: StatsRead
+
+
+class AIUsageTotalsRead(BaseModel):
+    calls: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    total_tokens: int = 0
+    cache_hit_tokens: int = 0
+    estimated_calls: int = 0
+    missing_calls: int = 0
+
+
+class AIUsageQuotaRead(BaseModel):
+    period_key: str
+    period_start: datetime
+    period_end: datetime
+    monthly_points: float
+    tokens_per_point: int
+    limit_tokens: int
+    used_tokens: int
+    reserved_tokens: int
+    remaining_tokens: int
+    used_points: float
+    remaining_points: float
+    exhausted: bool
+
+
+class AIUsageFeatureRead(AIUsageTotalsRead):
+    feature: str
+
+
+class AIUsageRecentRead(BaseModel):
+    id: str
+    operation_id: str
+    feature: str
+    model: str
+    provider: str
+    request_index: int
+    status: str
+    input_tokens: int
+    output_tokens: int
+    total_tokens: int
+    cache_hit_tokens: int
+    reasoning_tokens: int
+    usage_source: str
+    latency_ms: int
+    tool_call_count: int
+    created_at: datetime
+
+
+class AIUsageSummaryRead(BaseModel):
+    quota: AIUsageQuotaRead
+    period: AIUsageTotalsRead
+    today: AIUsageTotalsRead
+    by_feature: list[AIUsageFeatureRead] = Field(default_factory=list)
+    recent: list[AIUsageRecentRead] = Field(default_factory=list)
+
+
+class AIUsageClearRead(BaseModel):
+    status: str
+    deleted: int

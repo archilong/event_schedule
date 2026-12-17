@@ -958,8 +958,14 @@ function App() {
     return {
       view,
       pageKind: view === "notes" ? activeNoteContext?.mode ?? "notes" : undefined,
-      label: selectedEvent ? `事件：${selectedEvent.title}` : labels[view],
-      note: view === "notes" ? activeNoteContext : null,
+      label: selectedEvent
+        ? `事件：${selectedEvent.title}`
+        : view === "notes" && activeNoteContext?.mode === "knowledge"
+          ? "个人知识库"
+          : labels[view],
+      note: view === "notes" && activeNoteContext?.mode === "notes"
+        ? activeNoteContext
+        : null,
       eventId: selectedEvent?.id ?? null,
       eventTitle: selectedEvent?.title ?? null,
     };
@@ -985,7 +991,7 @@ function App() {
   }, [view]);
 
   const preparePageAssistantTask = useCallback(async () => {
-    if (view === "notes" && activeNoteContext) {
+    if (view === "notes" && activeNoteContext?.mode === "notes") {
       const bridge = notesAiBridgeRef.current;
       const saved = bridge ? await bridge.flush() : true;
       if (!saved) {
@@ -996,6 +1002,15 @@ function App() {
         page_kind: activeNoteContext.mode,
         resource_id: activeNoteContext.id,
         page_label: activeNoteContext.title,
+        visible_event_ids: [] as string[],
+      };
+    }
+    if (view === "notes" && activeNoteContext?.mode === "knowledge") {
+      return {
+        view,
+        page_kind: "knowledge",
+        resource_id: null,
+        page_label: "个人知识库",
         visible_event_ids: [] as string[],
       };
     }
@@ -1175,7 +1190,7 @@ function App() {
               aiBridgeRef={notesAiBridgeRef}
               aiBusy={view === "notes" && assistantBusyKeys.has(assistantContextKey)}
               onActiveNoteChange={setActiveNoteContext}
-              onOpenAi={(prompt) => openAssistant(prompt, Boolean(prompt))}
+              onOpenAi={(prompt, autoSend = Boolean(prompt)) => openAssistant(prompt, autoSend)}
               onNotesChanged={handleNotesChanged}
             />
           )}
@@ -1369,6 +1384,7 @@ function App() {
         models={models}
         context={assistantContext}
         openRequest={assistantRequest}
+        showOrb={view !== "notes"}
         backEventName={appBackEventName}
         onPrepareTask={preparePageAssistantTask}
         onNoteUpdated={handleAssistantNoteUpdated}

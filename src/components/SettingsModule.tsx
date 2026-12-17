@@ -32,7 +32,7 @@ import {
 import type { ComponentType, ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
-import type { AppUpdateInfo, AuthUser, EventItem, ModelProfile, Stats, Tag } from "../types";
+import type { AIUsageSummary, AppUpdateInfo, AuthUser, EventItem, ModelProfile, Stats, Tag } from "../types";
 import {
   countMissingRequiredPermissions,
   getActiveImageEvents,
@@ -48,7 +48,8 @@ export type SettingsSection =
   | "images"
   | "archive"
   | "reminders"
-  | "updates";
+  | "updates"
+  | "aiUsage";
 
 export type ThemeMode = "light" | "deep";
 export type PrimaryViewId = "butler" | "notes" | "events" | "calendar";
@@ -276,6 +277,8 @@ export function SettingsModule({
         return "提醒与权限";
       case "updates":
         return "关于与更新";
+      case "aiUsage":
+        return "AI 用量与积分";
       default:
         return "设置";
     }
@@ -400,6 +403,19 @@ export function SettingsModule({
                 <span className="apple-row-value">
                   {defaultModel?.name ?? "未配置"}
                 </span>
+                <ChevronRight size={17} className="apple-chevron" />
+              </button>
+
+              <button
+                type="button"
+                className="apple-list-row"
+                onClick={() => onSectionChange("aiUsage")}
+              >
+                <span className="apple-row-icon purple">
+                  <Sparkles size={16} />
+                </span>
+                <span className="apple-row-title">AI 用量与积分</span>
+                <span className="apple-row-value">每月 1000 积分</span>
                 <ChevronRight size={17} className="apple-chevron" />
               </button>
             </div>
@@ -584,10 +600,227 @@ export function SettingsModule({
                 downloadAndInstallApk={downloadAndInstallApk}
               />
             )}
+
+            {activeSection === "aiUsage" && (
+              <AIUsageSubpage requestConfirm={requestConfirm} />
+            )}
           </div>
         </div>
       )}
     </section>
+  );
+}
+
+const AI_USAGE_FEATURE_LABELS: Record<string, string> = {
+  event_butler: "事件管家",
+  page_assistant: "页面助手",
+  knowledge_refine: "知识库提炼",
+  knowledge_embedding: "知识库向量",
+  event_extract: "事件识别",
+  audio_transcription: "语音转写",
+};
+
+function formatTokenCount(value: number) {
+  return new Intl.NumberFormat("zh-CN").format(Math.max(0, Math.round(value)));
+}
+
+function formatPoints(value: number) {
+  if (!Number.isFinite(value)) return "0";
+  return value.toFixed(2).replace(/\.?0+$/, "");
+}
+
+function AIUsageSubpage({
+  requestConfirm,
+}: {
+  requestConfirm: (action: SettingsConfirmAction) => void;
+}) {
+  const [summary, setSummary] = useState<AIUsageSummary | null>(null);
+  const [days, setDays] = useState(30);
+  const [loading, setLoading] = useState(true);
+  const [message, setMessage] = useState<string | null>(null);
+
+  const loadUsage = async (selectedDays = days) => {
+    setLoading(true);
+    setMessage(null);
+    try {
+      setSummary(await api.aiUsageSummary(selectedDays, 40));
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "AI 用量加载失败");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadUsage(days);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [days]);
+
+  const clearLogs = () => {
+    requestConfirm({
+      title: "清空 AI 用量记录",
+      body: "仅清空调用明细记录，不会恢复已消耗的积分，也不会改变当月额度。",
+      confirmText: "清空记录",
+      tone: "danger",
+      onConfirm: async () => {
+        await api.clearAiUsageLogs();
+        await loadUsage();
+      },
+    });
+  };
+
+  if (loading && !summary) {
+    return (
+      <div className="ai-usage-empty">
+        <Loader2 size={20} className="spin" />
+        <span>正在加载 AI 用量…</span>
+      </div>
+    );
+  }
+
+  if (!summary) {
+    return (
+      <div className="apple-group-card ai-usage-error">
+        <AlertCircle size={20} />
+        <span>{message ?? "暂时无法加载 AI 用量"}</span>
+        <button type="button" onClick={() => void loadUsage()}>重试</button>
+      </div>
+    );
+  }
+
+  const { quota, today, period, by_feature: byFeature, recent } = summary;
+  const committedRatio = quota.limit_tokens
+    ? Math.min(100, ((quota.used_tokens + quota.reserved_tokens) / quota.limit_tokens) * 100)
+    : 0;
+
+  return (
+    <div className="ai-usage-page">
+      <div className="ai-usage-toolbar">
+        <div className="apple-segmented compact" role="tablist" aria-label="统计时间范围">
+          {[7, 30].map((value) => (
+            <button
+              key={value}
+              type="button"
+              role="tab"
+              aria-selected={days === value}
+              className={days === value ? "active" : ""}
+              onClick={() => setDays(value)}
+            >
+              {value} 天
+            </button>
+          ))}
+        </div>
+        <button type="button" className="ai-usage-refresh" onClick={() => void loadUsage()}>
+          <RotateCcw size={15} />
+          <span>刷新</span>
+        </button>
+      </div>
+
+      {message && <div className="ai-usage-inline-error">{message}</div>}
+
+      <div className={`apple-group-card ai-usage-quota-card ${quota.exhausted ? "is-exhausted" : ""}`}>
+        <div className="ai-usage-quota-head">
+          <div>
+            <span>本月剩余积分</span>
+            <strong>{formatPoints(quota.remaining_points)}</strong>
+          </div>
+          <span className="ai-usage-points-total">共 {formatPoints(quota.monthly_points)} 积分</span>
+        </div>
+        <div className="ai-usage-progress" aria-label="本月 AI 积分使用进度">
+          <span style={{ width: `${committedRatio}%` }} />
+        </div>
+        <div className="ai-usage-quota-meta">
+          <span>{formatTokenCount(quota.used_tokens)} / {formatTokenCount(quota.limit_tokens)} tokens</span>
+          <span>{quota.period_end ? `${new Date(quota.period_end).toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" })} 恢复` : ""}</span>
+        </div>
+        {quota.exhausted && (
+          <p className="ai-usage-exhausted-note">本月积分已用完，AI 功能暂时停用，下月自动恢复。</p>
+        )}
+        <p className="ai-usage-rule-note">
+          1 积分对应 10,000 token，输入与输出合并计算；页面助手、事件管家、知识库提炼及向量检索共用本额度。
+        </p>
+      </div>
+
+      <div className="ai-usage-stat-grid">
+        <div className="ai-usage-stat">
+          <span>今日调用</span>
+          <strong>{formatTokenCount(today.calls)}</strong>
+          <small>{formatTokenCount(today.total_tokens)} tokens</small>
+        </div>
+        <div className="ai-usage-stat">
+          <span>{days} 天总用量</span>
+          <strong>{formatTokenCount(period.total_tokens)}</strong>
+          <small>{formatTokenCount(period.calls)} 次模型请求</small>
+        </div>
+        <div className="ai-usage-stat">
+          <span>输入</span>
+          <strong>{formatTokenCount(period.input_tokens)}</strong>
+          <small>其中缓存命中 {formatTokenCount(period.cache_hit_tokens)}</small>
+        </div>
+        <div className="ai-usage-stat">
+          <span>输出</span>
+          <strong>{formatTokenCount(period.output_tokens)}</strong>
+          <small>估算 {period.estimated_calls} · 未知 {period.missing_calls}</small>
+        </div>
+      </div>
+
+      <div className="ai-usage-section">
+        <div className="ai-usage-section-head">
+          <h3>功能消耗</h3>
+          <span>{days} 天</span>
+        </div>
+        <div className="apple-group-card ai-usage-feature-list">
+          {byFeature.length === 0 ? (
+            <div className="ai-usage-placeholder">暂无调用记录</div>
+          ) : byFeature.map((item) => (
+            <div className="ai-usage-feature-row" key={item.feature}>
+              <div>
+                <strong>{AI_USAGE_FEATURE_LABELS[item.feature] ?? item.feature}</strong>
+                <small>{item.calls} 次 · 输入 {formatTokenCount(item.input_tokens)} · 输出 {formatTokenCount(item.output_tokens)}</small>
+              </div>
+              <span>{formatTokenCount(item.total_tokens)}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="ai-usage-section">
+        <div className="ai-usage-section-head">
+          <h3>最近调用</h3>
+          <button type="button" onClick={clearLogs} disabled={recent.length === 0}>清空记录</button>
+        </div>
+        <div className="apple-group-card ai-usage-recent-list">
+          {recent.length === 0 ? (
+            <div className="ai-usage-placeholder">最近没有模型调用</div>
+          ) : recent.map((item) => (
+            <div className="ai-usage-recent-row" key={item.id}>
+              <div className="ai-usage-recent-main">
+                <div>
+                  <strong>{AI_USAGE_FEATURE_LABELS[item.feature] ?? item.feature}</strong>
+                  <span className={`ai-usage-status ${item.status}`}>
+                    {item.status === "completed" ? "成功" : "失败"}
+                  </span>
+                </div>
+                <small>
+                  {new Date(item.created_at).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })}
+                  {" · "}{item.model}{" · 第 "}{item.request_index}{" 轮"}
+                </small>
+              </div>
+              <div className="ai-usage-recent-tokens">
+                <strong>{formatTokenCount(item.total_tokens)}</strong>
+                <small>
+                  入 {formatTokenCount(item.input_tokens)} / 出 {formatTokenCount(item.output_tokens)}
+                  {item.cache_hit_tokens > 0 ? ` / 缓存 ${formatTokenCount(item.cache_hit_tokens)}` : ""}
+                </small>
+                {item.usage_source !== "provider" && (
+                  <span>{item.usage_source === "estimated" ? "供应商未返回，本地估算" : "用量未知"}</span>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
   );
 }
 

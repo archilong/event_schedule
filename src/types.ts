@@ -270,6 +270,62 @@ export interface KnowledgeOverview {
   cards: KnowledgeCard[];
 }
 
+export interface AIUsageTotals {
+  calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  cache_hit_tokens: number;
+  estimated_calls: number;
+  missing_calls: number;
+}
+
+export interface AIUsageQuota {
+  period_key: string;
+  period_start: string;
+  period_end: string;
+  monthly_points: number;
+  tokens_per_point: number;
+  limit_tokens: number;
+  used_tokens: number;
+  reserved_tokens: number;
+  remaining_tokens: number;
+  used_points: number;
+  remaining_points: number;
+  exhausted: boolean;
+}
+
+export interface AIUsageFeature extends AIUsageTotals {
+  feature: string;
+}
+
+export interface AIUsageRecent {
+  id: string;
+  operation_id: string;
+  feature: string;
+  model: string;
+  provider: string;
+  request_index: number;
+  status: string;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  cache_hit_tokens: number;
+  reasoning_tokens: number;
+  usage_source: "provider" | "estimated" | "missing" | string;
+  latency_ms: number;
+  tool_call_count: number;
+  created_at: string;
+}
+
+export interface AIUsageSummary {
+  quota: AIUsageQuota;
+  period: AIUsageTotals;
+  today: AIUsageTotals;
+  by_feature: AIUsageFeature[];
+  recent: AIUsageRecent[];
+}
+
 export interface KnowledgeSearchHit {
   note_id: string;
   note_title: string;

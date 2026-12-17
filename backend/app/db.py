@@ -156,6 +156,10 @@ def acquire_sqlite_write_lock(session: OrmSession) -> None:
     session.info[_WRITE_LOCK_INFO_KEY] = True
 
 
+def release_sqlite_write_lock(session: OrmSession) -> None:
+    _release_sqlite_write_lock(session)
+
+
 def _needs_runtime_sqlite_snapshot() -> bool:
     runtime_path = _sqlite_database_path(settings.database_url)
     persistent_path = _persistent_sqlite_path()
@@ -288,6 +292,9 @@ def migrate_sqlite() -> None:
         user_columns = {column["name"] for column in inspector.get_columns("user")}
         if "knowledge_auto_refine" not in user_columns:
             connection.execute(text("ALTER TABLE user ADD COLUMN knowledge_auto_refine BOOLEAN DEFAULT 1 NOT NULL"))
+        card_columns = {column["name"] for column in inspector.get_columns("knowledgecard")}
+        if "source_hash" not in card_columns:
+            connection.execute(text("ALTER TABLE knowledgecard ADD COLUMN source_hash VARCHAR DEFAULT ''"))
 
 
 def get_session() -> Generator[Session, None, None]:

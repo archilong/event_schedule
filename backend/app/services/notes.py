@@ -6,11 +6,13 @@ import html
 import json
 import math
 import re
+import threading
 from collections import Counter
 from datetime import timezone
 from html.parser import HTMLParser
 from typing import Any
 
+import httpx
 from sqlmodel import Session, col, select
 
 from app.config import get_settings
@@ -23,8 +25,12 @@ from app.schemas import (
     NoteRead,
 )
 from app.services.ai import get_default_profile
+from app.services.ai_usage import post_chat_completion, post_embedding_request
 from app.services.http_client import get_http_client
 from app.utils import dumps_json, ensure_aware, loads_json
+
+
+KNOWLEDGE_REFINE_DEBOUNCE_SECONDS = 30.0
 
 
 ALLOWED_TAGS = {
@@ -62,6 +68,7 @@ BLOCK_TAGS = {
     "pre",
 }
 _knowledge_refresh_generations: dict[str, int] = {}
+_knowledge_refresh_timers: dict[str, threading.Timer] = {}
 
 
 class _Sanitizer(HTMLParser):
@@ -410,10 +417,10 @@ def refresh_note_knowledge_index(session: Session, note: Note) -> KnowledgeCard 
         session.exec(select(KnowledgeChunk).where(KnowledgeChunk.note_id == note.id)).all()
     )
     previous_hash = existing_chunks[0].content_hash if existing_chunks else ""
-    for chunk in existing_chunks:
-        session.delete(chunk)
     card = session.exec(select(KnowledgeCard).where(KnowledgeCard.note_id == note.id)).first()
     if note.deleted_at or not note.knowledge_enabled:
+        for chunk in existing_chunks:
+            session.delete(chunk)
         if card:
             session.delete(card)
         session.flush()
@@ -421,18 +428,36 @@ def refresh_note_knowledge_index(session: Session, note: Note) -> KnowledgeCard 
 
     now = utc_now()
     content_hash = hashlib.sha256(f"{note.title}\n{note.plain_text}".encode("utf-8")).hexdigest()
-    same_knowledge_content = bool(card and previous_hash == content_hash)
-    for heading, text in build_note_chunks(note):
-        session.add(
-            KnowledgeChunk(
-                user_id=note.user_id,
-                note_id=note.id,
-                heading_path=heading,
-                chunk_text=text,
-                content_hash=content_hash,
-                updated_at=now,
-            )
+    same_knowledge_content = bool(
+        card
+        and (
+            card.source_hash == content_hash
+            or (not card.source_hash and previous_hash == content_hash)
         )
+    )
+    reusable: dict[tuple[str, str], list[KnowledgeChunk]] = {}
+    for chunk in existing_chunks:
+        key = (
+            chunk.heading_path,
+            hashlib.sha256(chunk.chunk_text.encode("utf-8")).hexdigest(),
+        )
+        reusable.setdefault(key, []).append(chunk)
+    for heading, text in build_note_chunks(note):
+        chunk_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        key = (heading, chunk_hash)
+        candidates = reusable.get(key)
+        chunk = candidates.pop(0) if candidates else KnowledgeChunk(
+            user_id=note.user_id,
+            note_id=note.id,
+            heading_path=heading,
+            chunk_text=text,
+            updated_at=now,
+        )
+        chunk.content_hash = chunk_hash
+        session.add(chunk)
+    for leftovers in reusable.values():
+        for chunk in leftovers:
+            session.delete(chunk)
     summary, topics, keywords = _fallback_card(note)
     if card is None:
         card = KnowledgeCard(
@@ -443,6 +468,7 @@ def refresh_note_knowledge_index(session: Session, note: Note) -> KnowledgeCard 
             topics_json=dumps_json(topics),
             keywords_json=dumps_json(keywords),
             status="fallback",
+            source_hash=content_hash,
             updated_at=now,
         )
     elif same_knowledge_content:
@@ -452,6 +478,7 @@ def refresh_note_knowledge_index(session: Session, note: Note) -> KnowledgeCard 
             card.summary = summary
             card.topics_json = dumps_json(topics)
             card.keywords_json = dumps_json(keywords)
+        card.source_hash = content_hash
         card.updated_at = now
         session.add(card)
     else:
@@ -459,6 +486,7 @@ def refresh_note_knowledge_index(session: Session, note: Note) -> KnowledgeCard 
         card.summary = summary
         card.topics_json = dumps_json(topics)
         card.keywords_json = dumps_json(keywords)
+        card.source_hash = content_hash
         card.status = "fallback"
         card.error_message = None
         card.updated_at = now
@@ -578,18 +606,24 @@ def _cosine(left: list[float], right: list[float]) -> float:
     return dot / (left_norm * right_norm)
 
 
-async def _embed_texts(profile: Any, model: str, texts: list[str]) -> list[list[float]]:
+async def _embed_texts(
+    profile: Any,
+    model: str,
+    texts: list[str],
+    *,
+    operation_id: str | None = None,
+    client: httpx.AsyncClient | None = None,
+) -> list[list[float]]:
     if not model or not profile or not profile.api_key or not texts:
         return []
-    url = profile.base_url.rstrip("/") + "/embeddings"
-    response = await get_http_client().post(
-        url,
-        headers={"Authorization": f"Bearer {profile.api_key}", "Content-Type": "application/json"},
-        json={"model": model, "input": texts},
-        timeout=profile.timeout_seconds,
+    response_json = await post_embedding_request(
+        profile,
+        {"model": model, "input": texts},
+        client=client or get_http_client(),
+        feature="knowledge_embedding",
+        operation_id=operation_id,
     )
-    response.raise_for_status()
-    rows = sorted(response.json().get("data") or [], key=lambda row: row.get("index", 0))
+    rows = sorted(response_json.get("data") or [], key=lambda row: row.get("index", 0))
     vectors = [row.get("embedding") for row in rows]
     if len(vectors) != len(texts) or not all(isinstance(vector, list) and vector for vector in vectors):
         return []
@@ -610,6 +644,8 @@ async def _generate_card_with_model(
     note: Note,
     card: KnowledgeCard,
     user_id: str,
+    *,
+    client: httpx.AsyncClient | None = None,
 ) -> None:
     profile = get_default_profile(session, user_id)
     if not profile or not profile.api_key or not profile.supports_text:
@@ -620,22 +656,22 @@ async def _generate_card_with_model(
         "只依据笔记内容，不要编造。\n\n"
         f"标题：{note.title}\n正文：{note.plain_text[:6000]}"
     )
-    url = profile.base_url.rstrip("/") + "/chat/completions"
-    response = await get_http_client().post(
-        url,
-        headers={"Authorization": f"Bearer {profile.api_key}", "Content-Type": "application/json"},
-        json={
+    response_json = await post_chat_completion(
+        profile,
+        {
             "model": profile.model_id,
             "messages": [
                 {"role": "system", "content": "你是严谨的个人知识库整理助手，只输出合法 JSON。"},
                 {"role": "user", "content": prompt},
             ],
             "temperature": 0.1,
+            "max_tokens": 700,
         },
-        timeout=profile.timeout_seconds,
+        client=client or get_http_client(),
+        feature="knowledge_refine",
+        operation_id=f"knowledge:{note.id}",
     )
-    response.raise_for_status()
-    raw = response.json()["choices"][0]["message"]["content"]
+    raw = response_json["choices"][0]["message"]["content"]
     if isinstance(raw, list):
         raw = "".join(str(item.get("text") or "") for item in raw if isinstance(item, dict))
     start, end = raw.find("{"), raw.rfind("}")
@@ -650,6 +686,9 @@ async def _generate_card_with_model(
     card.summary = summary
     card.topics_json = dumps_json(topics or ["未分类"])
     card.keywords_json = dumps_json(keywords)
+    card.source_hash = hashlib.sha256(
+        f"{note.title}\n{note.plain_text}".encode("utf-8")
+    ).hexdigest()
     card.status = "ready"
     card.error_message = None
     card.updated_at = utc_now()
@@ -671,11 +710,6 @@ async def refresh_note_knowledge_with_ai(
         profile = get_default_profile(probe, user_id)
         if not profile or not profile.api_key or not profile.supports_text:
             return
-    generation = _knowledge_refresh_generations.get(note_id, 0) + 1
-    _knowledge_refresh_generations[note_id] = generation
-    await asyncio.sleep(1.5)
-    if _knowledge_refresh_generations.get(note_id) != generation:
-        return
 
     with Session(engine) as session:
         user = session.get(User, user_id)
@@ -690,19 +724,37 @@ async def refresh_note_knowledge_with_ai(
             if not card:
                 return
         try:
+            content_hash = hashlib.sha256(
+                f"{note.title}\n{note.plain_text}".encode("utf-8")
+            ).hexdigest()
             profile, model = await _embedding_profile(session, user_id)
             chunks = list(session.exec(select(KnowledgeChunk).where(KnowledgeChunk.note_id == note.id)).all())
-            if profile and model and chunks:
-                try:
-                    vectors = await _embed_texts(profile, model, [chunk.chunk_text for chunk in chunks])
-                    if len(vectors) == len(chunks):
-                        for chunk, vector in zip(chunks, vectors):
-                            chunk.embedding_json = json.dumps(vector, separators=(",", ":"))
-                            chunk.updated_at = utc_now()
-                            session.add(chunk)
-                except Exception:
-                    pass
-            await _generate_card_with_model(session, note, card, user_id)
+            missing_embeddings = [chunk for chunk in chunks if not chunk.embedding_json]
+            async with httpx.AsyncClient() as client:
+                if profile and model and missing_embeddings:
+                    try:
+                        vectors = await _embed_texts(
+                            profile,
+                            model,
+                            [chunk.chunk_text for chunk in missing_embeddings],
+                            operation_id=f"knowledge:{note.id}:{content_hash[:12]}",
+                            client=client,
+                        )
+                        if len(vectors) == len(missing_embeddings):
+                            for chunk, vector in zip(missing_embeddings, vectors):
+                                chunk.embedding_json = json.dumps(vector, separators=(",", ":"))
+                                chunk.updated_at = utc_now()
+                                session.add(chunk)
+                    except Exception:
+                        pass
+                if force or not (card.status == "ready" and card.source_hash == content_hash):
+                    await _generate_card_with_model(
+                        session,
+                        note,
+                        card,
+                        user_id,
+                        client=client,
+                    )
             session.commit()
         except Exception as exc:
             card.status = "fallback"
@@ -712,13 +764,48 @@ async def refresh_note_knowledge_with_ai(
             session.commit()
 
 
+def schedule_note_knowledge_refresh(
+    note_id: str,
+    user_id: str,
+    *,
+    force: bool = False,
+) -> None:
+    generation = _knowledge_refresh_generations.get(note_id, 0) + 1
+    _knowledge_refresh_generations[note_id] = generation
+    previous = _knowledge_refresh_timers.pop(note_id, None)
+    if previous is not None:
+        previous.cancel()
+
+    def delayed_refresh() -> None:
+        if _knowledge_refresh_generations.get(note_id) != generation:
+            return
+        try:
+            asyncio.run(refresh_note_knowledge_with_ai(note_id, user_id, force=force))
+        except Exception:
+            pass
+        finally:
+            if _knowledge_refresh_timers.get(note_id) is timer:
+                _knowledge_refresh_timers.pop(note_id, None)
+
+    timer = threading.Timer(
+        0 if force else KNOWLEDGE_REFINE_DEBOUNCE_SECONDS,
+        delayed_refresh,
+    )
+    timer.daemon = True
+    _knowledge_refresh_timers[note_id] = timer
+    timer.start()
+
+
 async def search_knowledge(
     session: Session,
     user_id: str,
     query: str,
     limit: int = 12,
+    *,
+    snippet_limit: int = 240,
 ) -> KnowledgeSearchRead:
     clean_query = query.strip()[:300]
+    snippet_limit = max(120, min(snippet_limit, 2000))
     if not clean_query:
         return KnowledgeSearchRead(query="", hits=[])
     notes = {
@@ -781,12 +868,12 @@ async def search_knowledge(
         chunk = chunk_map[chunk_id]
         note = notes[chunk.note_id]
         snippet = chunk.chunk_text
-        if len(snippet) > 240:
+        if len(snippet) > snippet_limit:
             lower_text = snippet.casefold()
             positions = [lower_text.find(term) for term in terms if lower_text.find(term) >= 0]
             center = min(positions) if positions else 0
             start = max(0, center - 70)
-            snippet = snippet[start : start + 240]
+            snippet = snippet[start : start + snippet_limit]
         hits.append(
             KnowledgeSearchHit(
                 note_id=note.id,

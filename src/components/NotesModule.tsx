@@ -52,7 +52,7 @@ interface NotesModuleProps {
   aiBridgeRef?: MutableRefObject<NotesPageAiBridge | null>;
   aiBusy?: boolean;
   onActiveNoteChange?: (note: ActiveNoteContext | null) => void;
-  onOpenAi?: (prompt?: string) => void;
+  onOpenAi?: (prompt?: string, autoSend?: boolean) => void;
   onNotesChanged?: () => void;
 }
 
@@ -320,7 +320,14 @@ export function NotesModule({
 
   useEffect(() => {
     if (!selectedId) {
-      onActiveNoteChange?.(null);
+      onActiveNoteChange?.(mode === "knowledge"
+        ? {
+            id: "",
+            title: "个人知识库",
+            plainText: "",
+            mode: "knowledge",
+          }
+        : null);
       return;
     }
     onActiveNoteChange?.({
@@ -499,8 +506,8 @@ export function NotesModule({
     }
   };
 
-  const askAi = (prompt?: string) => {
-    onOpenAi?.(prompt);
+  const askAi = (prompt?: string, autoSend = Boolean(prompt)) => {
+    onOpenAi?.(prompt, autoSend);
   };
 
   const openImagePicker = () => {
@@ -716,7 +723,13 @@ export function NotesModule({
             <button onClick={() => void searchKnowledgeBase()} disabled={knowledgeSearching}>
               {knowledgeSearching ? <Loader2 className="spin" size={16} /> : <Search size={16} />} 检索
             </button>
-            <button className="knowledge-ask-button" onClick={() => askAi(knowledgeQuery.trim() ? `请基于我的个人知识库回答：${knowledgeQuery.trim()}` : "请总结我知识库中最近的主要内容")}>
+            <button
+              className="knowledge-ask-button"
+              onClick={() => {
+                const query = knowledgeQuery.trim();
+                askAi(query ? `请基于我的个人知识库分析：${query}` : undefined, false);
+              }}
+            >
               <Bot size={16} /> 基于知识库提问
             </button>
           </div>

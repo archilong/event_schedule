@@ -43,6 +43,7 @@ interface FloatingAssistantProps {
   models: ModelProfile[];
   context: AssistantContext;
   openRequest: AssistantOpenRequest | null;
+  showOrb?: boolean;
   backEventName: string;
   onPrepareTask: () => Promise<PreparedPageAssistantTask>;
   onNoteUpdated: (note: NoteItem) => void;
@@ -169,6 +170,7 @@ export function FloatingAssistant({
   models,
   context,
   openRequest,
+  showOrb = true,
   backEventName,
   onPrepareTask,
   onNoteUpdated,
@@ -658,27 +660,29 @@ export function FloatingAssistant({
 
   return (
     <>
-      <button
-        className={`floating-ai-orb ${open ? "is-open" : ""}`}
-        style={{ left: position.x, top: position.y }}
-        onPointerDown={onOrbPointerDown}
-        onPointerMove={onOrbPointerMove}
-        onPointerUp={onOrbPointerUp}
-        onPointerCancel={onOrbPointerUp}
-        onClick={() => {
-          if (dragMovedRef.current) {
-            dragMovedRef.current = false;
-            return;
-          }
-          if (open) closeAssistant();
-          else setOpen(true);
-        }}
-        aria-label="唤起页面临时任务助手"
-        title="页面临时任务助手（可拖动）"
-      >
-        <ButlerAvatarOrb size={52} />
-        <span className="floating-ai-orb-halo" />
-      </button>
+      {showOrb && (
+        <button
+          className={`floating-ai-orb ${open ? "is-open" : ""}`}
+          style={{ left: position.x, top: position.y }}
+          onPointerDown={onOrbPointerDown}
+          onPointerMove={onOrbPointerMove}
+          onPointerUp={onOrbPointerUp}
+          onPointerCancel={onOrbPointerUp}
+          onClick={() => {
+            if (dragMovedRef.current) {
+              dragMovedRef.current = false;
+              return;
+            }
+            if (open) closeAssistant();
+            else setOpen(true);
+          }}
+          aria-label="唤起页面临时任务助手"
+          title="页面临时任务助手（可拖动）"
+        >
+          <ButlerAvatarOrb size={52} />
+          <span className="floating-ai-orb-halo" />
+        </button>
+      )}
 
       {open && createPortal(
         <div
@@ -811,7 +815,11 @@ export function FloatingAssistant({
                   }
                 }}
                 rows={1}
-                placeholder={context.note ? `修改《${context.note.title}》…` : `操作当前${context.label}…`}
+                placeholder={context.pageKind === "knowledge"
+                  ? "向个人知识库提问…"
+                  : context.note
+                    ? `修改《${context.note.title}》…`
+                    : `操作当前${context.label}…`}
               />
               <button
                 title={activeRunning ? "正在后台执行" : "发送"}

@@ -1,4 +1,4 @@
-import type { AppUpdateInfo, AuthResponse, AuthUser, ButlerChatResponse, ButlerConversation, ButlerMessage, ButlerSyncResponse, Draft, EventItem, ExtractResponse, KnowledgeOverview, KnowledgeSearchResult, ModelProfile, NoteAsset, NoteItem, NoteRevision, PageAssistantTask, Source, Stats, Tag } from "./types";
+import type { AIUsageSummary, AppUpdateInfo, AuthResponse, AuthUser, ButlerChatResponse, ButlerConversation, ButlerMessage, ButlerSyncResponse, Draft, EventItem, ExtractResponse, KnowledgeOverview, KnowledgeSearchResult, ModelProfile, NoteAsset, NoteItem, NoteRevision, PageAssistantTask, Source, Stats, Tag } from "./types";
 
 const rawApiBase = import.meta.env.VITE_API_BASE || (import.meta.env.DEV ? "http://127.0.0.1:8000" : window.location.origin);
 export const API_BASE = rawApiBase.replace(/\/+$/, "");
@@ -186,6 +186,10 @@ export const api = {
   preferences: () => request<{ knowledge_auto_refine: boolean }>("/settings/preferences"),
   updatePreferences: (payload: { knowledge_auto_refine: boolean }) =>
     request<{ knowledge_auto_refine: boolean }>("/settings/preferences", { method: "PATCH", body: JSON.stringify(payload) }),
+  aiUsageSummary: (days = 30, recentLimit = 30) =>
+    request<AIUsageSummary>(`/ai-usage/summary?days=${days}&recent_limit=${recentLimit}`, { timeoutMs: 20_000 }),
+  clearAiUsageLogs: () =>
+    request<{ status: string; deleted: number }>("/ai-usage/logs", { method: "DELETE" }),
   appUpdate: (currentVersion: string, currentVersionCode: number) =>
     request<AppUpdateInfo>(`/app/update?current_version=${encodeURIComponent(currentVersion)}&current_version_code=${currentVersionCode}`),
   tags: () => request<Tag[]>("/tags"),

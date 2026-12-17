@@ -11,6 +11,7 @@ from sqlmodel import Session, select
 from app.config import get_settings
 from app.models import ModelProfile, Priority
 from app.schemas import ExtractedEventDraft
+from app.services.ai_usage import post_chat_completion
 from app.services.http_client import get_http_client
 
 
@@ -169,7 +170,12 @@ async def transcribe_audio_with_llm(
         },
     ]
     try:
-        transcript = await _post_chat_completion(profile, messages, json_response=False)
+        transcript = await _post_chat_completion(
+            profile,
+            messages,
+            json_response=False,
+            feature="audio_transcription",
+        )
     except Exception as exc:
         return "", [f"模型原生音频识别失败：{_format_model_error(exc)}"]
     if not transcript.strip():
@@ -211,22 +217,24 @@ async def _post_chat_completion(
     profile: ModelProfile,
     messages: list[dict[str, Any]],
     json_response: bool,
+    *,
+    feature: str = "event_extract",
 ) -> str:
     payload: dict[str, Any] = {
         "model": profile.model_id,
         "messages": messages,
+        "max_tokens": 4_096,
     }
     payload.update(_chat_completion_options(profile))
     if json_response and profile.supports_json:
         payload["response_format"] = {"type": "json_object"}
 
-    url = profile.base_url.rstrip("/") + "/chat/completions"
-    headers = {"Authorization": f"Bearer {profile.api_key}", "Content-Type": "application/json"}
-
-    client = get_http_client()
-    response = await client.post(url, headers=headers, json=payload, timeout=profile.timeout_seconds)
-    response.raise_for_status()
-    data = response.json()
+    data = await post_chat_completion(
+        profile,
+        payload,
+        client=get_http_client(),
+        feature=feature,
+    )
     return _message_content_text(data["choices"][0]["message"].get("content"))
 
 

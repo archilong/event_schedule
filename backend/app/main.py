@@ -19,8 +19,10 @@ from sqlalchemy.orm import aliased
 from sqlmodel import Session, col, select
 
 from app.db import acquire_sqlite_write_lock, engine, flush_runtime_sqlite_persistence, get_session, init_db
-from app.models import AdminSession, AuthSession, ButlerChange, ButlerConversation, ButlerGeneratedFile, ButlerMessage, ButlerTurn, Event, EventStatus, ExtractionJob, ExtractionMethod, FreeModelConfig, KnowledgeCard, KnowledgeChunk, ModelProfile, Note, NoteAsset, NoteRevision, Priority, Source, SourceType, Tag, User, new_id, utc_now
+from app.models import AIQuotaPeriod, AIQuotaReservation, AIUsageLog, AdminSession, AuthSession, ButlerChange, ButlerConversation, ButlerGeneratedFile, ButlerMessage, ButlerTurn, Event, EventStatus, ExtractionJob, ExtractionMethod, FreeModelConfig, KnowledgeCard, KnowledgeChunk, ModelProfile, Note, NoteAsset, NoteRevision, Priority, Source, SourceType, Tag, User, new_id, utc_now
 from app.schemas import (
+    AIUsageClearRead,
+    AIUsageSummaryRead,
     AdminFreeModelCreate,
     AdminFreeModelRead,
     AdminFreeModelUpdate,
@@ -79,6 +81,7 @@ from app.schemas import (
 from app.seed import normalize_free_model_defaults, seed_defaults, seed_user_workspace, sync_free_models_for_all_users
 from app.serializers import read_event, read_free_model, read_profile, read_source, read_tag
 from app.services.ai import extract_events_from_image_with_llm, extract_events_with_llm, extract_events_with_profile, get_default_profile, transcribe_audio_with_llm
+from app.services.ai_usage import clear_ai_usage_logs, get_ai_usage_summary
 from app.services.asr import transcribe_audio
 from app.services.backup import run_backup_once, start_backup_scheduler
 from app.services.documents import extract_text_from_file
@@ -95,6 +98,7 @@ from app.services.notes import (
     refresh_note_knowledge_index,
     refresh_note_knowledge_with_ai,
     sanitize_note_html,
+    schedule_note_knowledge_refresh,
     search_knowledge,
 )
 from app.services.page_assistant import (
@@ -134,7 +138,7 @@ def _optional_regex(value: str) -> str | None:
     stripped = value.strip()
     return stripped or None
 
-app = FastAPI(title="事件管家 API", version="0.0.13")
+app = FastAPI(title="事件管家 API", version="0.0.14")
 
 app.add_middleware(
     CORSMiddleware,
@@ -340,6 +344,27 @@ def update_user_preferences(
     session.add(user)
     session.commit()
     return UserPreferencesRead(knowledge_auto_refine=bool(user.knowledge_auto_refine))
+
+
+@app.get("/ai-usage/summary", response_model=AIUsageSummaryRead)
+def ai_usage_summary(
+    user: CurrentUser,
+    days: int = 30,
+    recent_limit: int = 30,
+) -> AIUsageSummaryRead:
+    return AIUsageSummaryRead.model_validate(
+        get_ai_usage_summary(
+            user.id,
+            days=days,
+            recent_limit=recent_limit,
+        )
+    )
+
+
+@app.delete("/ai-usage/logs", response_model=AIUsageClearRead)
+def delete_ai_usage_logs(user: CurrentUser) -> AIUsageClearRead:
+    deleted = clear_ai_usage_logs(user.id)
+    return AIUsageClearRead(status="deleted", deleted=deleted)
 
 
 @app.post("/auth/logout")
@@ -626,6 +651,9 @@ def admin_delete_user(user_id: str, session: SessionDep, admin: CurrentAdmin) ->
             pass
         session.delete(asset)
     for model in (
+        AIUsageLog,
+        AIQuotaReservation,
+        AIQuotaPeriod,
         KnowledgeChunk,
         KnowledgeCard,
         NoteRevision,
@@ -1659,6 +1687,7 @@ async def _execute_claimed_butler_turn(turn_id: str) -> None:
             notes=notes,
             knowledge=knowledge_chunks,
             page_context=page_context,
+            operation_id=turn.id,
         )
 
         knowledge_note_ids: list[str] = []
@@ -2776,7 +2805,7 @@ def create_note(
     session.commit()
     session.refresh(note)
     if note.knowledge_enabled and user.knowledge_auto_refine:
-        background_tasks.add_task(refresh_note_knowledge_with_ai, note.id, user.id)
+        background_tasks.add_task(schedule_note_knowledge_refresh, note.id, user.id)
     return read_note(note, card)
 
 
@@ -2830,7 +2859,7 @@ def update_note(
     session.commit()
     session.refresh(note)
     if note.knowledge_enabled and user.knowledge_auto_refine and knowledge_input_changed:
-        background_tasks.add_task(refresh_note_knowledge_with_ai, note.id, user.id)
+        background_tasks.add_task(schedule_note_knowledge_refresh, note.id, user.id)
     return read_note(note, card)
 
 
@@ -2891,7 +2920,7 @@ def restore_note_revision(
     session.commit()
     session.refresh(note)
     if note.knowledge_enabled and user.knowledge_auto_refine:
-        background_tasks.add_task(refresh_note_knowledge_with_ai, note.id, user.id)
+        background_tasks.add_task(schedule_note_knowledge_refresh, note.id, user.id)
     return read_note(note, card)
 
 
@@ -2988,7 +3017,7 @@ def rebuild_note_knowledge(
         raise HTTPException(status_code=400, detail="请先开启该笔记的知识库收录")
     card = refresh_note_knowledge_index(session, note)
     session.commit()
-    background_tasks.add_task(refresh_note_knowledge_with_ai, note.id, user.id, force=True)
+    background_tasks.add_task(schedule_note_knowledge_refresh, note.id, user.id, force=True)
     return read_note(note, card)
 
 

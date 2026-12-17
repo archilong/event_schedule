@@ -44,10 +44,14 @@ class Settings(BaseSettings):
     knowledge_embedding_model: str = ""
     knowledge_chunk_size: int = 520
     knowledge_chunk_overlap: int = 80
-    app_update_version: str = "0.0.13"
-    app_update_version_code: int = 20
+    ai_monthly_points: int = 1000
+    ai_tokens_per_point: int = 10_000
+    ai_usage_retention_days: int = 90
+    ai_quota_reservation_seconds: int = 600
+    app_update_version: str = "0.0.14"
+    app_update_version_code: int = 21
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.13：事件管家会话支持 Web/APP 跨端实时同步，发送消息后立即显示并可在服务端后台继续生成回复，支持失败重试、跨端未读提醒和多端并发操作；优化笔记页面的移动端布局与个人知识库展示。"
+    app_update_notes: str = "事件管家 0.0.14：新增 AI 用量明细与月度积分，每账户每月 1000 积分对应 1000 万 token，输入输出合并计算，积分用完自动停用 AI；同时减少重复上下文和工具结果、延迟合并知识库提炼并复用未变化内容，新增笔记分段读取与 AI 缓存命中记录。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

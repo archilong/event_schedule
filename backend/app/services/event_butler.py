@@ -11,11 +11,13 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Protocol, Sequence
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import httpx
 
 from app.models import ModelProfile
+from app.services.ai_usage import post_chat_completion
 from app.services.http_client import get_http_client
 
 
@@ -217,6 +219,105 @@ def build_event_context(
     )
 
 
+def _select_prompt_event_context(
+    context: EventContext,
+    question: str,
+    *,
+    limit: int = 8,
+) -> EventContext:
+    terms = _note_query_terms(question)
+    scored: list[tuple[float, int, dict[str, Any]]] = []
+    for index, event in enumerate(context.events):
+        haystack = " ".join(
+            str(value or "")
+            for value in (
+                event.get("title"),
+                event.get("notes"),
+                event.get("location"),
+                event.get("tag"),
+            )
+        ).casefold()
+        relevance = sum(2.0 for term in terms if term and term in haystack)
+        active = event.get("status") in {"pending", "in_progress"}
+        priority = {"urgent": 2.0, "high": 1.0}.get(str(event.get("priority") or ""), 0.0)
+        scored.append((relevance + (priority if active else 0), -index, event))
+    relevant = [event for score, _, event in sorted(scored, reverse=True) if score > 0][:limit]
+    selected: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for event in relevant:
+        event_id = str(event.get("id") or "")
+        if event_id and event_id not in seen:
+            selected.append(event)
+            seen.add(event_id)
+    for event in context.events:
+        if len(selected) >= limit:
+            break
+        if event.get("status") not in {"pending", "in_progress"}:
+            continue
+        event_id = str(event.get("id") or "")
+        if event_id and event_id not in seen:
+            selected.append(event)
+            seen.add(event_id)
+    selected.sort(key=lambda event: _event_sort_key(event, context.generated_at))
+    return EventContext(
+        user_id=context.user_id,
+        generated_at=context.generated_at,
+        timezone_name=context.timezone_name,
+        events=tuple(selected[:limit]),
+        summary=context.summary,
+        total_event_count=context.total_event_count,
+        truncated=context.truncated or len(selected) < len(context.events),
+    )
+
+
+def _rank_prompt_notes(
+    notes: Sequence[Mapping[str, Any]],
+    question: str,
+    *,
+    limit: int = 6,
+) -> list[Mapping[str, Any]]:
+    terms = _note_query_terms(question)
+
+    def score(item: tuple[int, Mapping[str, Any]]) -> tuple[float, int]:
+        index, note = item
+        haystack = " ".join(
+            [
+                str(note.get("title") or ""),
+                str(note.get("plain_text") or ""),
+                " ".join(str(tag) for tag in note.get("tags") or []),
+            ]
+        ).casefold()
+        relevance = sum(1.5 for term in terms if term and term in haystack)
+        return relevance + (0.5 if note.get("pinned") else 0.0), -index
+
+    ranked = [note for _, note in sorted(enumerate(notes), key=score, reverse=True)]
+    return ranked[:limit]
+
+
+def _rank_prompt_knowledge(
+    chunks: Sequence[Mapping[str, Any]],
+    question: str,
+    *,
+    excluded_note_ids: set[str] | None = None,
+    limit: int = 8,
+) -> list[Mapping[str, Any]]:
+    terms = _note_query_terms(question)
+    excluded = excluded_note_ids or set()
+    ranked: list[tuple[float, int, Mapping[str, Any]]] = []
+    for index, chunk in enumerate(chunks):
+        if str(chunk.get("note_id") or "") in excluded:
+            continue
+        haystack = " ".join(
+            str(chunk.get(key) or "")
+            for key in ("note_title", "heading_path", "chunk_text")
+        ).casefold()
+        relevance = sum(1.0 for term in terms if term and term in haystack)
+        if relevance <= 0:
+            continue
+        ranked.append((relevance, -index, chunk))
+    return [chunk for _, _, chunk in sorted(ranked, reverse=True)[:limit]]
+
+
 def build_conversation_messages(
     *,
     question: str,
@@ -307,11 +408,29 @@ class NoteOperationCollector:
             matches.append({**note, "plain_text": str(note.get("plain_text") or "")[:1_500]})
         return {"count": len(matches), "notes": matches[:limit], "truncated": len(matches) > limit}
 
-    def get_note_details(self, note_id: str) -> dict[str, Any]:
+    def get_note_details(
+        self,
+        note_id: str,
+        start_char: int = 0,
+        max_chars: int = 6_000,
+    ) -> dict[str, Any]:
         note = self._notes_by_id.get(note_id)
         if not note:
             raise EventToolError("未找到当前用户拥有的指定笔记。")
-        return {"note": note}
+        plain_text = str(note.get("plain_text") or "")
+        start = max(0, min(int(start_char or 0), max(0, len(plain_text) - 1)))
+        limit = max(500, min(int(max_chars or 6_000), 8_000))
+        excerpt = plain_text[start : start + limit]
+        return {
+            "note": {
+                **{key: value for key, value in note.items() if key != "plain_text"},
+                "plain_text": excerpt,
+                "start_char": start,
+                "returned_chars": len(excerpt),
+                "total_chars": len(plain_text),
+                "truncated": start + len(excerpt) < len(plain_text) or start > 0,
+            }
+        }
 
     def create_note(self, title: str, content_markdown: str) -> dict[str, Any]:
         clean_title = _safe_text(title, 200) or "未命名笔记"
@@ -678,8 +797,23 @@ class EventAnalysisToolkit:
             ),
             _function_schema(
                 "get_note_details",
-                "读取当前用户的一篇完整笔记，修改前必须先调用。",
-                {"note_id": {"type": "string"}},
+                "分段读取当前用户的一篇笔记，修改前必须先调用。优先只读取需要修改的片段。",
+                {
+                    "note_id": {"type": "string"},
+                    "start_char": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "default": 0,
+                        "description": "从正文第几个字符开始读取",
+                    },
+                    "max_chars": {
+                        "type": "integer",
+                        "minimum": 500,
+                        "maximum": 8000,
+                        "default": 6000,
+                        "description": "本次最多读取的字符数",
+                    },
+                },
                 required=("note_id",),
             ),
             _function_schema(
@@ -778,7 +912,11 @@ class EventAnalysisToolkit:
             note_id = _safe_text(args.get("note_id"), 80)
             if not note_id:
                 raise EventToolError("get_note_details 缺少 note_id。")
-            return self.note_operations.get_note_details(note_id)
+            return self.note_operations.get_note_details(
+                note_id,
+                start_char=_bounded_int(args.get("start_char"), default=0, minimum=0, maximum=1_000_000),
+                max_chars=_bounded_int(args.get("max_chars"), default=6_000, minimum=500, maximum=8_000),
+            )
         if name == "create_note":
             return self.note_operations.create_note(
                 title=str(args.get("title") or ""),
@@ -924,9 +1062,17 @@ class EventAnalysisToolkit:
             """Search the authenticated user's personal notes."""
             return toolkit.note_operations.search_notes(query, tag, limit)
 
-        def get_note_details(note_id: str) -> dict[str, Any]:
-            """Read a full personal note before modifying it."""
-            return toolkit.note_operations.get_note_details(note_id)
+        def get_note_details(
+            note_id: str,
+            start_char: int = 0,
+            max_chars: int = 6_000,
+        ) -> dict[str, Any]:
+            """Read a section of a personal note before modifying it."""
+            return toolkit.note_operations.get_note_details(
+                note_id,
+                start_char=start_char,
+                max_chars=max_chars,
+            )
 
         def create_note(title: str, content_markdown: str) -> dict[str, Any]:
             """Create a personal rich-text note from Markdown."""
@@ -962,12 +1108,16 @@ class EventButlerService:
         self,
         profile: ModelProfile,
         *,
-        prefer_deepagents: bool = True,
+        prefer_deepagents: bool | None = None,
         deep_agent_factory: DeepAgentFactory | None = None,
         max_tool_rounds: int = 5,
     ):
         self.profile = profile
-        self.prefer_deepagents = prefer_deepagents
+        self.prefer_deepagents = (
+            bool(deep_agent_factory is not None)
+            if prefer_deepagents is None
+            else prefer_deepagents
+        )
         self.deep_agent_factory = deep_agent_factory or _create_deepagents_runner
         if max_tool_rounds < 0 or max_tool_rounds > 8:
             raise ValueError("max_tool_rounds 必须在 0 到 8 之间。")
@@ -987,6 +1137,7 @@ class EventButlerService:
         notes: Iterable[Any] = (),
         knowledge: Iterable[Any] = (),
         page_context: Mapping[str, Any] | None = None,
+        operation_id: str | None = None,
     ) -> EventButlerReply:
         if self.profile.user_id != user_id:
             raise EventContextSecurityError("模型配置不属于当前用户。")
@@ -1002,6 +1153,7 @@ class EventButlerService:
             now=now,
             timezone_name=timezone_name,
         )
+        prompt_context = _select_prompt_event_context(context, question)
         raw_notes = list(notes)
         raw_knowledge = list(knowledge)
         for note in raw_notes:
@@ -1011,21 +1163,32 @@ class EventButlerService:
         note_snapshots = [_sanitize_note(note) for note in raw_notes[:80]]
         knowledge_snapshots = [_sanitize_knowledge_chunk(chunk) for chunk in raw_knowledge[:1000]]
         note_operations = NoteOperationCollector(note_snapshots, knowledge_snapshots)
+        selected_prompt_notes = _rank_prompt_notes(note_snapshots, question)[:6]
+        selected_note_ids = {
+            str(note.get("id") or "")
+            for note in selected_prompt_notes
+        }
         prompt_notes = [
             {
                 **{key: value for key, value in note.items() if key != "plain_text"},
-                "excerpt": note["plain_text"][:600],
+                "excerpt": note["plain_text"][:260],
             }
-            for note in note_snapshots[:60]
+            for note in selected_prompt_notes
         ]
         prompt_knowledge = [
-            {**chunk, "chunk_text": chunk["chunk_text"][:800]}
-            for chunk in knowledge_snapshots[:80]
+            {**chunk, "chunk_text": chunk["chunk_text"][:360]}
+            for chunk in _rank_prompt_knowledge(
+                knowledge_snapshots,
+                question,
+                excluded_note_ids=selected_note_ids,
+            )[:8]
         ]
+        clean_operation_id = operation_id or uuid4().hex
         messages = build_conversation_messages(
             question=question,
-            context=context,
+            context=prompt_context,
             history=history,
+            max_history_messages=8,
             image_data_urls=image_data_urls,
             notes=prompt_notes,
             knowledge=prompt_knowledge,
@@ -1064,7 +1227,11 @@ class EventButlerService:
                     # Optional agent integrations must not take down the compatible path.
                     fallback_warnings.append("deepagents 运行失败，已回退到兼容工具调用模式。")
 
-        content, tool_calls = await self._chat_openai_compatible(messages, toolkit)
+        content, tool_calls = await self._chat_openai_compatible(
+            messages,
+            toolkit,
+            operation_id=clean_operation_id,
+        )
         return EventButlerReply(
             content=content,
             engine="openai_compatible",
@@ -1080,21 +1247,18 @@ class EventButlerService:
         self,
         messages: list[dict[str, Any]],
         toolkit: EventAnalysisToolkit,
+        *,
+        operation_id: str,
     ) -> tuple[str, list[str]]:
         conversation = list(messages)
         called_tools: list[str] = []
-        url = self.profile.base_url.rstrip("/") + "/chat/completions"
-        headers = {
-            "Authorization": f"Bearer {self.profile.api_key}",
-            "Content-Type": "application/json",
-        }
-
         client = get_http_client()
         for round_index in range(self.max_tool_rounds + 1):
             payload: dict[str, Any] = {
                 "model": self.profile.model_id,
                 "messages": conversation,
                 "temperature": self.profile.temperature,
+                "max_tokens": 6_144,
                 "tools": toolkit.schemas(),
                 "tool_choice": "auto",
             }
@@ -1105,14 +1269,15 @@ class EventButlerService:
                 payload["thinking"] = {"type": "disabled"}
 
             try:
-                response = await client.post(
-                    url,
-                    headers=headers,
-                    json=payload,
-                    timeout=self.profile.timeout_seconds,
+                response_json = await post_chat_completion(
+                    self.profile,
+                    payload,
+                    client=client,
+                    feature="event_butler",
+                    operation_id=operation_id,
+                    request_index=round_index + 1,
                 )
-                response.raise_for_status()
-                message = response.json()["choices"][0]["message"]
+                message = response_json["choices"][0]["message"]
             except Exception as exc:
                 raise EventButlerModelError(f"事件管家模型调用失败：{_format_model_error(exc)}") from exc
 
@@ -1144,12 +1309,27 @@ class EventButlerService:
                 except Exception as exc:
                     result = {"error": str(exc)}
                 called_tools.append(name or "unknown")
+                serialized_result = json.dumps(
+                    result,
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )
+                if len(serialized_result) > 12_000:
+                    serialized_result = json.dumps(
+                        {
+                            "truncated": True,
+                            "preview": serialized_result[:6_000],
+                            "message": "工具结果过长，已截断。请缩小查询范围后重试。",
+                        },
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    )
                 conversation.append(
                     {
                         "role": "tool",
                         "tool_call_id": call_id,
                         "name": name,
-                        "content": json.dumps(result, ensure_ascii=False, separators=(",", ":")),
+                        "content": serialized_result,
                     }
                 )
         raise EventButlerModelError("事件管家模型调用未完成。")
@@ -1231,7 +1411,7 @@ def _sanitize_note(note: Any) -> dict[str, Any]:
     return {
         "id": note_id,
         "title": _safe_text(_read_value(note, "title"), 200) or "未命名笔记",
-        "plain_text": _safe_text(_read_value(note, "plain_text"), 12_000),
+        "plain_text": _safe_text(_read_value(note, "plain_text"), 60_000),
         "tags": [_safe_text(item, 40) for item in tags[:12] if _safe_text(item, 40)]
         if isinstance(tags, list)
         else [],
