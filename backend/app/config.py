@@ -41,10 +41,10 @@ class Settings(BaseSettings):
     asr_model_path: str = "models/vosk-model-small-cn-0.22"
     admin_username: str = "admin"
     admin_password: str = ""
-    app_update_version: str = "1.6.8"
-    app_update_version_code: int = 15
+    app_update_version: str = "1.6.9"
+    app_update_version_code: int = 16
     app_update_apk_url: str = ""
-    app_update_notes: str = "优化 SQLite 写入与上传限制，修复状态刷新和统计一致性；事件管家缓存迁移至 IndexedDB；页面按需加载并减少无效渲染；升级安全依赖。"
+    app_update_notes: str = "修复从其他页面切换到事件管家时图标短暂消失的问题；事件管家改为主包即时加载，事件与设置页面继续按需加载。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

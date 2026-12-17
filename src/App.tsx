@@ -33,6 +33,7 @@ import { createPortal } from "react-dom";
 import { API_REQUEST_ACTIVITY_EVENT, api, getStoredAuthUser, hasApiToken, isAuthError, setApiToken } from "./api";
 import { AppleSegmentSelect, AppleSelect, type ApplePickerOption } from "./components/ApplePicker";
 import { ButlerIcon } from "./components/ButlerIcon";
+import { ButlerModule as ButlerModuleComponent } from "./components/ButlerModule";
 import type { SettingsSection } from "./components/SettingsModule";
 import { loadSourceImageBlob } from "./sourceImageCache";
 import type { AuthUser, EventItem, ModelProfile, Priority, Source, Stats, Tag } from "./types";
@@ -46,7 +47,7 @@ import {
   saveLocalEventReminder,
 } from "./utils/appHelpers";
 
-const ButlerModule = memo(lazy(() => import("./components/ButlerModule").then((module) => ({ default: module.ButlerModule }))));
+const ButlerModule = memo(ButlerModuleComponent);
 const EventsModule = lazy(() => import("./components/EventsModule").then((module) => ({ default: module.EventsModule })));
 const SettingsModule = lazy(() => import("./components/SettingsModule").then((module) => ({ default: module.SettingsModule })));
 
