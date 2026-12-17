@@ -121,6 +121,44 @@ export interface ButlerChatResponse {
   updated_notes?: NoteItem[];
 }
 
+export interface PageAssistantTask {
+  task_id: string;
+  skill: string;
+  title: string;
+  label: string;
+  expires_in_seconds: number;
+}
+
+export type PageAssistantStreamEvent =
+  | {
+      type: "task.started";
+      task_id: string;
+      skill: string;
+      label: string;
+    }
+  | {
+      type: "status";
+      tool?: string;
+      level?: "error";
+      message: string;
+    }
+  | {
+      type: "resource.updated";
+      resource_type: "note" | "event";
+      action: "created" | "updated";
+      summary: string;
+      resource: NoteItem | EventItem;
+    }
+  | {
+      type: "task.completed";
+      message: string;
+      tools?: string[];
+    }
+  | {
+      type: "task.error";
+      message: string;
+    };
+
 export interface NoteItem {
   id: string;
   title: string;

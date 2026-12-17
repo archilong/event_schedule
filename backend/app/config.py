@@ -44,10 +44,10 @@ class Settings(BaseSettings):
     knowledge_embedding_model: str = ""
     knowledge_chunk_size: int = 520
     knowledge_chunk_overlap: int = 80
-    app_update_version: str = "0.0.10"
-    app_update_version_code: int = 17
+    app_update_version: str = "0.0.11"
+    app_update_version_code: int = 18
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.10：新增富文本笔记与图片、个人知识库、全局悬浮 AI 助手、通知栏常驻待办，修复提醒震动与 APP 底栏切换闪烁。"
+    app_update_notes: str = "事件管家 0.0.11：悬浮 AI 改为页面级临时任务，不保留历史会话；底部非模态任务窗实时显示修改结果；事件管家页不再显示悬浮助手；按当前页面限制 AI 操作并增加执行约束。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

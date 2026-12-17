@@ -1,5 +1,6 @@
 import base64
 from datetime import datetime, timezone
+import json
 from pathlib import Path
 import re
 import secrets
@@ -9,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from sqlmodel import Session, col, select
 
@@ -58,6 +59,9 @@ from app.schemas import (
     NoteRead,
     NoteRevisionRead,
     NoteUpdate,
+    PageAssistantMessageCreate,
+    PageAssistantTaskCreate,
+    PageAssistantTaskRead,
     SourceRead,
     StatsRead,
     TagCreate,
@@ -87,6 +91,16 @@ from app.services.notes import (
     sanitize_note_html,
     search_knowledge,
 )
+from app.services.page_assistant import (
+    PAGE_SKILLS,
+    PAGE_TASK_STORE,
+    PAGE_TASK_TTL_SECONDS,
+    PageAssistantError,
+    PageAssistantModelError,
+    PageAssistantRunner,
+    PageAssistantTaskNotFound,
+    create_ephemeral_page_task,
+)
 from app.utils import dumps_json, ensure_aware, loads_json, urgency_for, hash_password, verify_password
 from app.config import get_settings
 
@@ -105,7 +119,7 @@ def _optional_regex(value: str) -> str | None:
     stripped = value.strip()
     return stripped or None
 
-app = FastAPI(title="事件管家 API", version="0.0.10")
+app = FastAPI(title="事件管家 API", version="0.0.11")
 
 app.add_middleware(
     CORSMiddleware,
@@ -615,6 +629,82 @@ def admin_delete_user(user_id: str, session: SessionDep, admin: CurrentAdmin) ->
 @app.get("/event-butler/suggestions", response_model=ButlerSuggestionsRead)
 def event_butler_suggestions(user: CurrentUser) -> ButlerSuggestionsRead:
     return ButlerSuggestionsRead(questions=list(DEFAULT_SUGGESTED_QUESTIONS))
+
+
+@app.post("/page-assistant/tasks", response_model=PageAssistantTaskRead)
+def create_page_assistant_task(
+    payload: PageAssistantTaskCreate,
+    session: SessionDep,
+    user: CurrentUser,
+) -> PageAssistantTaskRead:
+    try:
+        task = create_ephemeral_page_task(
+            PAGE_TASK_STORE,
+            session,
+            user_id=user.id,
+            view=payload.view,
+            page_kind=payload.page_kind,
+            resource_id=payload.resource_id,
+            page_label=payload.page_label,
+            visible_event_ids=payload.visible_event_ids,
+            scope_to_visible_events=payload.scope_to_visible_events,
+        )
+    except PageAssistantError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    skill = PAGE_SKILLS[task.skill_id]
+    return PageAssistantTaskRead(
+        task_id=task.id,
+        skill=skill.id,
+        title=skill.title,
+        label=task.page_label,
+        expires_in_seconds=PAGE_TASK_TTL_SECONDS,
+    )
+
+
+@app.delete("/page-assistant/tasks/{task_id}")
+def delete_page_assistant_task(task_id: str, user: CurrentUser) -> dict[str, str]:
+    PAGE_TASK_STORE.delete(user.id, task_id)
+    return {"status": "deleted"}
+
+
+@app.post("/page-assistant/tasks/{task_id}/messages")
+async def send_page_assistant_message(
+    task_id: str,
+    payload: PageAssistantMessageCreate,
+    request: Request,
+    session: SessionDep,
+    user: CurrentUser,
+) -> StreamingResponse:
+    try:
+        task = PAGE_TASK_STORE.get(user.id, task_id)
+    except PageAssistantTaskNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    profile = get_default_profile(session, user.id, payload.model_profile_id)
+    if not profile:
+        raise HTTPException(status_code=400, detail="没有可用的对话模型")
+    if not profile.api_key or not profile.supports_text:
+        raise HTTPException(status_code=400, detail="当前模型未配置可用的文本对话能力")
+    runner = PageAssistantRunner(profile)
+
+    async def event_stream():
+        async for event in runner.stream(
+            session=session,
+            task=task,
+            question=payload.content,
+            is_disconnected=request.is_disconnected,
+        ):
+            if await request.is_disconnected():
+                break
+            yield json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n"
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="application/x-ndjson",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @app.get("/event-butler/conversations", response_model=list[ButlerConversationRead])

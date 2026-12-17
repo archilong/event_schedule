@@ -1532,3 +1532,330 @@ button.nav-item.active.async-button-pending::after {
     color: var(--blue) !important;
   }
 }
+
+.page-ai-layer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 1600;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 0 10px calc(10px + env(safe-area-inset-bottom));
+  pointer-events: none;
+}
+
+.page-ai-sheet {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: min(720px, 100%);
+  min-height: 220px;
+  max-height: 52dvh;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.56);
+  border-radius: 24px 24px 20px 20px;
+  color: var(--ink);
+  background: rgba(247, 249, 253, 0.8);
+  box-shadow: 0 22px 58px rgba(10, 22, 48, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.72);
+  backdrop-filter: blur(24px) saturate(160%);
+  pointer-events: auto;
+  animation: page-ai-sheet-in 190ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+:root[data-theme="deep"] .page-ai-sheet {
+  border-color: rgba(255, 255, 255, 0.16);
+  background: rgba(24, 27, 36, 0.82);
+  box-shadow: 0 22px 58px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+@keyframes page-ai-sheet-in {
+  from { opacity: 0; transform: translateY(22px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.page-ai-drag-handle {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 100%;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  touch-action: none;
+  cursor: ns-resize;
+}
+
+.page-ai-drag-handle span {
+  width: 42px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(108, 118, 140, 0.36);
+}
+
+.page-ai-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 0 0 auto;
+  padding: 2px 14px 10px;
+  border-bottom: 1px solid rgba(120, 130, 150, 0.14);
+}
+
+.page-ai-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.page-ai-title > div {
+  display: flex;
+  flex-direction: column;
+}
+
+.page-ai-title strong {
+  font-size: 12px;
+}
+
+.page-ai-title span {
+  color: var(--muted);
+  font-size: 9px;
+}
+
+.page-ai-context {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 230px;
+  margin-left: auto;
+  padding: 4px 8px;
+  overflow: hidden;
+  border: 1px solid rgba(120, 130, 150, 0.16);
+  border-radius: 999px;
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.32);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:root[data-theme="deep"] .page-ai-context {
+  border-color: rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.page-ai-close {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: var(--muted);
+  background: transparent;
+}
+
+.page-ai-close:hover {
+  color: var(--ink);
+  background: rgba(120, 130, 150, 0.14);
+}
+
+.page-ai-content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  padding: 10px 14px 6px;
+  overflow: auto;
+}
+
+.page-ai-empty {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  flex-direction: column;
+  justify-content: center;
+  gap: 10px;
+  text-align: center;
+}
+
+.page-ai-empty p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.page-ai-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+
+.page-ai-suggestions button {
+  padding: 6px 10px;
+  border: 1px solid rgba(120, 130, 150, 0.18);
+  border-radius: 999px;
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.36);
+  font-size: 10px;
+}
+
+:root[data-theme="deep"] .page-ai-suggestions button {
+  border-color: rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.page-ai-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.page-ai-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 9px;
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.3);
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+:root[data-theme="deep"] .page-ai-step {
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.page-ai-step svg {
+  flex: 0 0 auto;
+  margin-top: 1px;
+}
+
+.page-ai-step.success {
+  color: #24775a;
+}
+
+.page-ai-step.error,
+.page-ai-error {
+  color: var(--danger);
+}
+
+.page-ai-result {
+  padding: 9px 11px;
+  border: 1px solid rgba(0, 122, 255, 0.14);
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.4);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+
+:root[data-theme="deep"] .page-ai-result {
+  border-color: rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.page-ai-error {
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--danger-soft);
+  font-size: 10px;
+}
+
+.page-ai-composer {
+  display: flex;
+  align-items: flex-end;
+  gap: 7px;
+  flex: 0 0 auto;
+  margin: 4px 12px 12px;
+  padding: 7px 7px 7px 12px;
+  border: 1px solid rgba(120, 130, 150, 0.2);
+  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.58);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72);
+}
+
+:root[data-theme="deep"] .page-ai-composer {
+  border-color: rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.09);
+}
+
+.page-ai-composer textarea {
+  flex: 1;
+  min-width: 0;
+  min-height: 32px;
+  max-height: 86px;
+  padding: 6px 0;
+  resize: none;
+  border: 0;
+  outline: 0;
+  color: var(--ink);
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.page-ai-composer button {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: #fff;
+  background: linear-gradient(135deg, #2478e2, #735bd6);
+  box-shadow: 0 5px 16px rgba(54, 95, 200, 0.28);
+}
+
+.page-ai-composer button:disabled {
+  opacity: 0.38;
+}
+
+.note-rich-editor.is-ai-busy {
+  cursor: progress;
+}
+
+.note-title-input:disabled,
+.note-tags-input input:disabled,
+.note-format-tools button:disabled,
+.note-ai-tools button:disabled,
+.note-footer-toggle:disabled {
+  opacity: 0.56;
+  cursor: not-allowed;
+}
+
+@media (max-width: 640px) {
+  .page-ai-layer {
+    padding-right: 6px;
+    padding-left: 6px;
+  }
+
+  .page-ai-sheet {
+    border-radius: 22px 22px 16px 16px;
+  }
+
+  .page-ai-title span,
+  .page-ai-context {
+    display: none;
+  }
+
+  .page-ai-header {
+    padding-right: 10px;
+  }
+
+  .page-ai-close {
+    margin-left: auto;
+  }
+}

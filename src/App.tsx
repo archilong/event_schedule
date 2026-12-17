@@ -35,10 +35,12 @@ import { AppleSegmentSelect, AppleSelect, type ApplePickerOption } from "./compo
 import { ButlerIcon } from "./components/ButlerIcon";
 import { ButlerModule as ButlerModuleComponent } from "./components/ButlerModule";
 import { FloatingAssistant, type AssistantContext, type AssistantOpenRequest } from "./components/FloatingAssistant";
+import type { NotesPageAiBridge } from "./components/NotesModule";
 import type { ActiveNoteContext } from "./components/NotesModule";
+import type { EventsPageAiBridge } from "./components/EventsModule";
 import type { SettingsSection } from "./components/SettingsModule";
 import { loadSourceImageBlob } from "./sourceImageCache";
-import type { AuthUser, EventItem, ModelProfile, Priority, Source, Stats, Tag } from "./types";
+import type { AuthUser, EventItem, ModelProfile, NoteItem, Priority, Source, Stats, Tag } from "./types";
 import {
   dismissPermissionPromptForToday,
   hydrateEventReminder,
@@ -477,6 +479,9 @@ function App() {
   const [initialNoteId, setInitialNoteId] = useState<string | null>(null);
   const [activeNoteContext, setActiveNoteContext] = useState<ActiveNoteContext | null>(null);
   const [assistantRequest, setAssistantRequest] = useState<AssistantOpenRequest | null>(null);
+  const [assistantEditingNote, setAssistantEditingNote] = useState(false);
+  const notesAiBridgeRef = useRef<NotesPageAiBridge | null>(null);
+  const eventsAiBridgeRef = useRef<EventsPageAiBridge | null>(null);
   const [knowledgeAutoRefine, setKnowledgeAutoRefine] = useState(true);
   const eventsRef = useRef(events);
   const tagsRef = useRef(tags);
@@ -959,22 +964,87 @@ function App() {
     };
     return {
       view,
+      pageKind: view === "notes" ? activeNoteContext?.mode ?? "notes" : undefined,
       label: selectedEvent ? `事件：${selectedEvent.title}` : labels[view],
       note: view === "notes" ? activeNoteContext : null,
+      eventId: selectedEvent?.id ?? null,
       eventTitle: selectedEvent?.title ?? null,
     };
   }, [activeNoteContext, selectedEvent, view]);
 
   const openAssistant = useCallback((prompt?: string, autoSend = Boolean(prompt)) => {
+    if (view === "butler") return;
     setAssistantRequest({
       id: Date.now(),
       prompt,
       autoSend,
     });
-  }, []);
+  }, [view]);
+
+  useEffect(() => {
+    if (view === "butler") {
+      setAssistantRequest(null);
+      setAssistantEditingNote(false);
+    }
+  }, [view]);
+
+  const preparePageAssistantTask = useCallback(async () => {
+    if (view === "notes" && activeNoteContext) {
+      const bridge = notesAiBridgeRef.current;
+      const saved = bridge ? await bridge.flush() : true;
+      if (!saved) {
+        throw new Error("当前笔记尚未保存成功，请稍后再试。");
+      }
+      return {
+        view,
+        page_kind: activeNoteContext.mode,
+        resource_id: activeNoteContext.id,
+        page_label: activeNoteContext.title,
+        visible_event_ids: [] as string[],
+      };
+    }
+    if (view === "events" || view === "calendar" || view === "gantt") {
+      const visibleEventIds = view === "events"
+        ? eventsAiBridgeRef.current?.getVisibleEventIds() ?? events
+          .filter((event) => event.status !== "trashed")
+          .slice(0, 200)
+          .map((event) => event.id)
+        : events
+          .filter((event) => event.status !== "trashed")
+          .slice(0, 200)
+          .map((event) => event.id);
+      return {
+        view,
+        page_kind: null,
+        resource_id: selectedEvent?.id ?? null,
+        page_label: selectedEvent ? `事件：${selectedEvent.title}` : assistantContext.label,
+        visible_event_ids: visibleEventIds,
+        scope_to_visible_events: true,
+      };
+    }
+    return {
+      view,
+      page_kind: assistantContext.pageKind ?? null,
+      resource_id: null,
+      page_label: assistantContext.label,
+      visible_event_ids: [] as string[],
+    };
+  }, [activeNoteContext, assistantContext, events, selectedEvent, view]);
 
   const handleNotesChanged = useCallback(() => {
     setNotesRefreshToken((token) => token + 1);
+  }, []);
+
+  const handleAssistantNoteUpdated = useCallback((note: NoteItem) => {
+    notesAiBridgeRef.current?.applyNote(note);
+  }, []);
+
+  const handleAssistantNoteCreated = useCallback(() => {
+    setNotesRefreshToken((token) => token + 1);
+  }, []);
+
+  const handleAssistantTaskBusyChange = useCallback((busy: boolean) => {
+    setAssistantEditingNote(busy);
   }, []);
 
   const openView = useCallback((nextView: View) => {
@@ -1104,6 +1174,8 @@ function App() {
             <NotesModule
               refreshToken={notesRefreshToken}
               initialNoteId={initialNoteId}
+              aiBridgeRef={notesAiBridgeRef}
+              aiBusy={assistantEditingNote}
               onActiveNoteChange={setActiveNoteContext}
               onOpenAi={(prompt) => openAssistant(prompt, Boolean(prompt))}
               onNotesChanged={handleNotesChanged}
@@ -1112,6 +1184,7 @@ function App() {
           {view === "events" && (
             <EventsModule
               events={events}
+              aiBridgeRef={eventsAiBridgeRef}
               tags={activeTags}
               tagMap={tagMap}
               onEventCreated={upsertEvent}
@@ -1295,21 +1368,15 @@ function App() {
         />
       )}
       <FloatingAssistant
-        user={authUser}
         models={models}
         context={assistantContext}
         openRequest={assistantRequest}
-        onEventsCreated={upsertEvents}
-        onNotesChanged={handleNotesChanged}
-        onOpenNote={(noteId) => {
-          setInitialNoteId(noteId);
-          setSelectedEvent(null);
-          openView("notes");
-        }}
-        onOpenFull={() => {
-          setSelectedEvent(null);
-          openView("butler");
-        }}
+        backEventName={appBackEventName}
+        onPrepareTask={preparePageAssistantTask}
+        onNoteUpdated={handleAssistantNoteUpdated}
+        onNoteCreated={handleAssistantNoteCreated}
+        onEventUpdated={upsertEvent}
+        onTaskBusyChange={handleAssistantTaskBusyChange}
       />
     </div>
   );

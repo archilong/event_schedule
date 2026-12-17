@@ -1,28 +1,12 @@
-import {
-  ArrowUpRight,
-  Clock3,
-  FileText,
-  History,
-  Loader2,
-  Maximize2,
-  MessageSquarePlus,
-  Paperclip,
-  Send,
-  Sparkles,
-  X,
-} from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Check, Loader2, Send, Sparkles, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import { api } from "../api";
 import type {
-  AuthUser,
-  ButlerConversation,
-  ButlerMessage,
   EventItem,
   ModelProfile,
   NoteItem,
+  PageAssistantStreamEvent,
 } from "../types";
 import { resolveDefaultModel } from "../utils/appHelpers";
 import { ButlerAvatarOrb } from "./ButlerIcon";
@@ -30,8 +14,10 @@ import type { ActiveNoteContext } from "./NotesModule";
 
 export interface AssistantContext {
   view: string;
+  pageKind?: string;
   label: string;
   note?: ActiveNoteContext | null;
+  eventId?: string | null;
   eventTitle?: string | null;
 }
 
@@ -41,18 +27,45 @@ export interface AssistantOpenRequest {
   autoSend?: boolean;
 }
 
+export interface PreparedPageAssistantTask {
+  view: string;
+  page_kind?: string | null;
+  resource_id?: string | null;
+  page_label?: string;
+  visible_event_ids?: string[];
+  scope_to_visible_events?: boolean;
+}
+
 interface FloatingAssistantProps {
-  user: AuthUser;
   models: ModelProfile[];
   context: AssistantContext;
   openRequest: AssistantOpenRequest | null;
-  onEventsCreated: (events: EventItem[]) => void;
-  onNotesChanged: () => void;
-  onOpenNote: (noteId: string) => void;
-  onOpenFull: () => void;
+  backEventName: string;
+  onPrepareTask: () => Promise<PreparedPageAssistantTask>;
+  onNoteUpdated: (note: NoteItem) => void;
+  onNoteCreated: (note: NoteItem) => void;
+  onEventUpdated: (event: EventItem) => void;
+  onTaskBusyChange: (busy: boolean) => void;
+}
+
+interface TaskStep {
+  id: number;
+  kind: "working" | "success" | "error";
+  text: string;
 }
 
 const ORB_POSITION_KEY = "event_schedule_floating_ai_orb";
+const SHEET_MIN_HEIGHT = 220;
+const SHEET_MAX_VIEWPORT_RATIO = 0.52;
+
+function clampSheetHeight(value: number) {
+  const maximum = Math.max(SHEET_MIN_HEIGHT, Math.floor(window.innerHeight * SHEET_MAX_VIEWPORT_RATIO));
+  return Math.min(Math.max(SHEET_MIN_HEIGHT, value), maximum);
+}
+
+function initialSheetHeight() {
+  return clampSheetHeight(Math.max(260, window.innerHeight * 0.38));
+}
 
 function orbInitialPosition() {
   try {
@@ -75,164 +88,255 @@ function orbInitialPosition() {
   };
 }
 
-function formatMessageTime(value: string) {
-  const normalized = /(?:Z|[+-]\d{2}:\d{2})$/i.test(value) ? value : `${value}Z`;
-  const date = new Date(normalized);
-  if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+function suggestionsFor(context: AssistantContext) {
+  if (context.view === "notes" && context.pageKind === "knowledge") {
+    return ["总结知识库中的关键主题", "检索与当前主题相关的笔记"];
+  }
+  if (context.view === "notes") {
+    if (!context.note) return [];
+    return ["润色当前笔记", "总结并追加到当前笔记", "修改当前笔记标题"];
+  }
+  if (context.view === "events" || context.view === "calendar" || context.view === "gantt") {
+    return ["完成当前选中的事件", "把选中的事件改到明天", "在当前页面新建一个事件"];
+  }
+  if (context.view === "settings") {
+    return ["如何修改提醒设置？", "在哪里配置 AI 模型？"];
+  }
+  return [];
 }
 
 export function FloatingAssistant({
-  user,
   models,
   context,
   openRequest,
-  onEventsCreated,
-  onNotesChanged,
-  onOpenNote,
-  onOpenFull,
+  backEventName,
+  onPrepareTask,
+  onNoteUpdated,
+  onNoteCreated,
+  onEventUpdated,
+  onTaskBusyChange,
 }: FloatingAssistantProps) {
   const [open, setOpen] = useState(false);
-  const [conversations, setConversations] = useState<ButlerConversation[]>([]);
-  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
-  const [messages, setMessages] = useState<ButlerMessage[]>([]);
+  const [, setTaskId] = useState<string | null>(null);
+  const [taskLabel, setTaskLabel] = useState(context.label);
   const [input, setInput] = useState("");
-  const [files, setFiles] = useState<File[]>([]);
   const [sending, setSending] = useState(false);
-  const [loadingMessages, setLoadingMessages] = useState(false);
-  const [historyOpen, setHistoryOpen] = useState(false);
+  const [steps, setSteps] = useState<TaskStep[]>([]);
+  const [result, setResult] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [position, setPosition] = useState(orbInitialPosition);
-  const activeConversationRef = useRef<string | null>(null);
-  const conversationsRef = useRef<ButlerConversation[]>([]);
-  const messagesEndRef = useRef<HTMLDivElement | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const dragStateRef = useRef<{ startX: number; startY: number; originX: number; originY: number; moved: boolean } | null>(null);
+  const [sheetHeight, setSheetHeight] = useState(initialSheetHeight);
+  const [keyboardInset, setKeyboardInset] = useState(0);
+  const taskIdRef = useRef<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const sendingRef = useRef(false);
+  const stepSequenceRef = useRef(0);
+  const dragStateRef = useRef<{
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+    moved: boolean;
+  } | null>(null);
   const dragMovedRef = useRef(false);
-  activeConversationRef.current = activeConversationId;
-  conversationsRef.current = conversations;
+  const sheetDragRef = useRef<{ startY: number; startHeight: number } | null>(null);
+  const previousContextKeyRef = useRef("");
   const defaultModel = useMemo(() => resolveDefaultModel(models), [models]);
+  const contextKey = `${context.view}:${context.pageKind ?? ""}:${context.note?.id ?? ""}:${context.eventId ?? ""}`;
+  const isButler = context.view === "butler";
 
-  const scrollToBottom = () => {
-    window.requestAnimationFrame(() => messagesEndRef.current?.scrollIntoView({ block: "end" }));
-  };
-
-  useEffect(() => {
-    let cancelled = false;
-    void api.butlerConversations().then((items) => {
-      if (cancelled) return;
-      setConversations(items);
-      if (items[0]) {
-        setActiveConversationId(items[0].id);
-        activeConversationRef.current = items[0].id;
-      }
-    }).catch(() => undefined);
-    return () => {
-      cancelled = true;
+  const appendStep = useCallback((kind: TaskStep["kind"], text: string) => {
+    const clean = text.trim();
+    if (!clean) return;
+    stepSequenceRef.current += 1;
+    const next: TaskStep = {
+      id: stepSequenceRef.current,
+      kind,
+      text: clean.slice(0, 260),
     };
-  }, [user.id]);
+    setSteps((current) => [...current.slice(-9), next]);
+  }, []);
+
+  const clearTaskState = useCallback((deleteRemote = true) => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    const previousTaskId = taskIdRef.current;
+    taskIdRef.current = null;
+    if (deleteRemote && previousTaskId) {
+      void api.deletePageAssistantTask(previousTaskId).catch(() => undefined);
+    }
+    setTaskId(null);
+    setSteps([]);
+    setResult("");
+    setInput("");
+    setError(null);
+    setSending(false);
+    sendingRef.current = false;
+    onTaskBusyChange(false);
+  }, [onTaskBusyChange]);
+
+  const closeAssistant = useCallback(() => {
+    clearTaskState(true);
+    setOpen(false);
+  }, [clearTaskState]);
 
   useEffect(() => {
-    if (!open || !activeConversationId) return;
-    setLoadingMessages(true);
-    void api.butlerMessages(activeConversationId).then((items) => {
-      setMessages(items);
-      scrollToBottom();
-    }).catch((reason) => {
-      setError(reason instanceof Error ? reason.message : "加载对话失败");
-    }).finally(() => setLoadingMessages(false));
-  }, [open, activeConversationId]);
-
-  const ensureConversation = async (seed = "新对话") => {
-    if (activeConversationRef.current) return activeConversationRef.current;
-    const created = await api.createButlerConversation(seed.slice(0, 40) || "新对话");
-    activeConversationRef.current = created.id;
-    setActiveConversationId(created.id);
-    setConversations((current) => [created, ...current]);
-    setMessages([]);
-    return created.id;
-  };
-
-  const sendMessage = async (overrideText?: string, overrideFiles?: File[]) => {
-    const text = (overrideText ?? input).trim();
-    const outgoingFiles = overrideFiles ?? files;
-    if ((!text && outgoingFiles.length === 0) || sending) return;
-    setSending(true);
-    setError(null);
-    try {
-      const conversationId = await ensureConversation(text || outgoingFiles[0]?.name || "新对话");
-      const pageContext = {
-        view: context.view,
-        page_label: context.label,
-        active_note_id: context.note?.id ?? null,
-        active_note_title: context.note?.title ?? null,
-        active_note_excerpt: context.note?.plainText?.slice(0, 4000) ?? null,
-        selected_event_title: context.eventTitle ?? null,
-      };
-      const response = outgoingFiles.length
-        ? await api.sendButlerMessageWithFiles(conversationId, text, outgoingFiles, defaultModel?.id, pageContext)
-        : await api.sendButlerMessage(conversationId, text, defaultModel?.id, pageContext, context.note?.id);
-      setMessages((current) => [...current, response.user_message, response.assistant_message]);
-      setConversations((current) => [
-        response.conversation,
-        ...current.filter((item) => item.id !== response.conversation.id),
-      ]);
-      if (response.created_events?.length) onEventsCreated(response.created_events);
-      if (response.created_notes?.length || response.updated_notes?.length) onNotesChanged();
-      if (overrideText === undefined) setInput("");
-      if (overrideFiles === undefined) setFiles([]);
-      scrollToBottom();
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "发送失败，请稍后重试");
-    } finally {
-      setSending(false);
+    if (!previousContextKeyRef.current) {
+      previousContextKeyRef.current = contextKey;
+      return;
     }
-  };
-
-  useEffect(() => {
-    if (!openRequest) return;
-    setOpen(true);
-    setError(null);
-    if (openRequest.prompt) {
-      setInput(openRequest.prompt);
-      if (openRequest.autoSend) void sendMessage(openRequest.prompt, []);
-    }
-  }, [openRequest?.id]);
+    if (previousContextKeyRef.current === contextKey) return;
+    previousContextKeyRef.current = contextKey;
+    if (open) closeAssistant();
+  }, [closeAssistant, contextKey, open]);
 
   useEffect(() => {
     if (!open) return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !sending) setOpen(false);
+      if (event.key === "Escape") closeAssistant();
+    };
+    const onBack = (event: Event) => {
+      if (event.cancelable) event.preventDefault();
+      if (typeof event.stopImmediatePropagation === "function") event.stopImmediatePropagation();
+      closeAssistant();
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, sending]);
+    window.addEventListener(backEventName, onBack, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener(backEventName, onBack, true);
+    };
+  }, [backEventName, closeAssistant, open]);
 
-  const startNewConversation = () => {
-    activeConversationRef.current = null;
-    setActiveConversationId(null);
-    setMessages([]);
-    setInput("");
-    setFiles([]);
-    setHistoryOpen(false);
-    setError(null);
+  useEffect(() => {
+    const visualViewport = window.visualViewport;
+    const updateKeyboardInset = () => {
+      if (!visualViewport) {
+        setKeyboardInset(0);
+        return;
+      }
+      setKeyboardInset(Math.max(0, window.innerHeight - visualViewport.height - visualViewport.offsetTop));
+    };
+    const updateSheetSize = () => setSheetHeight((current) => clampSheetHeight(current));
+    visualViewport?.addEventListener("resize", updateKeyboardInset);
+    visualViewport?.addEventListener("scroll", updateKeyboardInset);
+    window.addEventListener("resize", updateSheetSize);
+    return () => {
+      visualViewport?.removeEventListener("resize", updateKeyboardInset);
+      visualViewport?.removeEventListener("scroll", updateKeyboardInset);
+      window.removeEventListener("resize", updateSheetSize);
+    };
+  }, []);
+
+  useEffect(() => () => {
+    abortRef.current?.abort();
+    const previousTaskId = taskIdRef.current;
+    if (previousTaskId) void api.deletePageAssistantTask(previousTaskId).catch(() => undefined);
+    onTaskBusyChange(false);
+  }, [onTaskBusyChange]);
+
+  const ensureTask = async () => {
+    if (taskIdRef.current) return taskIdRef.current;
+    const prepared = await onPrepareTask();
+    const created = await api.createPageAssistantTask(prepared);
+    taskIdRef.current = created.task_id;
+    setTaskId(created.task_id);
+    setTaskLabel(created.label);
+    return created.task_id;
   };
 
-  const openConversation = (conversation: ButlerConversation) => {
-    setActiveConversationId(conversation.id);
-    activeConversationRef.current = conversation.id;
-    setHistoryOpen(false);
-  };
-
-  const deleteConversation = async (conversation: ButlerConversation) => {
-    try {
-      await api.deleteButlerConversation(conversation.id);
-      setConversations((current) => current.filter((item) => item.id !== conversation.id));
-      if (activeConversationRef.current === conversation.id) startNewConversation();
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "删除对话失败");
+  const handleStreamEvent = useCallback((event: PageAssistantStreamEvent) => {
+    if (event.type === "task.started") {
+      setTaskLabel(event.label);
+      return;
     }
-  };
+    if (event.type === "status") {
+      appendStep(event.level === "error" ? "error" : "working", event.message);
+      return;
+    }
+    if (event.type === "resource.updated") {
+      appendStep("success", event.summary);
+      if (event.resource_type === "note") {
+        const note = event.resource as NoteItem;
+        if (event.action === "created") onNoteCreated(note);
+        else onNoteUpdated(note);
+      } else {
+        onEventUpdated(event.resource as EventItem);
+      }
+      return;
+    }
+    if (event.type === "task.completed") {
+      setSteps((current) => current.map((step) => step.kind === "working" ? { ...step, kind: "success" } : step));
+      setResult(event.message);
+      return;
+    }
+    if (event.type === "task.error") {
+      setSteps((current) => current.map((step) => step.kind === "working" ? { ...step, kind: "error" } : step));
+      setError(event.message);
+    }
+  }, [appendStep, onEventUpdated, onNoteCreated, onNoteUpdated]);
+
+  const sendMessage = useCallback(async (overrideText?: string) => {
+    const text = (overrideText ?? input).trim();
+    if (!text || sendingRef.current) return;
+    sendingRef.current = true;
+    setSending(true);
+    setError(null);
+    setResult("");
+    setSteps([]);
+    onTaskBusyChange(true);
+    const controller = new AbortController();
+    abortRef.current = controller;
+    let terminal = false;
+    try {
+      const activeTaskId = await ensureTask();
+      await api.streamPageAssistantMessage(
+        activeTaskId,
+        text,
+        defaultModel?.id,
+        (event) => {
+          if (event.type === "task.completed" || event.type === "task.error") terminal = true;
+          handleStreamEvent(event);
+        },
+        controller.signal,
+      );
+      if (!terminal && !controller.signal.aborted) {
+        setError("任务提前结束，请重试。");
+      }
+      if (!overrideText && !controller.signal.aborted) setInput("");
+    } catch (reason) {
+      if (!(reason instanceof DOMException && reason.name === "AbortError")) {
+        const message = reason instanceof Error ? reason.message : "页面助手执行失败";
+        setError(message);
+        if (message.includes("临时任务已结束")) {
+          taskIdRef.current = null;
+          setTaskId(null);
+        }
+      }
+    } finally {
+      if (abortRef.current === controller) abortRef.current = null;
+      if (!controller.signal.aborted) {
+        sendingRef.current = false;
+        setSending(false);
+        onTaskBusyChange(false);
+      }
+    }
+  }, [defaultModel?.id, handleStreamEvent, input, onTaskBusyChange]);
+
+  useEffect(() => {
+    if (!openRequest || isButler) return;
+    if (open) clearTaskState(true);
+    setOpen(true);
+    setTaskLabel(context.label);
+    if (openRequest.prompt) {
+      if (openRequest.autoSend) {
+        setInput("");
+        void sendMessage(openRequest.prompt);
+      } else {
+        setInput(openRequest.prompt);
+      }
+    }
+  }, [openRequest?.id]);
 
   const onOrbPointerDown = (event: React.PointerEvent<HTMLButtonElement>) => {
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -276,9 +380,24 @@ export function FloatingAssistant({
     });
   };
 
-  const suggestions = context.note
-    ? ["总结这篇笔记的核心观点", "润色并优化这篇笔记", "从这篇笔记提取待办"]
-    : ["今天最紧急的事是什么？", "帮我规划今天", "总结我的个人知识库"];
+  const onSheetHandlePointerDown = (event: React.PointerEvent<HTMLButtonElement>) => {
+    event.currentTarget.setPointerCapture(event.pointerId);
+    sheetDragRef.current = { startY: event.clientY, startHeight: sheetHeight };
+  };
+
+  const onSheetHandlePointerMove = (event: React.PointerEvent<HTMLButtonElement>) => {
+    const drag = sheetDragRef.current;
+    if (!drag) return;
+    setSheetHeight(clampSheetHeight(drag.startHeight + drag.startY - event.clientY));
+  };
+
+  const onSheetHandlePointerUp = () => {
+    sheetDragRef.current = null;
+  };
+
+  if (isButler) return null;
+
+  const suggestions = suggestionsFor(context);
 
   return (
     <>
@@ -294,10 +413,15 @@ export function FloatingAssistant({
             dragMovedRef.current = false;
             return;
           }
-          setOpen((value) => !value);
+          if (open) closeAssistant();
+          else {
+            clearTaskState(true);
+            setTaskLabel(context.label);
+            setOpen(true);
+          }
         }}
-        aria-label="唤起 AI 助手"
-        title="AI 助手（可拖动）"
+        aria-label="唤起页面临时任务助手"
+        title="页面临时任务助手（可拖动）"
       >
         <ButlerAvatarOrb size={52} />
         <span className="floating-ai-orb-halo" />
@@ -305,157 +429,97 @@ export function FloatingAssistant({
 
       {open && createPortal(
         <div
-          className="floating-ai-layer"
-          role="dialog"
-          aria-modal="true"
-          aria-label="AI 助手"
-          onClick={() => {
-            if (!sending) setOpen(false);
-          }}
+          className="page-ai-layer"
+          style={{ bottom: keyboardInset }}
         >
-          <section className="floating-ai-panel" onClick={(event) => event.stopPropagation()}>
-            <div className="floating-ai-border" aria-hidden="true" />
-            <header className="floating-ai-header">
-              <div className="floating-ai-identity">
-                <ButlerAvatarOrb size={34} />
+          <section
+            className="page-ai-sheet"
+            style={{ height: sheetHeight }}
+            aria-label="页面临时任务助手"
+          >
+            <button
+              className="page-ai-drag-handle"
+              aria-label="拖动调整高度"
+              onPointerDown={onSheetHandlePointerDown}
+              onPointerMove={onSheetHandlePointerMove}
+              onPointerUp={onSheetHandlePointerUp}
+              onPointerCancel={onSheetHandlePointerUp}
+            >
+              <span />
+            </button>
+
+            <header className="page-ai-header">
+              <div className="page-ai-title">
+                <ButlerAvatarOrb size={28} />
                 <div>
-                  <strong>事件管家 AI</strong>
-                  <span>随时可问，也能直接修改笔记</span>
+                  <strong>页面临时任务</strong>
+                  <span>关闭后清空，不保留会话</span>
                 </div>
               </div>
-              <div className="floating-ai-context">
-                <Sparkles size={13} />
-                {context.note ? `当前笔记：${context.note.title}` : context.label}
+              <div className="page-ai-context" title={taskLabel}>
+                <Sparkles size={12} />
+                {taskLabel}
               </div>
-              <div className="floating-ai-header-actions">
-                <button title="历史会话" onClick={() => setHistoryOpen((value) => !value)}><History size={18} /></button>
-                <button title="新建对话" onClick={startNewConversation}><MessageSquarePlus size={18} /></button>
-                <button title="完整模式" onClick={() => {
-                  setOpen(false);
-                  onOpenFull();
-                }}><Maximize2 size={18} /></button>
-                <button title="关闭" onClick={() => !sending && setOpen(false)}><X size={19} /></button>
-              </div>
+              <button className="page-ai-close" title="关闭并取消" onClick={closeAssistant}>
+                <X size={18} />
+              </button>
             </header>
 
-            <div className="floating-ai-body">
-              {historyOpen && (
-                <aside className="floating-ai-history">
-                  <div className="floating-ai-history-head">
-                    <strong>历史会话</strong>
-                    <span>{conversations.length} 个</span>
-                  </div>
-                  {conversations.map((conversation) => (
-                    <div
-                      key={conversation.id}
-                      className={conversation.id === activeConversationId ? "active" : ""}
-                    >
-                      <button onClick={() => openConversation(conversation)}>
-                        <strong>{conversation.title}</strong>
-                        <span>{formatMessageTime(conversation.updated_at)}</span>
-                      </button>
-                      <button className="delete" title="删除会话" onClick={() => void deleteConversation(conversation)}><X size={14} /></button>
+            <div className="page-ai-content">
+              {steps.length > 0 && (
+                <div className="page-ai-steps" aria-live="polite">
+                  {steps.map((step) => (
+                    <div key={step.id} className={`page-ai-step ${step.kind}`}>
+                      {step.kind === "working"
+                        ? <Loader2 className="spin" size={13} />
+                        : step.kind === "success"
+                          ? <Check size={13} />
+                          : <X size={13} />}
+                      <span>{step.text}</span>
                     </div>
                   ))}
-                  {conversations.length === 0 && <p>还没有历史会话</p>}
-                </aside>
+                </div>
               )}
 
-              <div className="floating-ai-conversation">
-                <div className="floating-ai-messages">
-                  {loadingMessages ? (
-                    <div className="floating-ai-loading"><Loader2 className="spin" size={18} /> 正在加载对话</div>
-                  ) : messages.length === 0 ? (
-                    <div className="floating-ai-welcome">
-                      <ButlerAvatarOrb size={64} />
-                      <h3>有什么可以帮你？</h3>
-                      <p>{context.note ? `我正在读取《${context.note.title}》的上下文。` : "可以聊待办、笔记和个人知识库。"}</p>
-                      <div className="floating-ai-suggestions">
-                        {suggestions.map((suggestion) => (
-                          <button key={suggestion} onClick={() => setInput(suggestion)}>{suggestion}</button>
-                        ))}
-                      </div>
-                    </div>
-                  ) : messages.map((message) => (
-                    <article key={message.id} className={`floating-ai-message ${message.role}`}>
-                      <div className="floating-ai-bubble">
-                        {message.role === "assistant" ? (
-                          <ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown>
-                        ) : <p>{message.content}</p>}
-                        {message.attachments?.map((attachment) => (
-                          <span className="floating-ai-attachment" key={`${message.id}-${attachment.name}`}>
-                            <Paperclip size={13} /> {attachment.name}
-                          </span>
-                        ))}
-                        {[...(message.created_notes ?? []), ...(message.updated_notes ?? [])].map((note: NoteItem) => (
-                          <button className="floating-ai-note-card" key={`${message.id}-${note.id}`} onClick={() => {
-                            setOpen(false);
-                            onOpenNote(note.id);
-                          }}>
-                            <FileText size={16} />
-                            <span>
-                              <strong>{note.title}</strong>
-                              <small>{message.created_notes?.some((item) => item.id === note.id) ? "AI 已创建" : "AI 已修改"} · 点击打开</small>
-                            </span>
-                            <ArrowUpRight size={15} />
-                          </button>
-                        ))}
-                      </div>
-                      <time><Clock3 size={11} /> {formatMessageTime(message.created_at)}</time>
-                    </article>
-                  ))}
-                  {sending && (
-                    <article className="floating-ai-message assistant">
-                      <div className="floating-ai-bubble typing"><span /><span /><span /></div>
-                    </article>
-                  )}
-                  <div ref={messagesEndRef} />
-                </div>
-
-                {error && <div className="floating-ai-error">{error}</div>}
-                <div className="floating-ai-composer">
-                  {files.length > 0 && (
-                    <div className="floating-ai-file-list">
-                      {files.map((file, index) => (
-                        <span key={`${file.name}-${index}`}>
-                          <Paperclip size={13} /> {file.name}
-                          <button onClick={() => setFiles((current) => current.filter((_, itemIndex) => itemIndex !== index))}><X size={12} /></button>
-                        </span>
+              {!result && steps.length === 0 && (
+                <div className="page-ai-empty">
+                  <p>只处理当前页面，修改会直接显示在底层界面中。</p>
+                  {suggestions.length > 0 && (
+                    <div className="page-ai-suggestions">
+                      {suggestions.map((suggestion) => (
+                        <button key={suggestion} onClick={() => setInput(suggestion)}>
+                          {suggestion}
+                        </button>
                       ))}
                     </div>
                   )}
-                  <textarea
-                    value={input}
-                    onChange={(event) => setInput(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" && !event.shiftKey) {
-                        event.preventDefault();
-                        void sendMessage();
-                      }
-                    }}
-                    rows={1}
-                    placeholder={context.note ? `问问关于《${context.note.title}》的内容…` : "问我任何事，或让我创建待办和笔记…"}
-                  />
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    multiple
-                    hidden
-                    accept="image/*,.pdf,.doc,.docx,.txt,.md"
-                    onChange={(event) => {
-                      const selected = Array.from(event.target.files ?? []).slice(0, 6);
-                      setFiles(selected);
-                      if (fileInputRef.current) fileInputRef.current.value = "";
-                    }}
-                  />
-                  <button className="floating-ai-attach" title="添加图片或文件" onClick={() => fileInputRef.current?.click()}>
-                    <Paperclip size={18} />
-                  </button>
-                  <button className="floating-ai-send" title="发送" disabled={sending || (!input.trim() && files.length === 0)} onClick={() => void sendMessage()}>
-                    {sending ? <Loader2 className="spin" size={18} /> : <Send size={18} />}
-                  </button>
                 </div>
-              </div>
+              )}
+
+              {result && <div className="page-ai-result">{result}</div>}
+              {error && <div className="page-ai-error">{error}</div>}
+            </div>
+
+            <div className="page-ai-composer">
+              <textarea
+                value={input}
+                onChange={(event) => setInput(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !event.shiftKey) {
+                    event.preventDefault();
+                    void sendMessage();
+                  }
+                }}
+                rows={1}
+                placeholder={context.note ? `修改《${context.note.title}》…` : `操作当前${context.label}…`}
+              />
+              <button
+                title={sending ? "正在执行" : "发送"}
+                disabled={sending || !input.trim()}
+                onClick={() => void sendMessage()}
+              >
+                {sending ? <Loader2 className="spin" size={17} /> : <Send size={17} />}
+              </button>
             </div>
           </section>
         </div>,

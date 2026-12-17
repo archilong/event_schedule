@@ -414,6 +414,28 @@ class ButlerMessageCreate(BaseModel):
     active_note_id: Optional[str] = None
 
 
+class PageAssistantTaskCreate(BaseModel):
+    view: str
+    page_kind: Optional[str] = None
+    resource_id: Optional[str] = None
+    page_label: str = ""
+    visible_event_ids: list[str] = Field(default_factory=list)
+    scope_to_visible_events: bool = False
+
+
+class PageAssistantTaskRead(BaseModel):
+    task_id: str
+    skill: str
+    title: str
+    label: str
+    expires_in_seconds: int
+
+
+class PageAssistantMessageCreate(BaseModel):
+    content: str = Field(min_length=1, max_length=4000)
+    model_profile_id: Optional[str] = None
+
+
 class ButlerGeneratedFileRead(BaseModel):
     id: str
     name: str

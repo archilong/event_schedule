@@ -17,7 +17,7 @@ import {
   Sparkles,
   Trash2,
 } from "lucide-react";
-import type { PointerEvent as ReactPointerEvent, ReactNode } from "react";
+import type { MutableRefObject, PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import type { EventItem, Tag } from "../types";
@@ -32,6 +32,10 @@ import type { SettingsConfirmAction } from "./SettingsModule";
 export type EventQuickFilter = "all" | "active" | "done" | "overdue";
 export type EventSortMode = "urgency" | "deadline" | "remaining" | "created";
 
+export interface EventsPageAiBridge {
+  getVisibleEventIds: () => string[];
+}
+
 const EVENT_SORT_OPTIONS: ApplePickerOption[] = [
   { value: "deadline", label: "按截止时间" },
   { value: "remaining", label: "按剩余时间" },
@@ -40,6 +44,7 @@ const EVENT_SORT_OPTIONS: ApplePickerOption[] = [
 
 interface EventsModuleProps {
   events: EventItem[];
+  aiBridgeRef?: MutableRefObject<EventsPageAiBridge | null>;
   tags: Tag[];
   tagMap: Map<string, Tag>;
   onEventCreated: (event: EventItem) => void;
@@ -69,6 +74,7 @@ const SWIPE_VELOCITY_THRESHOLD = 0.35;
 
 export function EventsModule({
   events,
+  aiBridgeRef,
   tags,
   tagMap,
   onEventCreated,
@@ -133,6 +139,19 @@ export function EventsModule({
         .sort((left, right) => compareEvents(left, right, sortMode)),
     [compareEvents, matchesQuickFilter, quickFilter, searchableEvents, sortMode],
   );
+  const visibleEventsRef = useRef(visibleEvents);
+  visibleEventsRef.current = visibleEvents;
+
+  useEffect(() => {
+    if (!aiBridgeRef) return undefined;
+    const bridge: EventsPageAiBridge = {
+      getVisibleEventIds: () => visibleEventsRef.current.map((event) => event.id),
+    };
+    aiBridgeRef.current = bridge;
+    return () => {
+      if (aiBridgeRef.current === bridge) aiBridgeRef.current = null;
+    };
+  }, [aiBridgeRef]);
 
   const quickCounts: Record<EventQuickFilter, number> = useMemo(
     () => ({

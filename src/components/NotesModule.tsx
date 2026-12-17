@@ -24,7 +24,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { API_BASE, api } from "../api";
 import type {
   KnowledgeCard,
@@ -38,11 +38,19 @@ export interface ActiveNoteContext {
   id: string;
   title: string;
   plainText: string;
+  mode: "notes" | "knowledge";
+}
+
+export interface NotesPageAiBridge {
+  flush: () => Promise<boolean>;
+  applyNote: (note: NoteItem) => void;
 }
 
 interface NotesModuleProps {
   refreshToken: number;
   initialNoteId?: string | null;
+  aiBridgeRef?: MutableRefObject<NotesPageAiBridge | null>;
+  aiBusy?: boolean;
   onActiveNoteChange?: (note: ActiveNoteContext | null) => void;
   onOpenAi?: (prompt?: string) => void;
   onNotesChanged?: () => void;
@@ -83,6 +91,8 @@ function toStoredAssetUrls(html: string) {
 export function NotesModule({
   refreshToken,
   initialNoteId = null,
+  aiBridgeRef,
+  aiBusy = false,
   onActiveNoteChange,
   onOpenAi,
   onNotesChanged,
@@ -163,14 +173,14 @@ export function NotesModule({
     }
   };
 
-  const saveCurrent = async (silent = false) => {
+  const saveCurrent = async (silent = false): Promise<boolean> => {
     while (savingRef.current) {
       await new Promise<void>((resolve) => {
         saveWaitersRef.current.push(resolve);
       });
     }
     const snapshot = activeRef.current;
-    if (!snapshot.id) return;
+    if (!snapshot.id) return true;
     savingRef.current = true;
     setSaving(true);
     try {
@@ -204,8 +214,10 @@ export function NotesModule({
         window.setTimeout(() => void refreshListOnly(), 2200);
       }
       if (mode === "knowledge") void loadKnowledgeOverview();
+      return true;
     } catch (error) {
       showMessage(error instanceof Error ? error.message : "保存失败，请稍后重试");
+      return false;
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -213,6 +225,10 @@ export function NotesModule({
       waiters.forEach((resolve) => resolve());
     }
   };
+  const saveCurrentRef = useRef(saveCurrent);
+  saveCurrentRef.current = saveCurrent;
+  const applyNoteToEditorRef = useRef(applyNoteToEditor);
+  applyNoteToEditorRef.current = applyNoteToEditor;
 
   const loadNotes = async (preferredId?: string | null) => {
     setLoading(true);
@@ -311,8 +327,29 @@ export function NotesModule({
       id: selectedId,
       title: title || "未命名笔记",
       plainText: (editorRef.current?.innerText ?? selectedNote?.plain_text ?? "").slice(0, 8000),
+      mode,
     });
-  }, [selectedId, title, contentHtml]);
+  }, [selectedId, title, contentHtml, mode]);
+
+  useEffect(() => {
+    if (!aiBridgeRef) return undefined;
+    const bridge: NotesPageAiBridge = {
+      flush: async () => {
+        if (!activeRef.current.id || !dirtyRef.current) return true;
+        return saveCurrentRef.current(true);
+      },
+      applyNote: (note) => {
+        setNotes((current) => current.map((item) => item.id === note.id ? note : item));
+        if (activeRef.current.id === note.id) {
+          applyNoteToEditorRef.current(note);
+        }
+      },
+    };
+    aiBridgeRef.current = bridge;
+    return () => {
+      if (aiBridgeRef.current === bridge) aiBridgeRef.current = null;
+    };
+  }, [aiBridgeRef]);
 
   useEffect(() => {
     if (mode === "knowledge") void loadKnowledgeOverview();
@@ -551,6 +588,7 @@ export function NotesModule({
                   <input
                     className="note-title-input"
                     value={title}
+                    disabled={aiBusy}
                     onChange={(event) => {
                       setTitle(event.target.value);
                       setDirty(true);
@@ -558,21 +596,21 @@ export function NotesModule({
                     placeholder="笔记标题"
                   />
                   <div className="note-editor-status">
-                    {saving ? <><Loader2 className="spin" size={14} /> 保存中</> : dirty ? <><Clock3 size={14} /> 待保存</> : <><Check size={14} /> 已保存</>}
+                    {aiBusy ? <><Loader2 className="spin" size={14} /> AI 正在修改</> : saving ? <><Loader2 className="spin" size={14} /> 保存中</> : dirty ? <><Clock3 size={14} /> 待保存</> : <><Check size={14} /> 已保存</>}
                   </div>
                 </div>
 
                 <div className="note-editor-tools">
                   <div className="note-format-tools" aria-label="富文本工具栏">
-                    <button title="加粗" onClick={() => runEditorCommand("bold")}><Bold size={16} /></button>
-                    <button title="斜体" onClick={() => runEditorCommand("italic")}><Italic size={16} /></button>
-                    <button title="二级标题" onClick={() => runEditorCommand("formatBlock", "h2")}><Heading2 size={17} /></button>
-                    <button title="无序列表" onClick={() => runEditorCommand("insertUnorderedList")}><List size={17} /></button>
-                    <button title="有序列表" onClick={() => runEditorCommand("insertOrderedList")}><ListOrdered size={17} /></button>
-                    <button title="引用" onClick={() => runEditorCommand("formatBlock", "blockquote")}><Quote size={16} /></button>
-                    <button title="代码块" onClick={() => runEditorCommand("formatBlock", "pre")}><Code2 size={16} /></button>
-                    <button title="插入链接" onClick={insertLink}><Link2 size={16} /></button>
-                    <button title="插入图片" onClick={openImagePicker} disabled={uploadingImage}>
+                    <button title="加粗" disabled={aiBusy} onClick={() => runEditorCommand("bold")}><Bold size={16} /></button>
+                    <button title="斜体" disabled={aiBusy} onClick={() => runEditorCommand("italic")}><Italic size={16} /></button>
+                    <button title="二级标题" disabled={aiBusy} onClick={() => runEditorCommand("formatBlock", "h2")}><Heading2 size={17} /></button>
+                    <button title="无序列表" disabled={aiBusy} onClick={() => runEditorCommand("insertUnorderedList")}><List size={17} /></button>
+                    <button title="有序列表" disabled={aiBusy} onClick={() => runEditorCommand("insertOrderedList")}><ListOrdered size={17} /></button>
+                    <button title="引用" disabled={aiBusy} onClick={() => runEditorCommand("formatBlock", "blockquote")}><Quote size={16} /></button>
+                    <button title="代码块" disabled={aiBusy} onClick={() => runEditorCommand("formatBlock", "pre")}><Code2 size={16} /></button>
+                    <button title="插入链接" disabled={aiBusy} onClick={insertLink}><Link2 size={16} /></button>
+                    <button title="插入图片" onClick={openImagePicker} disabled={aiBusy || uploadingImage}>
                       {uploadingImage ? <Loader2 className="spin" size={16} /> : <ImagePlus size={16} />}
                     </button>
                     <input
@@ -584,16 +622,16 @@ export function NotesModule({
                     />
                   </div>
                   <div className="note-ai-tools">
-                    <button onClick={() => askAi(`${activePrompt()}，润色语言并保持原意，直接更新这篇笔记。`)}><Bot size={15} /> 润色</button>
-                    <button onClick={() => askAi(`${activePrompt()}，总结核心要点并直接追加到这篇笔记。`)}><Sparkles size={15} /> 总结</button>
-                    <button onClick={() => askAi(`${activePrompt()}，提取其中的待办事项并创建事件。`)}><Check size={15} /> 提取待办</button>
+                    <button disabled={aiBusy} onClick={() => askAi(`${activePrompt()}，润色语言并保持原意，直接更新这篇笔记。`)}><Bot size={15} /> 润色</button>
+                    <button disabled={aiBusy} onClick={() => askAi(`${activePrompt()}，总结核心要点并直接追加到这篇笔记。`)}><Sparkles size={15} /> 总结</button>
+                    <button disabled={aiBusy} onClick={() => askAi(`${activePrompt()}，提取其中的待办事项并创建事件。`)}><Check size={15} /> 提取待办</button>
                   </div>
                 </div>
 
                 <div
                   ref={editorRef}
-                  className="note-rich-editor"
-                  contentEditable
+                  className={`note-rich-editor ${aiBusy ? "is-ai-busy" : ""}`}
+                  contentEditable={!aiBusy}
                   suppressContentEditableWarning
                   onInput={syncEditorHtml}
                   data-placeholder="开始记录想法、资料或会议内容…"
@@ -604,6 +642,7 @@ export function NotesModule({
                     <span>标签</span>
                     <input
                       value={tagsText}
+                      disabled={aiBusy}
                       onChange={(event) => {
                         setTagsText(event.target.value);
                         setDirty(true);
@@ -613,6 +652,7 @@ export function NotesModule({
                   </label>
                   <button
                     className={pinned ? "note-footer-toggle active" : "note-footer-toggle"}
+                    disabled={aiBusy}
                     onClick={() => {
                       setPinned((value) => !value);
                       setDirty(true);
@@ -622,6 +662,7 @@ export function NotesModule({
                   </button>
                   <button
                     className={knowledgeEnabled ? "note-footer-toggle active" : "note-footer-toggle"}
+                    disabled={aiBusy}
                     onClick={() => {
                       setKnowledgeEnabled((value) => !value);
                       setDirty(true);
@@ -637,10 +678,10 @@ export function NotesModule({
                   <button className="note-footer-toggle" onClick={() => void openRevisions()}>
                     <ArchiveRestore size={15} /> 历史版本
                   </button>
-                  <button className="note-footer-toggle danger" onClick={() => void deleteSelected()}>
+                  <button className="note-footer-toggle danger" disabled={aiBusy} onClick={() => void deleteSelected()}>
                     <Trash2 size={15} /> 删除
                   </button>
-                  <button className="note-save-button" onClick={() => void saveCurrent(false)} disabled={saving}>
+                  <button className="note-save-button" onClick={() => void saveCurrent(false)} disabled={saving || aiBusy}>
                     {saving ? <Loader2 className="spin" size={15} /> : <Check size={15} />} 保存
                   </button>
                 </div>
