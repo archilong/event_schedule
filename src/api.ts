@@ -1,4 +1,4 @@
-import type { AppUpdateInfo, AuthResponse, AuthUser, ButlerChatResponse, ButlerConversation, ButlerMessage, Draft, EventItem, ExtractResponse, KnowledgeOverview, KnowledgeSearchResult, ModelProfile, NoteAsset, NoteItem, NoteRevision, PageAssistantTask, Source, Stats, Tag } from "./types";
+import type { AppUpdateInfo, AuthResponse, AuthUser, ButlerChatResponse, ButlerConversation, ButlerMessage, ButlerSyncResponse, Draft, EventItem, ExtractResponse, KnowledgeOverview, KnowledgeSearchResult, ModelProfile, NoteAsset, NoteItem, NoteRevision, PageAssistantTask, Source, Stats, Tag } from "./types";
 
 const rawApiBase = import.meta.env.VITE_API_BASE || (import.meta.env.DEV ? "http://127.0.0.1:8000" : window.location.origin);
 export const API_BASE = rawApiBase.replace(/\/+$/, "");
@@ -254,6 +254,7 @@ export const api = {
     modelProfileId?: string,
     pageContext?: Record<string, unknown>,
     activeNoteId?: string | null,
+    clientTurnId?: string,
   ) => request<ButlerChatResponse>(
     `/event-butler/conversations/${encodeURIComponent(conversationId)}/messages`,
     {
@@ -263,8 +264,10 @@ export const api = {
         model_profile_id: modelProfileId || null,
         page_context: pageContext || null,
         active_note_id: activeNoteId || null,
+        client_turn_id: clientTurnId || null,
       }),
       timeoutMs: 120_000,
+      retries: clientTurnId ? 1 : 0,
     },
   ),
   sendButlerMessageWithFiles: async (
@@ -273,11 +276,13 @@ export const api = {
     files: File[],
     modelProfileId?: string,
     pageContext?: Record<string, unknown>,
+    clientTurnId?: string,
   ): Promise<ButlerChatResponse> => {
     const form = new FormData();
     form.append("content", content);
     if (modelProfileId) form.append("model_profile_id", modelProfileId);
     if (pageContext) form.append("page_context", JSON.stringify(pageContext));
+    if (clientTurnId) form.append("client_turn_id", clientTurnId);
     for (const file of files) {
       form.append("files", file);
     }
@@ -289,7 +294,7 @@ export const api = {
         body: form,
       },
       UPLOAD_TIMEOUT_MS,
-      0,
+      clientTurnId ? 1 : 0,
     );
     if (!response.ok) {
       const body = await response.text();
@@ -297,6 +302,13 @@ export const api = {
     }
     return response.json() as Promise<ButlerChatResponse>;
   },
+  butlerSync: (cursor = 0) =>
+    request<ButlerSyncResponse>(`/event-butler/sync?cursor=${Math.max(0, Math.floor(cursor))}`),
+  retryButlerTurn: (conversationId: string, turnId: string) =>
+    request<ButlerChatResponse>(
+      `/event-butler/conversations/${encodeURIComponent(conversationId)}/turns/${encodeURIComponent(turnId)}/retry`,
+      { method: "POST" },
+    ),
   deleteButlerConversation: (conversationId: string) => request<{ status: string }>(`/event-butler/conversations/${encodeURIComponent(conversationId)}`, { method: "DELETE" }),
   notes: (q = "") => request<NoteItem[]>(`/notes${q ? `?q=${encodeURIComponent(q)}` : ""}`),
   createNote: (payload: Partial<Pick<NoteItem, "title" | "content_html" | "plain_text" | "tags" | "linked_event_id" | "pinned" | "knowledge_enabled">>) =>

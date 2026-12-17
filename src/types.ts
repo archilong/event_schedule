@@ -108,17 +108,45 @@ export interface ButlerMessage {
   created_events?: EventItem[];
   created_notes?: NoteItem[];
   updated_notes?: NoteItem[];
+  warnings?: string[];
+  turn_id?: string | null;
+  turn_created_at?: string | null;
+}
+
+export type ButlerTurnStatus = "queued" | "running" | "completed" | "failed" | "cancelled";
+
+export interface ButlerTurn {
+  id: string;
+  conversation_id: string;
+  user_message_id: string;
+  assistant_message_id: string | null;
+  status: ButlerTurnStatus;
+  error: string;
+  created_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+  updated_at: string;
 }
 
 export interface ButlerChatResponse {
   conversation: ButlerConversation;
   user_message: ButlerMessage;
-  assistant_message: ButlerMessage;
+  assistant_message: ButlerMessage | null;
+  turn: ButlerTurn;
   warnings: string[];
   referenced_event_count: number;
   created_events?: EventItem[];
   created_notes?: NoteItem[];
   updated_notes?: NoteItem[];
+}
+
+export interface ButlerSyncResponse {
+  cursor: number;
+  conversations: ButlerConversation[];
+  messages: ButlerMessage[];
+  turns: ButlerTurn[];
+  deleted_conversation_ids: string[];
+  has_more: boolean;
 }
 
 export interface PageAssistantTask {

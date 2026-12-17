@@ -3,7 +3,7 @@ from enum import Enum
 from typing import Optional
 from uuid import uuid4
 
-from sqlalchemy import Column, Text
+from sqlalchemy import Column, Index, Text, UniqueConstraint
 from sqlmodel import Field, SQLModel
 
 
@@ -181,6 +181,48 @@ class ButlerMessage(SQLModel, table=True):
     content: str = Field(sa_column=Column(Text))
     model_profile_id: Optional[str] = Field(default=None, index=True)
     metadata_json: str = Field(default="{}", sa_column=Column(Text))
+    created_at: datetime = Field(default_factory=utc_now, index=True)
+
+
+class ButlerTurn(SQLModel, table=True):
+    __table_args__ = (
+        UniqueConstraint(
+            "conversation_id",
+            "client_turn_id",
+            name="uq_butlerturn_conversation_client_turn",
+        ),
+        Index("ix_butlerturn_conversation_status", "conversation_id", "status"),
+        Index("ix_butlerturn_status_created", "status", "created_at"),
+    )
+
+    id: str = Field(default_factory=new_id, primary_key=True)
+    conversation_id: str = Field(foreign_key="butlerconversation.id", index=True)
+    user_id: str = Field(foreign_key="user.id", index=True)
+    client_turn_id: str = Field(index=True)
+    user_message_id: str = Field(index=True)
+    assistant_message_id: Optional[str] = Field(default=None, index=True)
+    model_profile_id: Optional[str] = Field(default=None, index=True)
+    status: str = Field(default="queued", index=True)
+    request_json: str = Field(default="{}", sa_column=Column(Text))
+    error: str = Field(default="", sa_column=Column(Text))
+    lease_owner: Optional[str] = Field(default=None, index=True)
+    lease_expires_at: Optional[datetime] = Field(default=None, index=True)
+    created_at: datetime = Field(default_factory=utc_now, index=True)
+    started_at: Optional[datetime] = Field(default=None)
+    completed_at: Optional[datetime] = Field(default=None)
+    updated_at: datetime = Field(default_factory=utc_now, index=True)
+
+
+class ButlerChange(SQLModel, table=True):
+    __table_args__ = (
+        Index("ix_butlerchange_user_cursor", "user_id", "cursor"),
+    )
+
+    cursor: Optional[int] = Field(default=None, primary_key=True)
+    user_id: str = Field(foreign_key="user.id", index=True)
+    conversation_id: str = Field(index=True)
+    kind: str = Field(index=True)
+    entity_id: Optional[str] = Field(default=None, index=True)
     created_at: datetime = Field(default_factory=utc_now, index=True)
 
 

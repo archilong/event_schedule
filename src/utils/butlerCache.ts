@@ -3,6 +3,7 @@ import type {
   ButlerConversation,
   ButlerGeneratedFile,
   ButlerMessage,
+  ButlerTurn,
   EventItem,
 } from "../types";
 
@@ -23,6 +24,8 @@ export interface ButlerLocalCache {
   activeConversationId: string | null;
   conversations: ButlerConversation[];
   messagesByConversation: Record<string, ButlerMessage[]>;
+  turnsByConversation?: Record<string, ButlerTurn[]>;
+  syncCursor?: number;
 }
 
 function cacheKey(userId: string) {
@@ -61,12 +64,25 @@ function normalizeButlerCache(parsed: Partial<ButlerLocalCache> | null | undefin
       }
     }
   }
+  const turnsByConversation: Record<string, ButlerTurn[]> = {};
+  if (parsed.turnsByConversation && typeof parsed.turnsByConversation === "object") {
+    for (const [convId, list] of Object.entries(parsed.turnsByConversation)) {
+      if (Array.isArray(list)) {
+        turnsByConversation[convId] = list;
+      }
+    }
+  }
   return {
     version: 1,
     updatedAt: typeof parsed.updatedAt === "number" ? parsed.updatedAt : Date.now(),
     activeConversationId: typeof parsed.activeConversationId === "string" ? parsed.activeConversationId : null,
     conversations: parsed.conversations,
     messagesByConversation,
+    turnsByConversation,
+    syncCursor:
+      typeof parsed.syncCursor === "number" && Number.isFinite(parsed.syncCursor)
+        ? Math.max(0, Math.floor(parsed.syncCursor))
+        : 0,
   };
 }
 
@@ -105,12 +121,20 @@ function buildPrunedCache(cache: ButlerLocalCache, maxConversations: number): Bu
     if (!allowedIds.has(convId)) continue;
     nextMessages[convId] = sanitizeMessagesForStorage(msgs);
   }
+  const nextTurns: Record<string, ButlerTurn[]> = {};
+  for (const [convId, turns] of Object.entries(cache.turnsByConversation ?? {})) {
+    if (allowedIds.has(convId)) {
+      nextTurns[convId] = turns;
+    }
+  }
   return {
     version: 1,
     updatedAt: cache.updatedAt,
     activeConversationId: cache.activeConversationId,
     conversations: cache.conversations,
     messagesByConversation: nextMessages,
+    turnsByConversation: nextTurns,
+    syncCursor: cache.syncCursor ?? 0,
   };
 }
 
@@ -289,6 +313,12 @@ function areCreatedEventsEqual(left: EventItem[] | undefined, right: EventItem[]
   return true;
 }
 
+function areStringListsEqual(left: string[] | undefined, right: string[] | undefined): boolean {
+  const a = left ?? [];
+  const b = right ?? [];
+  return a.length === b.length && a.every((value, index) => value === b[index]);
+}
+
 export function areButlerConversationsEqual(
   left: ButlerConversation[],
   right: ButlerConversation[],
@@ -327,6 +357,9 @@ export function areButlerMessagesEqual(
       || !areFilesEqual(a.files, b.files)
       || !areAttachmentsEqual(a.attachments, b.attachments)
       || !areCreatedEventsEqual(a.created_events, b.created_events)
+      || !areStringListsEqual(a.warnings, b.warnings)
+      || (a.turn_id ?? null) !== (b.turn_id ?? null)
+      || (a.turn_created_at ?? null) !== (b.turn_created_at ?? null)
     ) {
       return false;
     }

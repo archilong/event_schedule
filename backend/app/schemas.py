@@ -412,6 +412,7 @@ class ButlerMessageCreate(BaseModel):
     model_profile_id: Optional[str] = None
     page_context: Optional[dict[str, Any]] = None
     active_note_id: Optional[str] = None
+    client_turn_id: Optional[str] = Field(default=None, max_length=80)
 
 
 class PageAssistantTaskCreate(BaseModel):
@@ -489,17 +490,43 @@ class ButlerMessageRead(BaseModel):
     created_events: list[EventRead] = Field(default_factory=list)
     created_notes: list[NoteRead] = Field(default_factory=list)
     updated_notes: list[NoteRead] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    turn_id: Optional[str] = None
+    turn_created_at: Optional[datetime] = None
+
+
+class ButlerTurnRead(BaseModel):
+    id: str
+    conversation_id: str
+    user_message_id: str
+    assistant_message_id: Optional[str] = None
+    status: Literal["queued", "running", "completed", "failed", "cancelled"]
+    error: str = ""
+    created_at: datetime
+    started_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
+    updated_at: datetime
 
 
 class ButlerChatResponse(BaseModel):
     conversation: ButlerConversationRead
     user_message: ButlerMessageRead
-    assistant_message: ButlerMessageRead
+    assistant_message: Optional[ButlerMessageRead] = None
+    turn: ButlerTurnRead
     warnings: list[str] = Field(default_factory=list)
     referenced_event_count: int = 0
     created_events: list[EventRead] = Field(default_factory=list)
     created_notes: list[NoteRead] = Field(default_factory=list)
     updated_notes: list[NoteRead] = Field(default_factory=list)
+
+
+class ButlerSyncRead(BaseModel):
+    cursor: int = 0
+    conversations: list[ButlerConversationRead] = Field(default_factory=list)
+    messages: list[ButlerMessageRead] = Field(default_factory=list)
+    turns: list[ButlerTurnRead] = Field(default_factory=list)
+    deleted_conversation_ids: list[str] = Field(default_factory=list)
+    has_more: bool = False
 
 
 class ButlerSuggestionsRead(BaseModel):

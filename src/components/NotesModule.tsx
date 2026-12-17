@@ -697,17 +697,10 @@ export function NotesModule({
         </div>
       ) : (
         <div className="knowledge-panel">
-          <div className="knowledge-hero">
-            <div>
-              <span className="knowledge-eyebrow"><Sparkles size={15} /> 个人知识库</span>
-              <h2>让零散笔记自动形成可检索的知识</h2>
-              <p>笔记保存后自动切块、提炼主题与摘要；AI 回答会优先引用你的个人笔记。</p>
-            </div>
-            <div className="knowledge-stats">
-              <div><strong>{knowledgeOverview?.note_count ?? 0}</strong><span>已收录笔记</span></div>
-              <div><strong>{knowledgeOverview?.chunk_count ?? 0}</strong><span>知识块</span></div>
-              <div><strong>{knowledgeOverview?.topic_count ?? 0}</strong><span>主题</span></div>
-            </div>
+          <div className="knowledge-stats">
+            <div><strong>{knowledgeOverview?.note_count ?? 0}</strong><span>已收录笔记</span></div>
+            <div><strong>{knowledgeOverview?.chunk_count ?? 0}</strong><span>知识块</span></div>
+            <div><strong>{knowledgeOverview?.topic_count ?? 0}</strong><span>主题</span></div>
           </div>
 
           <div className="knowledge-search-row">

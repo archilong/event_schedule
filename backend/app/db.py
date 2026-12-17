@@ -149,6 +149,13 @@ def _release_sqlite_write_lock(session: OrmSession) -> None:
     _sqlite_write_lock.release()
 
 
+def acquire_sqlite_write_lock(session: OrmSession) -> None:
+    if not is_sqlite or session.info.get(_WRITE_LOCK_INFO_KEY):
+        return
+    _sqlite_write_lock.acquire()
+    session.info[_WRITE_LOCK_INFO_KEY] = True
+
+
 def _needs_runtime_sqlite_snapshot() -> bool:
     runtime_path = _sqlite_database_path(settings.database_url)
     persistent_path = _persistent_sqlite_path()

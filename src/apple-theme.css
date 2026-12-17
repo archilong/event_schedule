@@ -3343,3 +3343,67 @@ body {
     white-space: nowrap;
   }
 }
+
+.apple-butler-unread-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 36px;
+  padding: 0 11px;
+  border: 1px solid color-mix(in srgb, var(--blue) 22%, transparent);
+  border-radius: 999px;
+  background: var(--blue-soft);
+  color: var(--blue);
+  font-size: 12.5px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.apple-butler-unread-btn:hover {
+  background: color-mix(in srgb, var(--blue-soft) 78%, var(--blue) 22%);
+}
+
+.butler-turn-failed {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 9px;
+  border-color: color-mix(in srgb, var(--danger) 26%, var(--line));
+  color: var(--ink);
+}
+
+.butler-turn-failed > span {
+  line-height: 1.55;
+}
+
+.butler-turn-failed button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--danger);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.butler-turn-failed button:disabled {
+  opacity: 0.62;
+  cursor: default;
+}
+
+@media (max-width: 520px) {
+  .apple-butler-unread-btn {
+    width: 36px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .apple-butler-unread-btn span {
+    display: none;
+  }
+}

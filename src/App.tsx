@@ -459,7 +459,6 @@ function App() {
     const stored = readStoredFeatureVisibility();
     return primaryViews.find((id) => stored[id]) ?? "butler";
   });
-  const [butlerMounted, setButlerMounted] = useState(() => view === "butler");
   const [settingsSection, setSettingsSection] = useState<SettingsSection>(null);
   const [focusPermissionsToken, setFocusPermissionsToken] = useState(0);
   const [events, setEvents] = useState<EventItem[]>(() => initialBootstrapCache?.events ?? []);
@@ -691,12 +690,6 @@ function App() {
     document.documentElement.dataset.theme = themeMode;
     window.localStorage.setItem("event_schedule_theme", themeMode);
   }, [themeMode]);
-
-  useEffect(() => {
-    if (view === "butler") {
-      setButlerMounted(true);
-    }
-  }, [view]);
 
   useEffect(() => {
     window.localStorage.setItem("event_schedule_features", JSON.stringify(featureVisibility));
@@ -1058,11 +1051,6 @@ function App() {
   }, []);
 
   const openView = useCallback((nextView: View) => {
-    if (nextView === "butler") {
-      setButlerMounted(true);
-      startNavigation(() => setView(nextView));
-      return;
-    }
     startNavigation(() => setView(nextView));
   }, [startNavigation]);
   const openStatsEventList = (title: string, filteredEvents: EventItem[]) => {
@@ -1161,7 +1149,7 @@ function App() {
         )}
 
         <Suspense fallback={<div className="module-loading"><Loader2 className="spin" size={20} /> 正在加载模块</div>}>
-          {butlerMounted && <ButlerModule
+          <ButlerModule
             key={authUser.id}
             isActive={view === "butler"}
             models={models}
@@ -1179,7 +1167,7 @@ function App() {
               setInitialNoteId(noteId);
               openView("notes");
             }}
-          />}
+          />
           {view === "notes" && (
             <NotesModule
               refreshToken={notesRefreshToken}
@@ -1201,7 +1189,6 @@ function App() {
               onEventChanged={upsertEvent}
               onSelect={setSelectedEvent}
               onAiCreate={() => {
-                setButlerMounted(true);
                 setView("butler");
               }}
               requestConfirm={setConfirmAction}

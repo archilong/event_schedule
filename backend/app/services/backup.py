@@ -18,7 +18,7 @@ from sqlmodel import Session, select
 
 from app.config import get_settings
 from app.db import engine, snapshot_sqlite_database
-from app.models import ButlerConversation, ButlerGeneratedFile, ButlerMessage, Event, ExtractionJob, FreeModelConfig, KnowledgeCard, KnowledgeChunk, ModelProfile, Note, NoteAsset, NoteRevision, Source, SourceType, Tag, User
+from app.models import ButlerChange, ButlerConversation, ButlerGeneratedFile, ButlerMessage, ButlerTurn, Event, ExtractionJob, FreeModelConfig, KnowledgeCard, KnowledgeChunk, ModelProfile, Note, NoteAsset, NoteRevision, Source, SourceType, Tag, User
 
 
 logger = logging.getLogger(__name__)
@@ -217,6 +217,12 @@ def _export_json(backup_dir: Path) -> None:
             ],
             "butler_messages": [
                 item.model_dump(mode="json") for item in session.exec(select(ButlerMessage)).all()
+            ],
+            "butler_turns": [
+                item.model_dump(mode="json") for item in session.exec(select(ButlerTurn)).all()
+            ],
+            "butler_changes": [
+                item.model_dump(mode="json") for item in session.exec(select(ButlerChange)).all()
             ],
             "butler_generated_files": [
                 item.model_dump(mode="json") for item in session.exec(select(ButlerGeneratedFile)).all()

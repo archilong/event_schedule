@@ -470,76 +470,41 @@
   overflow: auto;
 }
 
-.knowledge-hero {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 20px;
-  padding: 22px;
-  border-radius: 18px;
-  color: #fff;
-  background:
-    radial-gradient(circle at 84% 12%, rgba(119, 217, 255, 0.55), transparent 34%),
-    radial-gradient(circle at 12% 100%, rgba(197, 155, 255, 0.4), transparent 34%),
-    linear-gradient(135deg, #14294a, #245c88 54%, #346ea0);
-}
-
-.knowledge-eyebrow {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  opacity: 0.82;
-}
-
-.knowledge-hero h2 {
-  margin: 8px 0 6px;
-  font-size: clamp(20px, 2.5vw, 30px);
-  letter-spacing: -0.02em;
-}
-
-.knowledge-hero p {
-  max-width: 640px;
-  margin: 0;
-  font-size: 13px;
-  line-height: 1.6;
-  opacity: 0.78;
-}
-
 .knowledge-stats {
   display: flex;
   gap: 8px;
-  flex: 0 0 auto;
+  flex-wrap: wrap;
 }
 
 .knowledge-stats div {
   display: flex;
-  align-items: center;
-  flex-direction: column;
-  min-width: 78px;
-  padding: 10px 12px;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  border-radius: 13px;
-  background: rgba(255, 255, 255, 0.1);
-  backdrop-filter: blur(12px);
+  align-items: baseline;
+  gap: 6px;
+  min-width: 96px;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-subtle);
 }
 
 .knowledge-stats strong {
-  font-size: 20px;
+  color: var(--ink);
+  font-size: 17px;
+  font-weight: 750;
+  line-height: 1;
 }
 
 .knowledge-stats span {
-  font-size: 10px;
-  opacity: 0.72;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
 }
 
 .knowledge-search-row {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: 16px 0;
+  margin: 14px 0 16px;
   padding: 8px 10px 8px 14px;
   border: 1px solid var(--line);
   border-radius: 14px;
@@ -1427,51 +1392,218 @@ button.nav-item.active.async-button-pending::after {
 
 @media (max-width: 820px) {
   .notes-topbar {
-    align-items: stretch;
-    flex-direction: column;
+    align-items: center;
+    flex-direction: row;
+    gap: 8px;
+  }
+
+  .notes-mode-switch {
+    flex: 0 1 auto;
+    min-width: 0;
+    padding: 2px;
+  }
+
+  .notes-mode-switch button {
+    gap: 0;
+    padding: 7px 9px;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
+  .notes-mode-switch button svg {
+    display: none;
   }
 
   .notes-top-actions {
+    flex: 0 0 auto;
     justify-content: flex-end;
+    gap: 6px;
+  }
+
+  .notes-top-actions button {
+    gap: 5px;
+    min-height: 36px;
+    padding: 0 10px;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
+  .notes-top-actions .notes-message {
+    position: fixed;
+    left: 50%;
+    bottom: calc(88px + env(safe-area-inset-bottom, 0px));
+    z-index: 1400;
+    max-width: min(78vw, 320px);
+    padding: 8px 14px;
+    border-radius: 999px;
+    color: #fff;
+    background: rgba(24, 28, 36, 0.86);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.2);
+    transform: translateX(-50%);
+    backdrop-filter: blur(12px);
   }
 
   .notes-layout {
     grid-template-columns: 1fr;
-    grid-template-rows: minmax(130px, 28%) minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  .notes-list-panel {
+    padding: 8px;
+  }
+
+  .notes-search input {
+    height: 32px;
+    font-size: 12.5px;
   }
 
   .notes-list-scroll {
-    display: grid;
-    grid-auto-columns: minmax(180px, 70%);
-    grid-auto-flow: column;
+    flex: 0 0 auto;
+    flex-direction: row;
+    gap: 6px;
+    margin-top: 6px;
     overflow-x: auto;
     overflow-y: hidden;
+    padding-bottom: 1px;
+    scroll-snap-type: x proximity;
+    scrollbar-width: none;
+  }
+
+  .notes-list-scroll::-webkit-scrollbar {
+    display: none;
+  }
+
+  .notes-list-scroll .notes-empty {
+    flex-direction: row;
+    width: 100%;
+    padding: 14px 8px;
+  }
+
+  .notes-list-item {
+    flex: 0 0 auto;
+    width: min(66%, 230px);
+    min-height: 0;
+    padding: 8px 10px;
+    scroll-snap-align: start;
   }
 
   .notes-list-item p {
     display: none;
   }
 
+  .notes-list-meta {
+    margin-top: 5px;
+  }
+
+  .note-editor-header {
+    padding: 10px 12px 6px;
+  }
+
+  .note-title-input {
+    font-size: 20px;
+  }
+
   .note-editor-tools {
     align-items: flex-start;
     flex-direction: column;
+    gap: 6px;
+    padding: 0 10px 8px;
+  }
+
+  .note-format-tools button {
+    width: 30px;
+    height: 30px;
+  }
+
+  .note-format-tools {
+    max-width: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .note-format-tools::-webkit-scrollbar {
+    display: none;
+  }
+
+  .note-ai-tools button {
+    height: 28px;
+    padding: 0 8px;
+    font-size: 10.5px;
   }
 
   .note-rich-editor {
-    padding: 16px;
+    min-height: 0;
+    padding: 14px 14px 24px;
+    line-height: 1.7;
   }
 
-  .knowledge-hero {
-    align-items: flex-start;
-    flex-direction: column;
+  .note-editor-footer {
+    gap: 5px;
+    padding: 8px 10px;
+  }
+
+  .note-tags-input {
+    min-width: 160px;
+  }
+
+  .note-tags-input input {
+    height: 30px;
+  }
+
+  .note-footer-toggle {
+    height: 30px;
+    padding: 0 8px;
+    font-size: 10.5px;
+  }
+
+  .note-save-button {
+    min-height: 30px;
+    padding: 0 10px;
+  }
+
+  .knowledge-panel {
+    padding: 12px;
+  }
+
+  .knowledge-stats {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .knowledge-stats div {
+    justify-content: center;
+    gap: 5px;
+    min-width: 0;
+    padding: 8px 6px;
+  }
+
+  .knowledge-stats strong {
+    font-size: 16px;
+  }
+
+  .knowledge-stats span {
+    font-size: 10.5px;
   }
 
   .knowledge-search-row {
     flex-wrap: wrap;
+    gap: 6px;
+    margin: 10px 0 12px;
+    padding: 8px;
   }
 
   .knowledge-search-row input {
-    flex-basis: calc(100% - 32px);
+    flex-basis: calc(100% - 30px);
+  }
+
+  .knowledge-search-row button {
+    flex: 1;
+    min-height: 34px;
+    padding: 0 8px;
+    font-size: 12px;
   }
 
   .floating-ai-layer {
@@ -1504,6 +1636,12 @@ button.nav-item.active.async-button-pending::after {
 
   .floating-ai-message {
     max-width: 92%;
+  }
+}
+
+@media (max-width: 359px) {
+  .notes-top-actions .notes-ai-button {
+    display: none;
   }
 }
 
