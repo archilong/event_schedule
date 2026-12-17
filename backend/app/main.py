@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from sqlmodel import Session, col, select
 
-from app.db import get_session, init_db
+from app.db import flush_runtime_sqlite_persistence, get_session, init_db
 from app.models import AdminSession, AuthSession, ButlerConversation, ButlerGeneratedFile, ButlerMessage, Event, EventStatus, ExtractionJob, ExtractionMethod, FreeModelConfig, ModelProfile, Priority, Source, SourceType, Tag, User, utc_now
 from app.schemas import (
     AdminFreeModelCreate,
@@ -62,6 +62,7 @@ from app.services.asr import transcribe_audio
 from app.services.backup import run_backup_once, start_backup_scheduler
 from app.services.documents import extract_text_from_file
 from app.services.event_butler import CreatedEventSpec, DEFAULT_SUGGESTED_QUESTIONS, EventButlerError, EventButlerModelError, EventButlerService, EventButlerUnavailableError, GeneratedArtifact
+from app.services.http_client import close_http_client
 from app.services.ocr import extract_text_from_image
 from app.utils import dumps_json, ensure_aware, loads_json, urgency_for, hash_password, verify_password
 from app.config import get_settings
@@ -97,6 +98,10 @@ BUTLER_FILE_DIR = Path(settings.butler_file_dir)
 ADMIN_STATIC_DIR = Path(__file__).parent / "admin_static"
 WEB_STATIC_DIR = Path(__file__).parent / "web_static"
 APK_DOWNLOAD_PATH = Path(__file__).parent / "downloads" / "event-schedule.apk"
+MAX_UPLOAD_FILES = 6
+MAX_UPLOAD_FILE_BYTES = 30 * 1024 * 1024
+MAX_BUTLER_UPLOAD_TOTAL_BYTES = 60 * 1024 * 1024
+UPLOAD_READ_CHUNK_BYTES = 1024 * 1024
 if ADMIN_STATIC_DIR.exists():
     app.mount("/admin/assets", StaticFiles(directory=ADMIN_STATIC_DIR), name="admin-assets")
 if WEB_STATIC_DIR.exists():
@@ -114,6 +119,12 @@ def on_startup() -> None:
     with next(get_session()) as session:
         seed_defaults(session)
     start_backup_scheduler()
+
+
+@app.on_event("shutdown")
+async def on_shutdown() -> None:
+    flush_runtime_sqlite_persistence()
+    await close_http_client()
 
 
 @app.get("/health")
@@ -823,17 +834,26 @@ async def send_event_butler_message_upload(
     primary_source: Source | None = None
     use_native_vision = bool(profile.supports_vision and not profile.use_ocr)
 
-    for upload in files[:6]:
+    if len(files) > MAX_UPLOAD_FILES:
+        raise HTTPException(status_code=400, detail=f"最多上传 {MAX_UPLOAD_FILES} 个附件")
+    total_upload_bytes = 0
+    for upload in files:
         filename = upload.filename or "attachment"
         mime = (upload.content_type or "").lower()
         is_image = mime.startswith("image/") or Path(filename).suffix.lower() in {
             ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp",
         }
-        raw_bytes = await upload.read()
+        remaining_bytes = MAX_BUTLER_UPLOAD_TOTAL_BYTES - total_upload_bytes
+        raw_bytes = await _read_upload_limited(
+            upload,
+            max_bytes=min(MAX_UPLOAD_FILE_BYTES, remaining_bytes),
+            label=f"附件「{filename}」",
+        )
+        total_upload_bytes += len(raw_bytes)
         if not raw_bytes:
             continue
         destination = _upload_destination(filename, "butler-image.png" if is_image else "butler-doc")
-        destination.write_bytes(raw_bytes)
+        await asyncio.to_thread(destination.write_bytes, raw_bytes)
         source_time = utc_now()
 
         if is_image:
@@ -1230,7 +1250,7 @@ def create_events_from_drafts(payload: DraftCreateRequest, session: SessionDep, 
         source = session.get(Source, payload.source_id)
         if not source or source.user_id != user.id:
             raise HTTPException(status_code=404, detail="Source not found")
-    created_events: list[EventRead] = []
+    created_models: list[Event] = []
     for draft in payload.drafts:
         if not draft.title.strip() or not draft.deadline_at:
             continue
@@ -1261,9 +1281,13 @@ def create_events_from_drafts(payload: DraftCreateRequest, session: SessionDep, 
             notes=draft.notes,
         )
         session.add(event)
-        session.commit()
-        session.refresh(event)
-        created_events.append(_read_event_with_source(event, session))
+        created_models.append(event)
+    if not created_models:
+        return []
+    session.flush()
+    source_type = source.type if source else None
+    created_events = [read_event(event, source_type) for event in created_models]
+    session.commit()
     return created_events
 
 
@@ -1525,8 +1549,8 @@ async def extract_document(
     create_events: bool = False,
 ) -> ExtractResponse:
     destination = _upload_destination(file.filename, "uploaded-document")
-    content = await file.read()
-    destination.write_bytes(content)
+    content = await _read_upload_limited(file, max_bytes=MAX_UPLOAD_FILE_BYTES, label="文档")
+    await asyncio.to_thread(destination.write_bytes, content)
     try:
         text = await asyncio.to_thread(extract_text_from_file, destination)
     except Exception as exc:
@@ -1565,8 +1589,8 @@ async def extract_image(
             raise HTTPException(status_code=404, detail="Model profile not found")
     profile = get_default_profile(session, user.id, model_profile_id)
     destination = _upload_destination(file.filename, "pasted-image.png")
-    content = await file.read()
-    destination.write_bytes(content)
+    content = await _read_upload_limited(file, max_bytes=MAX_UPLOAD_FILE_BYTES, label="图片")
+    await asyncio.to_thread(destination.write_bytes, content)
     source_time = datetime.now(timezone.utc)
     use_native_vision = bool(profile and profile.supports_vision and not profile.use_ocr)
     ocr_text = ""
@@ -1684,8 +1708,8 @@ async def transcribe_audio_upload(
             raise HTTPException(status_code=404, detail="Model profile not found")
     profile = get_default_profile(session, user.id, model_profile_id)
     destination = _upload_destination(file.filename, "voice.wav")
-    content = await file.read()
-    destination.write_bytes(content)
+    content = await _read_upload_limited(file, max_bytes=MAX_UPLOAD_FILE_BYTES, label="音频")
+    await asyncio.to_thread(destination.write_bytes, content)
     use_native_audio = bool(profile and profile.supports_audio and not profile.use_asr)
     if use_native_audio:
         transcript, warnings = await transcribe_audio_with_llm(
@@ -1996,6 +2020,26 @@ def _upload_destination(filename: str | None, fallback: str) -> Path:
     if not safe_name:
         safe_name = fallback
     return UPLOAD_DIR / f"{datetime.now(timezone.utc).timestamp()}-{safe_name}"
+
+
+async def _read_upload_limited(
+    upload: UploadFile,
+    *,
+    max_bytes: int,
+    label: str,
+) -> bytes:
+    if max_bytes <= 0:
+        raise HTTPException(status_code=413, detail=f"{label}超过上传大小限制")
+    content = bytearray()
+    while True:
+        chunk = await upload.read(UPLOAD_READ_CHUNK_BYTES)
+        if not chunk:
+            break
+        if len(content) + len(chunk) > max_bytes:
+            limit_mb = max_bytes / (1024 * 1024)
+            raise HTTPException(status_code=413, detail=f"{label}超过 {limit_mb:g} MB 的大小限制")
+        content.extend(chunk)
+    return bytes(content)
 
 
 def _first_quote(draft) -> str | None:

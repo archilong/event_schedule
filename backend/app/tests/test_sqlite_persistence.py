@@ -1,3 +1,4 @@
+from contextlib import closing
 import sqlite3
 
 from sqlmodel import Session, SQLModel, create_engine
@@ -7,7 +8,7 @@ from app.models import User
 from app.utils import hash_password
 
 
-def test_runtime_sqlite_restores_and_persists_after_commit(monkeypatch, tmp_path):
+def test_runtime_sqlite_restores_and_flushes_snapshot(monkeypatch, tmp_path):
     runtime_path = tmp_path / "runtime" / "event_schedule.db"
     persistent_path = tmp_path / "persistent" / "event_schedule.db"
     persistent_path.parent.mkdir(parents=True)
@@ -21,10 +22,11 @@ def test_runtime_sqlite_restores_and_persists_after_commit(monkeypatch, tmp_path
 
     monkeypatch.setattr(db.settings, "database_url", f"sqlite:///{runtime_path}")
     monkeypatch.setattr(db.settings, "persistent_database_path", str(persistent_path))
+    monkeypatch.setattr(db.settings, "sqlite_snapshot_interval_seconds", 3600)
     monkeypatch.setattr(db, "is_sqlite", True)
 
     db._prepare_runtime_sqlite_database()
-    with sqlite3.connect(runtime_path) as connection:
+    with closing(sqlite3.connect(runtime_path)) as connection:
         assert connection.execute("SELECT username FROM user").fetchone() == ("existing",)
 
     runtime_engine = create_engine(
@@ -35,8 +37,12 @@ def test_runtime_sqlite_restores_and_persists_after_commit(monkeypatch, tmp_path
         session.add(User(username="new-user", password_hash=hash_password("password")))
         session.commit()
     runtime_engine.dispose()
+    with closing(sqlite3.connect(persistent_path)) as connection:
+        before_flush = {row[0] for row in connection.execute("SELECT username FROM user")}
+    assert before_flush == {"existing"}
+    assert db.flush_runtime_sqlite_persistence() is True
 
-    with sqlite3.connect(persistent_path) as connection:
+    with closing(sqlite3.connect(persistent_path)) as connection:
         usernames = {row[0] for row in connection.execute("SELECT username FROM user")}
     assert usernames == {"existing", "new-user"}
     assert not list(persistent_path.parent.glob(".*.tmp"))

@@ -11,6 +11,7 @@ from sqlmodel import Session, select
 from app.config import get_settings
 from app.models import ModelProfile, Priority
 from app.schemas import ExtractedEventDraft
+from app.services.http_client import get_http_client
 
 
 SYSTEM_PROMPT = """你是一个中文事件日程抽取引擎。你的任务是从聊天通知、文档内容或语音转写中抽取需要创建日程的事件。
@@ -222,10 +223,10 @@ async def _post_chat_completion(
     url = profile.base_url.rstrip("/") + "/chat/completions"
     headers = {"Authorization": f"Bearer {profile.api_key}", "Content-Type": "application/json"}
 
-    async with httpx.AsyncClient(timeout=profile.timeout_seconds) as client:
-        response = await client.post(url, headers=headers, json=payload)
-        response.raise_for_status()
-        data = response.json()
+    client = get_http_client()
+    response = await client.post(url, headers=headers, json=payload, timeout=profile.timeout_seconds)
+    response.raise_for_status()
+    data = response.json()
     return _message_content_text(data["choices"][0]["message"].get("content"))
 
 

@@ -111,18 +111,14 @@ def test_native_vision_request_contains_image_payload(monkeypatch):
         def __init__(self, timeout):
             captured["timeout"] = timeout
 
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type, exc, traceback):
-            return False
-
-        async def post(self, url, headers, json):
+        async def post(self, url, headers, json, timeout):
+            captured["timeout"] = timeout
             captured["url"] = url
             captured["payload"] = json
             return FakeResponse()
 
-    monkeypatch.setattr(ai.httpx, "AsyncClient", FakeClient)
+    fake_client = FakeClient(30)
+    monkeypatch.setattr(ai, "get_http_client", lambda: fake_client)
     engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
     SQLModel.metadata.create_all(engine)
 

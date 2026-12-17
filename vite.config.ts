@@ -7,14 +7,14 @@ function readAppMeta() {
   let version = "1.6.4";
   let versionCode = 11;
   try {
-    const pkgRaw = fs.readFileSync(path.resolve(__dirname, "package.json"), "utf-8");
+    const pkgRaw = fs.readFileSync(path.resolve(import.meta.dirname, "package.json"), "utf-8");
     const pkg = JSON.parse(pkgRaw) as { version?: string };
     if (pkg.version) version = pkg.version;
   } catch {
     // Keep fallback version
   }
   try {
-    const gradleRaw = fs.readFileSync(path.resolve(__dirname, "android/app/build.gradle"), "utf-8");
+    const gradleRaw = fs.readFileSync(path.resolve(import.meta.dirname, "android/app/build.gradle"), "utf-8");
     const codeMatch = gradleRaw.match(/versionCode\s+(\d+)/);
     if (codeMatch) versionCode = Number(codeMatch[1]);
     const nameMatch = gradleRaw.match(/versionName\s+"([^"]+)"/);

@@ -37,13 +37,14 @@ class Settings(BaseSettings):
     backup_git_token: str = ""
     backup_git_work_dir: str = ""
     sqlite_busy_timeout_seconds: int = 5
+    sqlite_snapshot_interval_seconds: float = 1.0
     asr_model_path: str = "models/vosk-model-small-cn-0.22"
     admin_username: str = "admin"
     admin_password: str = ""
-    app_update_version: str = "1.6.7"
-    app_update_version_code: int = 14
+    app_update_version: str = "1.6.8"
+    app_update_version_code: int = 15
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家支持本地持久化缓存与静默差异同步，进入不再重复刷新；清空输入框占位提示；修复事件总览堆叠卡片遮挡新建与详情编辑弹窗的层级问题。"
+    app_update_notes: str = "优化 SQLite 写入与上传限制，修复状态刷新和统计一致性；事件管家缓存迁移至 IndexedDB；页面按需加载并减少无效渲染；升级安全依赖。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

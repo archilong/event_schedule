@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from app.models import ModelProfile
+from app.services.http_client import get_http_client
 
 
 EVENT_BUTLER_SYSTEM_PROMPT = """你是“事件管家”，一个兼顾日程管理、事件创建与通用知识问答的中文智能助手。
@@ -827,64 +828,69 @@ class EventButlerService:
             "Content-Type": "application/json",
         }
 
-        async with httpx.AsyncClient(timeout=self.profile.timeout_seconds) as client:
-            for round_index in range(self.max_tool_rounds + 1):
-                payload: dict[str, Any] = {
-                    "model": self.profile.model_id,
-                    "messages": conversation,
-                    "temperature": self.profile.temperature,
-                    "tools": toolkit.schemas(),
-                    "tool_choice": "auto",
+        client = get_http_client()
+        for round_index in range(self.max_tool_rounds + 1):
+            payload: dict[str, Any] = {
+                "model": self.profile.model_id,
+                "messages": conversation,
+                "temperature": self.profile.temperature,
+                "tools": toolkit.schemas(),
+                "tool_choice": "auto",
+            }
+            if self.profile.provider.lower() in {"moonshot", "kimi"} and re.search(
+                r"kimi-k2\.[56]", self.profile.model_id.lower()
+            ):
+                payload.pop("temperature", None)
+                payload["thinking"] = {"type": "disabled"}
+
+            try:
+                response = await client.post(
+                    url,
+                    headers=headers,
+                    json=payload,
+                    timeout=self.profile.timeout_seconds,
+                )
+                response.raise_for_status()
+                message = response.json()["choices"][0]["message"]
+            except Exception as exc:
+                raise EventButlerModelError(f"事件管家模型调用失败：{_format_model_error(exc)}") from exc
+
+            tool_calls = message.get("tool_calls") or []
+            if not tool_calls:
+                content = _message_content_text(message.get("content"))
+                if not content.strip():
+                    raise EventButlerModelError("事件管家模型未返回有效内容。")
+                return content.strip(), called_tools
+
+            if round_index >= self.max_tool_rounds:
+                raise EventButlerModelError("事件管家工具调用轮次超过限制。")
+            conversation.append(
+                {
+                    "role": "assistant",
+                    "content": message.get("content") or "",
+                    "tool_calls": tool_calls,
                 }
-                if self.profile.provider.lower() in {"moonshot", "kimi"} and re.search(
-                    r"kimi-k2\.[56]", self.profile.model_id.lower()
-                ):
-                    payload.pop("temperature", None)
-                    payload["thinking"] = {"type": "disabled"}
-
+            )
+            for call in tool_calls[:6]:
+                function = call.get("function") if isinstance(call, Mapping) else None
+                name = str((function or {}).get("name") or "")
+                call_id = str(call.get("id") or f"tool-{round_index}-{len(called_tools)}")
                 try:
-                    response = await client.post(url, headers=headers, json=payload)
-                    response.raise_for_status()
-                    message = response.json()["choices"][0]["message"]
+                    arguments = json.loads((function or {}).get("arguments") or "{}")
+                    if not isinstance(arguments, dict):
+                        raise ValueError("arguments must be an object")
+                    result = toolkit.execute(name, arguments)
                 except Exception as exc:
-                    raise EventButlerModelError(f"事件管家模型调用失败：{_format_model_error(exc)}") from exc
-
-                tool_calls = message.get("tool_calls") or []
-                if not tool_calls:
-                    content = _message_content_text(message.get("content"))
-                    if not content.strip():
-                        raise EventButlerModelError("事件管家模型未返回有效内容。")
-                    return content.strip(), called_tools
-
-                if round_index >= self.max_tool_rounds:
-                    raise EventButlerModelError("事件管家工具调用轮次超过限制。")
+                    result = {"error": str(exc)}
+                called_tools.append(name or "unknown")
                 conversation.append(
                     {
-                        "role": "assistant",
-                        "content": message.get("content") or "",
-                        "tool_calls": tool_calls,
+                        "role": "tool",
+                        "tool_call_id": call_id,
+                        "name": name,
+                        "content": json.dumps(result, ensure_ascii=False, separators=(",", ":")),
                     }
                 )
-                for call in tool_calls[:6]:
-                    function = call.get("function") if isinstance(call, Mapping) else None
-                    name = str((function or {}).get("name") or "")
-                    call_id = str(call.get("id") or f"tool-{round_index}-{len(called_tools)}")
-                    try:
-                        arguments = json.loads((function or {}).get("arguments") or "{}")
-                        if not isinstance(arguments, dict):
-                            raise ValueError("arguments must be an object")
-                        result = toolkit.execute(name, arguments)
-                    except Exception as exc:
-                        result = {"error": str(exc)}
-                    called_tools.append(name or "unknown")
-                    conversation.append(
-                        {
-                            "role": "tool",
-                            "tool_call_id": call_id,
-                            "name": name,
-                            "content": json.dumps(result, ensure_ascii=False, separators=(",", ":")),
-                        }
-                    )
         raise EventButlerModelError("事件管家模型调用未完成。")
 
 

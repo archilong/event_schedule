@@ -18,6 +18,10 @@ Android 测试包会在构建时读取 `.env.android` 里的 API 地址。部署
 VITE_API_BASE=http://YOUR_SERVER_IP:8000
 ```
 
+## 构建环境
+
+Capacitor 8 的 Android 模块使用 Java 21 编译，请先安装 JDK 21，并让 `JAVA_HOME` 指向该版本；使用 JDK 17 会出现“无效的源发行版：21”。
+
 修改后重新打包：
 
 ```powershell

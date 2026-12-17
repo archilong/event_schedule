@@ -1,5 +1,6 @@
 from collections.abc import Generator
 from contextlib import contextmanager
+import logging
 import os
 from pathlib import Path
 import shutil
@@ -15,6 +16,7 @@ from app.config import get_settings
 
 settings = get_settings()
 is_sqlite = settings.database_url.startswith("sqlite")
+logger = logging.getLogger(__name__)
 
 
 def _sqlite_database_path(database_url: str) -> Path | None:
@@ -73,6 +75,9 @@ connect_args = (
 engine = create_engine(settings.database_url, echo=False, connect_args=connect_args, pool_pre_ping=True)
 _sqlite_write_lock = threading.Lock()
 _WRITE_LOCK_INFO_KEY = "event_schedule_sqlite_write_lock"
+_sqlite_snapshot_state_lock = threading.Lock()
+_sqlite_snapshot_timer: threading.Timer | None = None
+_sqlite_snapshot_dirty = False
 
 
 if is_sqlite:
@@ -102,7 +107,7 @@ if is_sqlite:
         wrote_data = bool(session.info.get(_WRITE_LOCK_INFO_KEY))
         try:
             if wrote_data:
-                _persist_runtime_sqlite_database()
+                _schedule_runtime_sqlite_persistence()
         finally:
             _release_sqlite_write_lock(session)
 
@@ -115,6 +120,58 @@ def _release_sqlite_write_lock(session: OrmSession) -> None:
     if not session.info.pop(_WRITE_LOCK_INFO_KEY, False):
         return
     _sqlite_write_lock.release()
+
+
+def _needs_runtime_sqlite_snapshot() -> bool:
+    runtime_path = _sqlite_database_path(settings.database_url)
+    persistent_path = _persistent_sqlite_path()
+    return bool(runtime_path and persistent_path and runtime_path != persistent_path and runtime_path.exists())
+
+
+def _schedule_runtime_sqlite_persistence() -> None:
+    global _sqlite_snapshot_dirty, _sqlite_snapshot_timer
+    if not _needs_runtime_sqlite_snapshot():
+        return
+    with _sqlite_snapshot_state_lock:
+        _sqlite_snapshot_dirty = True
+        if _sqlite_snapshot_timer is not None:
+            return
+        interval = max(0.05, float(settings.sqlite_snapshot_interval_seconds))
+        timer = threading.Timer(interval, _run_scheduled_sqlite_persistence)
+        timer.name = "event-schedule-sqlite-snapshot"
+        timer.daemon = True
+        _sqlite_snapshot_timer = timer
+        timer.start()
+
+
+def _run_scheduled_sqlite_persistence() -> None:
+    global _sqlite_snapshot_timer
+    with _sqlite_snapshot_state_lock:
+        _sqlite_snapshot_timer = None
+    try:
+        flush_runtime_sqlite_persistence()
+    except Exception:
+        logger.exception("Failed to persist the runtime SQLite snapshot")
+        _schedule_runtime_sqlite_persistence()
+
+
+def flush_runtime_sqlite_persistence(*, force: bool = False) -> bool:
+    global _sqlite_snapshot_dirty, _sqlite_snapshot_timer
+    with _sqlite_snapshot_state_lock:
+        if _sqlite_snapshot_timer is not None:
+            _sqlite_snapshot_timer.cancel()
+            _sqlite_snapshot_timer = None
+        if not _sqlite_snapshot_dirty and not force:
+            return False
+        _sqlite_snapshot_dirty = False
+    try:
+        with _sqlite_write_lock:
+            _persist_runtime_sqlite_database()
+    except Exception:
+        with _sqlite_snapshot_state_lock:
+            _sqlite_snapshot_dirty = True
+        raise
+    return True
 
 
 def configure_sqlite_database() -> None:

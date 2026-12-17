@@ -7,8 +7,15 @@ import type {
 } from "../types";
 
 const BUTLER_CACHE_PREFIX = "event_schedule_butler_cache_v1:";
+const BUTLER_IDB_NAME = "event_schedule_butler_cache";
+const BUTLER_IDB_STORE = "cache";
+const BUTLER_IDB_VERSION = 1;
+const BUTLER_WRITE_DEBOUNCE_MS = 120;
 const MAX_CACHED_CONVERSATIONS = 30;
 const MAX_CACHED_MESSAGES_PER_CONVERSATION = 200;
+let cacheDbPromise: Promise<IDBDatabase | null> | null = null;
+const pendingWrites = new Map<string, ButlerLocalCache>();
+const writeTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 export interface ButlerLocalCache {
   version: 1;
@@ -20,6 +27,47 @@ export interface ButlerLocalCache {
 
 function cacheKey(userId: string) {
   return `${BUTLER_CACHE_PREFIX}${userId}`;
+}
+
+function openButlerCacheDb() {
+  if (typeof window === "undefined" || !("indexedDB" in window)) {
+    return Promise.resolve(null);
+  }
+  if (cacheDbPromise) return cacheDbPromise;
+  cacheDbPromise = new Promise((resolve) => {
+    const request = window.indexedDB.open(BUTLER_IDB_NAME, BUTLER_IDB_VERSION);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(BUTLER_IDB_STORE)) {
+        db.createObjectStore(BUTLER_IDB_STORE, { keyPath: "userId" });
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => resolve(null);
+    request.onblocked = () => resolve(null);
+  });
+  return cacheDbPromise;
+}
+
+function normalizeButlerCache(parsed: Partial<ButlerLocalCache> | null | undefined): ButlerLocalCache | null {
+  if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.conversations)) {
+    return null;
+  }
+  const messagesByConversation: Record<string, ButlerMessage[]> = {};
+  if (parsed.messagesByConversation && typeof parsed.messagesByConversation === "object") {
+    for (const [convId, list] of Object.entries(parsed.messagesByConversation)) {
+      if (Array.isArray(list)) {
+        messagesByConversation[convId] = list;
+      }
+    }
+  }
+  return {
+    version: 1,
+    updatedAt: typeof parsed.updatedAt === "number" ? parsed.updatedAt : Date.now(),
+    activeConversationId: typeof parsed.activeConversationId === "string" ? parsed.activeConversationId : null,
+    conversations: parsed.conversations,
+    messagesByConversation,
+  };
 }
 
 function sanitizeAttachmentsForStorage(attachments?: ButlerAttachment[]): ButlerAttachment[] | undefined {
@@ -71,31 +119,13 @@ export function readButlerCache(userId: string): ButlerLocalCache | null {
   try {
     const raw = window.localStorage.getItem(cacheKey(userId));
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<ButlerLocalCache>;
-    if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.conversations)) {
-      return null;
-    }
-    const messagesByConversation: Record<string, ButlerMessage[]> = {};
-    if (parsed.messagesByConversation && typeof parsed.messagesByConversation === "object") {
-      for (const [convId, list] of Object.entries(parsed.messagesByConversation)) {
-        if (Array.isArray(list)) {
-          messagesByConversation[convId] = list;
-        }
-      }
-    }
-    return {
-      version: 1,
-      updatedAt: typeof parsed.updatedAt === "number" ? parsed.updatedAt : Date.now(),
-      activeConversationId: typeof parsed.activeConversationId === "string" ? parsed.activeConversationId : null,
-      conversations: parsed.conversations,
-      messagesByConversation,
-    };
+    return normalizeButlerCache(JSON.parse(raw) as Partial<ButlerLocalCache>);
   } catch {
     return null;
   }
 }
 
-export function writeButlerCache(userId: string, cache: ButlerLocalCache): void {
+function writeLegacyButlerCache(userId: string, cache: ButlerLocalCache): void {
   if (!userId || typeof window === "undefined") return;
   const limits = [MAX_CACHED_CONVERSATIONS, 10, 3, 1];
   for (const limit of limits) {
@@ -107,6 +137,95 @@ export function writeButlerCache(userId: string, cache: ButlerLocalCache): void 
       // Retry with fewer cached conversations if localStorage quota is tight
     }
   }
+}
+
+async function readIndexedButlerCache(userId: string): Promise<ButlerLocalCache | null> {
+  const db = await openButlerCacheDb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const request = db.transaction(BUTLER_IDB_STORE, "readonly").objectStore(BUTLER_IDB_STORE).get(userId);
+      request.onsuccess = () => {
+        const record = request.result as { cache?: Partial<ButlerLocalCache> } | undefined;
+        resolve(normalizeButlerCache(record?.cache));
+      };
+      request.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function writeIndexedButlerCache(userId: string, cache: ButlerLocalCache): Promise<boolean> {
+  const db = await openButlerCacheDb();
+  if (!db) return false;
+  return new Promise((resolve) => {
+    try {
+      const transaction = db.transaction(BUTLER_IDB_STORE, "readwrite");
+      transaction.objectStore(BUTLER_IDB_STORE).put({ userId, cache });
+      transaction.oncomplete = () => resolve(true);
+      transaction.onerror = () => resolve(false);
+      transaction.onabort = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+async function flushButlerCacheWrite(userId: string) {
+  const cache = pendingWrites.get(userId);
+  pendingWrites.delete(userId);
+  if (!cache) return;
+  const saved = await writeIndexedButlerCache(userId, cache);
+  if (saved) {
+    try {
+      window.localStorage.removeItem(cacheKey(userId));
+    } catch {
+      // Ignore storage cleanup failures after the IndexedDB write succeeded.
+    }
+    return;
+  }
+  writeLegacyButlerCache(userId, cache);
+}
+
+export async function loadButlerCache(userId: string): Promise<ButlerLocalCache | null> {
+  if (!userId || typeof window === "undefined") return null;
+  const indexed = await readIndexedButlerCache(userId);
+  const legacy = readButlerCache(userId);
+  if (legacy && (!indexed || legacy.updatedAt > indexed.updatedAt)) {
+    writeButlerCache(userId, legacy);
+    return legacy;
+  }
+  if (indexed) {
+    try {
+      window.localStorage.removeItem(cacheKey(userId));
+    } catch {
+      // Ignore cleanup failures when the IndexedDB cache is authoritative.
+    }
+  }
+  return indexed;
+}
+
+export function writeButlerCache(userId: string, cache: ButlerLocalCache): void {
+  if (!userId || typeof window === "undefined") return;
+  pendingWrites.set(userId, cache);
+  const existingTimer = writeTimers.get(userId);
+  if (existingTimer) clearTimeout(existingTimer);
+  const timer = setTimeout(() => {
+    writeTimers.delete(userId);
+    void flushButlerCacheWrite(userId);
+  }, BUTLER_WRITE_DEBOUNCE_MS);
+  writeTimers.set(userId, timer);
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", () => {
+    for (const [userId, timer] of writeTimers) {
+      clearTimeout(timer);
+      void flushButlerCacheWrite(userId);
+    }
+    writeTimers.clear();
+  });
 }
 
 function areFilesEqual(left: ButlerGeneratedFile[] | undefined, right: ButlerGeneratedFile[] | undefined): boolean {

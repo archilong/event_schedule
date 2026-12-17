@@ -41,6 +41,16 @@
   --segmented-thumb: #ffffff;
 }
 
+.module-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 240px;
+  color: var(--muted);
+  font-size: 14px;
+}
+
 :root[data-theme="deep"] {
   color-scheme: dark;
   --ink: #f5f5f7;

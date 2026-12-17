@@ -45,10 +45,9 @@ import { resolveDefaultModel } from "../utils/appHelpers";
 import {
   areButlerConversationsEqual,
   areButlerMessagesEqual,
+  loadButlerCache,
   mergeLocalMessagePreviews,
-  readButlerCache,
   writeButlerCache,
-  type ButlerLocalCache,
 } from "../utils/butlerCache";
 import { AppleSelect, type ApplePickerOption } from "./ApplePicker";
 import { ButlerAvatarOrb, ButlerIcon } from "./ButlerIcon";
@@ -190,28 +189,13 @@ export function ButlerModule({
   formatDateTime,
   formatTagName,
 }: ButlerModuleProps) {
-  const initialCacheRef = useRef<ButlerLocalCache | null | undefined>(undefined);
-  if (initialCacheRef.current === undefined) {
-    initialCacheRef.current = readButlerCache(user.id);
-  }
-  const initialCache = initialCacheRef.current;
-  const initialConversations = initialCache?.conversations ?? [];
-  const initialActiveId =
-    initialCache?.activeConversationId
-    && initialConversations.some((item) => item.id === initialCache.activeConversationId)
-      ? initialCache.activeConversationId
-      : initialConversations[0]?.id ?? null;
-  const initialMessages =
-    initialActiveId && initialCache?.messagesByConversation?.[initialActiveId]
-      ? initialCache.messagesByConversation[initialActiveId]
-      : [];
-
-  const [conversations, setConversations] = useState<ButlerConversation[]>(initialConversations);
-  const [activeConversationId, setActiveConversationId] = useState<string | null>(initialActiveId);
-  const [messages, setMessages] = useState<ButlerMessage[]>(initialMessages);
+  const [conversations, setConversations] = useState<ButlerConversation[]>([]);
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<ButlerMessage[]>([]);
   const [input, setInput] = useState("");
   const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
-  const [loading, setLoading] = useState(!initialCache);
+  const [loading, setLoading] = useState(true);
+  const [cacheReady, setCacheReady] = useState(false);
   const [sending, setSending] = useState(false);
   const [creating, setCreating] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -237,13 +221,11 @@ export function ButlerModule({
   const isAtBottomRef = useRef(true);
   const savedScrollTopRef = useRef(0);
   const mountedRef = useRef(true);
-  const hasLocalCacheRef = useRef(Boolean(initialCache));
-  const conversationsRef = useRef<ButlerConversation[]>(initialConversations);
-  const activeConversationIdRef = useRef<string | null>(initialActiveId);
-  const messagesRef = useRef<ButlerMessage[]>(initialMessages);
-  const messagesCacheRef = useRef<Record<string, ButlerMessage[]>>({
-    ...(initialCache?.messagesByConversation ?? {}),
-  });
+  const hasLocalCacheRef = useRef(false);
+  const conversationsRef = useRef<ButlerConversation[]>([]);
+  const activeConversationIdRef = useRef<string | null>(null);
+  const messagesRef = useRef<ButlerMessage[]>([]);
+  const messagesCacheRef = useRef<Record<string, ButlerMessage[]>>({});
   const sendingRef = useRef(false);
   const syncEpochRef = useRef(0);
 
@@ -298,6 +280,45 @@ export function ButlerModule({
       mountedRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void loadButlerCache(user.id)
+      .then((cache) => {
+        if (cancelled || !mountedRef.current) return;
+        if (cache) {
+          const nextConversations = cache.conversations;
+          const nextActiveId =
+            cache.activeConversationId
+            && nextConversations.some((item) => item.id === cache.activeConversationId)
+              ? cache.activeConversationId
+              : nextConversations[0]?.id ?? null;
+          const nextMessages =
+            nextActiveId && cache.messagesByConversation[nextActiveId]
+              ? cache.messagesByConversation[nextActiveId]
+              : [];
+          conversationsRef.current = nextConversations;
+          activeConversationIdRef.current = nextActiveId;
+          messagesRef.current = nextMessages;
+          messagesCacheRef.current = { ...cache.messagesByConversation };
+          hasLocalCacheRef.current = true;
+          setConversations(nextConversations);
+          setActiveConversationId(nextActiveId);
+          setMessages(nextMessages);
+          setLoading(false);
+        }
+        setCacheReady(true);
+      })
+      .catch(() => {
+        if (!cancelled && mountedRef.current) {
+          setLoading(false);
+          setCacheReady(true);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user.id]);
 
   useEffect(() => {
     void refreshCachedFiles();
@@ -397,8 +418,9 @@ export function ButlerModule({
       setMenuOpen(false);
       return;
     }
+    if (!cacheReady) return;
     void syncFromServer();
-  }, [isActive]);
+  }, [cacheReady, isActive]);
 
   // Synchronously position container before paint on load/switch; smooth scroll ONLY when user sends/receives
   useLayoutEffect(() => {

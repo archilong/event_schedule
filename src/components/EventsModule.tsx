@@ -331,6 +331,11 @@ export function EventsModule({
     }
     return items;
   }, [safeActiveIndex, visibleEvents]);
+  const dotWindowStart = Math.max(
+    0,
+    Math.min(safeActiveIndex - 5, Math.max(0, visibleEvents.length - 12)),
+  );
+  const visibleDotEvents = visibleEvents.slice(dotWindowStart, dotWindowStart + 12);
 
   const dragProgress = flyDirection ? 1 : Math.min(1, Math.abs(dragX) / 140);
 
@@ -809,23 +814,28 @@ export function EventsModule({
 
             {visibleEvents.length > 1 && (
               <div className="apple-portrait-dots" role="tablist" aria-label="卡片进度">
-                {visibleEvents.slice(0, 12).map((event, idx) => (
-                  <button
-                    key={event.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={idx === safeActiveIndex}
-                    aria-label={`切换到第 ${idx + 1} 张卡片`}
-                    className={idx === safeActiveIndex ? "apple-portrait-dot active" : "apple-portrait-dot"}
-                    onClick={() => {
-                      setDragX(0);
-                      setFlyDirection(null);
-                      setActiveStackIndex(idx);
-                    }}
-                  />
-                ))}
+                {visibleDotEvents.map((event, offset) => {
+                  const idx = dotWindowStart + offset;
+                  return (
+                    <button
+                      key={event.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={idx === safeActiveIndex}
+                      aria-label={`切换到第 ${idx + 1} 张卡片`}
+                      className={idx === safeActiveIndex ? "apple-portrait-dot active" : "apple-portrait-dot"}
+                      onClick={() => {
+                        setDragX(0);
+                        setFlyDirection(null);
+                        setActiveStackIndex(idx);
+                      }}
+                    />
+                  );
+                })}
                 {visibleEvents.length > 12 && (
-                  <span className="apple-portrait-dot-more">+{visibleEvents.length - 12}</span>
+                  <span className="apple-portrait-dot-more">
+                    {dotWindowStart + 1}-{dotWindowStart + visibleDotEvents.length}/{visibleEvents.length}
+                  </span>
                 )}
               </div>
             )}

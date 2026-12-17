@@ -189,13 +189,8 @@ def test_missing_deepagents_falls_back_to_openai_compatible_tool_loop(monkeypatc
         def __init__(self, timeout):
             assert timeout == 30
 
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type, exc, traceback):
-            return False
-
-        async def post(self, url, headers, json):
+        async def post(self, url, headers, json, timeout):
+            assert timeout == 30
             assert url == "https://model.example/v1/chat/completions"
             assert headers["Authorization"] == "Bearer secret-key"
             captured_payloads.append(json)
@@ -225,7 +220,8 @@ def test_missing_deepagents_falls_back_to_openai_compatible_tool_loop(monkeypatc
                 {"choices": [{"message": {"content": "建议先完成两天内截止的事件管家设计。"}}]}
             )
 
-    monkeypatch.setattr(event_butler.httpx, "AsyncClient", FakeClient)
+    fake_client = FakeClient(30)
+    monkeypatch.setattr(event_butler, "get_http_client", lambda: fake_client)
     service = EventButlerService(
         _profile(),
         deep_agent_factory=lambda profile, toolkit: None,

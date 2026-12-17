@@ -28,14 +28,12 @@ import {
 import { App as CapacitorApp } from "@capacitor/app";
 import { Capacitor, registerPlugin } from "@capacitor/core";
 import type { ComponentType, PointerEvent as ReactPointerEvent } from "react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { API_REQUEST_ACTIVITY_EVENT, api, getStoredAuthUser, hasApiToken, isAuthError, setApiToken } from "./api";
 import { AppleSegmentSelect, AppleSelect, type ApplePickerOption } from "./components/ApplePicker";
 import { ButlerIcon } from "./components/ButlerIcon";
-import { ButlerModule } from "./components/ButlerModule";
-import { EventsModule } from "./components/EventsModule";
-import { SettingsModule, type SettingsSection } from "./components/SettingsModule";
+import type { SettingsSection } from "./components/SettingsModule";
 import { loadSourceImageBlob } from "./sourceImageCache";
 import type { AuthUser, EventItem, ModelProfile, Priority, Source, Stats, Tag } from "./types";
 import {
@@ -47,6 +45,10 @@ import {
   resolveEventReminderDate,
   saveLocalEventReminder,
 } from "./utils/appHelpers";
+
+const ButlerModule = memo(lazy(() => import("./components/ButlerModule").then((module) => ({ default: module.ButlerModule }))));
+const EventsModule = lazy(() => import("./components/EventsModule").then((module) => ({ default: module.EventsModule })));
+const SettingsModule = lazy(() => import("./components/SettingsModule").then((module) => ({ default: module.SettingsModule })));
 
 type View = "butler" | "events" | "calendar" | "gantt" | "settings";
 type ThemeMode = "light" | "deep";
@@ -425,6 +427,7 @@ function App() {
     const stored = readStoredFeatureVisibility();
     return primaryViews.find((id) => stored[id]) ?? "butler";
   });
+  const [butlerMounted, setButlerMounted] = useState(() => view === "butler");
   const [settingsSection, setSettingsSection] = useState<SettingsSection>(null);
   const [focusPermissionsToken, setFocusPermissionsToken] = useState(0);
   const [events, setEvents] = useState<EventItem[]>(() => initialBootstrapCache?.events ?? []);
@@ -440,6 +443,10 @@ function App() {
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => readStoredTheme());
   const [featureVisibility, setFeatureVisibility] = useState<FeatureVisibility>(() => readStoredFeatureVisibility());
   const [reminderSettings, setReminderSettings] = useState<ReminderSettings>(() => readStoredReminderSettings());
+  const eventsRef = useRef(events);
+  const tagsRef = useRef(tags);
+  const modelsRef = useRef(models);
+  const statsRef = useRef(stats);
   const refreshRetryTimerRef = useRef<number | null>(null);
   const refreshRetryDelayRef = useRef(8_000);
   const refreshInFlightRef = useRef(false);
@@ -447,6 +454,11 @@ function App() {
   const visibleRefreshTimerRef = useRef<number | null>(null);
   const reminderSettingsRef = useRef(reminderSettings);
   const reminderScheduleKeyRef = useRef("");
+
+  eventsRef.current = events;
+  tagsRef.current = tags;
+  modelsRef.current = models;
+  statsRef.current = stats;
 
   const refreshNativePermissions = async () => {
     if (!isAndroidBuild || !Capacitor.isNativePlatform()) return null;
@@ -498,9 +510,7 @@ function App() {
         setTags(bootstrap.tags);
         setModels(bootstrap.models);
         setStats(bootstrap.stats);
-        if (selectedEvent) {
-          setSelectedEvent(hydratedEvents.find((event) => event.id === selectedEvent.id) ?? null);
-        }
+        setSelectedEvent((current) => current ? hydratedEvents.find((event) => event.id === current.id) ?? null : null);
         writeBootstrapCache(authUser.id, { ...bootstrap, events: hydratedEvents });
         clearRefreshRetry();
         refreshRetryDelayRef.current = 4_000;
@@ -523,12 +533,12 @@ function App() {
         clearAuthState();
         return;
       }
-      if (eventResult.status === "fulfilled") {
-        const eventData = hydrateEventsReminders(eventResult.value);
+      const eventData = eventResult.status === "fulfilled"
+        ? hydrateEventsReminders(eventResult.value)
+        : null;
+      if (eventData) {
         setEvents(eventData);
-        if (selectedEvent) {
-          setSelectedEvent(eventData.find((event) => event.id === selectedEvent.id) ?? null);
-        }
+        setSelectedEvent((current) => current ? eventData.find((event) => event.id === current.id) ?? null : null);
       }
       if (tagResult.status === "fulfilled") {
         setTags(tagResult.value);
@@ -541,10 +551,10 @@ function App() {
       }
       const hadCriticalSuccess = eventResult.status === "fulfilled" || tagResult.status === "fulfilled" || statResult.status === "fulfilled";
       if (hadCriticalSuccess) {
-        const nextEvents = eventResult.status === "fulfilled" ? hydrateEventsReminders(eventResult.value) : events;
-        const nextTags = tagResult.status === "fulfilled" ? tagResult.value : tags;
-        const nextStats = statResult.status === "fulfilled" ? statResult.value : stats;
-        const nextModels = modelResult.status === "fulfilled" ? modelResult.value : models;
+        const nextEvents = eventData ?? eventsRef.current;
+        const nextTags = tagResult.status === "fulfilled" ? tagResult.value : tagsRef.current;
+        const nextStats = statResult.status === "fulfilled" ? statResult.value : statsRef.current;
+        const nextModels = modelResult.status === "fulfilled" ? modelResult.value : modelsRef.current;
         writeBootstrapCache(authUser.id, { events: nextEvents, tags: nextTags, models: nextModels, stats: nextStats });
         clearRefreshRetry();
         refreshRetryDelayRef.current = 4_000;
@@ -559,28 +569,22 @@ function App() {
     }
   };
 
-  const upsertEvents = (updatedEvents: EventItem[]) => {
+  const upsertEvents = useCallback((updatedEvents: EventItem[]) => {
     if (!updatedEvents.length) return;
     const hydrated = hydrateEventsReminders(updatedEvents);
     setEvents((current) => {
       const updatedIds = new Set(hydrated.map((event) => event.id));
-      const nextEvents = [...hydrated, ...current.filter((event) => !updatedIds.has(event.id))];
-      setStats(buildLocalStats(nextEvents));
-      return nextEvents;
+      return [...hydrated, ...current.filter((event) => !updatedIds.has(event.id))];
     });
     setSelectedEvent((current) => hydrated.find((event) => event.id === current?.id) ?? current);
-  };
+  }, []);
 
-  const upsertEvent = (updatedEvent: EventItem) => upsertEvents([updatedEvent]);
+  const upsertEvent = useCallback((updatedEvent: EventItem) => upsertEvents([updatedEvent]), [upsertEvents]);
 
-  const removeEventLocally = (eventId: string) => {
-    setEvents((current) => {
-      const nextEvents = current.filter((event) => event.id !== eventId);
-      setStats(buildLocalStats(nextEvents));
-      return nextEvents;
-    });
+  const removeEventLocally = useCallback((eventId: string) => {
+    setEvents((current) => current.filter((event) => event.id !== eventId));
     setSelectedEvent((current) => current?.id === eventId ? null : current);
-  };
+  }, []);
 
   useEffect(() => {
     if (!hasApiToken()) {
@@ -644,6 +648,12 @@ function App() {
     document.documentElement.dataset.theme = themeMode;
     window.localStorage.setItem("event_schedule_theme", themeMode);
   }, [themeMode]);
+
+  useEffect(() => {
+    if (view === "butler") {
+      setButlerMounted(true);
+    }
+  }, [view]);
 
   useEffect(() => {
     window.localStorage.setItem("event_schedule_features", JSON.stringify(featureVisibility));
@@ -791,6 +801,7 @@ function App() {
   const tagMap = useMemo(() => new Map(tags.map((tag) => [tag.id, tag])), [tags]);
   const activeTags = useMemo(() => tags.filter((tag) => !tag.deleted_at), [tags]);
   const defaultModel = useMemo(() => resolveDefaultModel(models), [models]);
+  const displayedStats = useMemo(() => buildLocalStats(events), [events]);
   const showStats = view === "butler" || view === "events";
   const visibleNavItems = useMemo(
     () => navItems.filter((item) => item.id === "settings" || (item.id !== "gantt" && featureVisibility[item.id])),
@@ -799,6 +810,18 @@ function App() {
   const openStatsEventList = (title: string, filteredEvents: EventItem[]) => {
     setEventNameModal({ title, events: filteredEvents });
   };
+  const renderButlerCreateModal = useCallback(({ onClose, onCreated }: {
+    onClose: () => void;
+    onCreated: (event: EventItem) => void;
+  }) => (
+    <CreateEventModal
+      tags={activeTags}
+      onClose={onClose}
+      onCreated={async (createdEvent) => {
+        onCreated(createdEvent);
+      }}
+    />
+  ), [activeTags]);
 
   const logout = async () => {
     try {
@@ -847,6 +870,7 @@ function App() {
                 className={view === item.id ? "nav-item active" : "nav-item"}
                 onClick={() => {
                   setSelectedEvent(null);
+                  if (item.id === "butler") setButlerMounted(true);
                   setView(item.id);
                 }}
               >
@@ -866,80 +890,76 @@ function App() {
       </aside>
 
       <main className={showStats ? "workspace" : "workspace workspace-no-stats"}>
-        {stats && showStats && (
+        {displayedStats && showStats && (
           <StatsStrip
-            stats={stats}
+            stats={displayedStats}
             events={events}
             onOpenEvents={() => setView("events")}
             onOpenList={openStatsEventList}
           />
         )}
 
-        <ButlerModule
-          key={authUser.id}
-          isActive={view === "butler"}
-          models={models}
-          user={authUser}
-          tags={activeTags}
-          tagMap={tagMap}
-          onEventsCreated={upsertEvents}
-          onSelectEvent={setSelectedEvent}
-          renderCreateModal={({ onClose, onCreated }) => (
-            <CreateEventModal
-              tags={activeTags}
-              onClose={onClose}
-              onCreated={async (createdEvent) => {
-                onCreated(createdEvent);
-              }}
-            />
-          )}
-          nativeBridge={EventScheduleNative}
-          formatDateTime={formatDateTime}
-          formatTagName={formatTagName}
-        />
-        {view === "events" && (
-          <EventsModule
-            events={events}
+        <Suspense fallback={<div className="module-loading"><Loader2 className="spin" size={20} /> 正在加载模块</div>}>
+          {butlerMounted && <ButlerModule
+            key={authUser.id}
+            isActive={view === "butler"}
+            models={models}
+            user={authUser}
             tags={activeTags}
             tagMap={tagMap}
-            onEventCreated={upsertEvent}
-            onEventChanged={upsertEvent}
-            onSelect={setSelectedEvent}
-            onAiCreate={() => setView("butler")}
-            requestConfirm={setConfirmAction}
-            renderCloudRefresh={() => <CloudRefreshButton refresh={refresh} />}
-            renderCreateModal={({ onClose, onCreated }) => (
-              <CreateEventModal
-                tags={activeTags}
-                onClose={onClose}
-                onCreated={async (createdEvent) => {
-                  onCreated(createdEvent);
-                }}
-              />
-            )}
-            buildTagOptions={buildTagOptions}
-            formatTagName={formatTagName}
-            matchesQuickFilter={matchesQuickFilter}
-            compareEvents={compareEvents}
-            formatDateRange={formatDateRange}
+            onEventsCreated={upsertEvents}
+            onSelectEvent={setSelectedEvent}
+            renderCreateModal={renderButlerCreateModal}
+            nativeBridge={EventScheduleNative}
             formatDateTime={formatDateTime}
-            formatRemaining={formatRemaining}
-            remainingSeconds={remainingSeconds}
-            priorityLabel={priorityLabel}
-            statusLabel={statusLabel}
-          />
-        )}
-        {view === "calendar" && <CalendarView events={events} tags={activeTags} tagMap={tagMap} onSelect={setSelectedEvent} refresh={refresh} onEventCreated={upsertEvent} onOpenGantt={() => setView("gantt")} />}
-        {view === "gantt" && <GanttView events={events} tags={activeTags} tagMap={tagMap} onSelect={setSelectedEvent} refresh={refresh} onEventChanged={upsertEvent} onBackToCalendar={() => setView("calendar")} />}
-        {view === "settings" && (
-          <SettingsModule
+            formatTagName={formatTagName}
+          />}
+          {view === "events" && (
+            <EventsModule
+              events={events}
+              tags={activeTags}
+              tagMap={tagMap}
+              onEventCreated={upsertEvent}
+              onEventChanged={upsertEvent}
+              onSelect={setSelectedEvent}
+              onAiCreate={() => {
+                setButlerMounted(true);
+                setView("butler");
+              }}
+              requestConfirm={setConfirmAction}
+              renderCloudRefresh={() => <CloudRefreshButton refresh={refresh} />}
+              renderCreateModal={({ onClose, onCreated }) => (
+                <CreateEventModal
+                  tags={activeTags}
+                  onClose={onClose}
+                  onCreated={async (createdEvent) => {
+                    onCreated(createdEvent);
+                  }}
+                />
+              )}
+              buildTagOptions={buildTagOptions}
+              formatTagName={formatTagName}
+              matchesQuickFilter={matchesQuickFilter}
+              compareEvents={compareEvents}
+              formatDateRange={formatDateRange}
+              formatDateTime={formatDateTime}
+              formatRemaining={formatRemaining}
+              remainingSeconds={remainingSeconds}
+              priorityLabel={priorityLabel}
+              statusLabel={statusLabel}
+            />
+          )}
+          {view === "calendar" && <CalendarView events={events} tags={activeTags} tagMap={tagMap} onSelect={setSelectedEvent} refresh={refresh} onEventCreated={upsertEvent} onOpenGantt={() => setView("gantt")} />}
+          {view === "gantt" && <GanttView events={events} tags={activeTags} tagMap={tagMap} onSelect={setSelectedEvent} refresh={refresh} onEventChanged={upsertEvent} onBackToCalendar={() => setView("calendar")} />}
+          {view === "settings" && (
+            <SettingsModule
             activeSection={settingsSection}
             onSectionChange={setSettingsSection}
             focusPermissionsToken={focusPermissionsToken}
             isAndroidBuild={isAndroidBuild}
             appBackEventName={appBackEventName}
             user={authUser}
-            stats={stats}
+            stats={displayedStats}
             themeMode={themeMode}
             onThemeModeChange={setThemeMode}
             featureItems={featureItems}
@@ -1009,8 +1029,9 @@ function App() {
               />
             )}
             compareEventsByDeadline={(left, right) => compareEvents(left, right, "deadline")}
-          />
-        )}
+            />
+          )}
+        </Suspense>
       </main>
 
       {selectedEvent && (
