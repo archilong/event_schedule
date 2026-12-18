@@ -482,12 +482,19 @@ class PageAssistantStepRead(BaseModel):
     text: str
 
 
+class PageAssistantAttachmentRead(BaseModel):
+    name: str
+    kind: str = "file"
+    source_id: Optional[str] = None
+
+
 class PageAssistantTurnRead(BaseModel):
     id: str
     content: str
     status: Literal["running", "completed", "error"]
     steps: list[PageAssistantStepRead] = Field(default_factory=list)
     resources: list[dict[str, Any]] = Field(default_factory=list)
+    attachments: list[PageAssistantAttachmentRead] = Field(default_factory=list)
     result: str = ""
     error: str = ""
     created_at: float

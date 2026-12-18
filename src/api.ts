@@ -558,6 +558,38 @@ export const api = {
       timeoutMs: 30_000,
     },
   ),
+  sendPageAssistantMessageWithFiles: async (
+    taskId: string,
+    content: string,
+    files: File[],
+    modelProfileId?: string,
+    clientTurnId?: string,
+  ): Promise<PageAssistantTask> => {
+    const form = new FormData();
+    form.append("content", content);
+    if (modelProfileId) form.append("model_profile_id", modelProfileId);
+    if (clientTurnId) form.append("client_turn_id", clientTurnId);
+    for (const file of files) {
+      form.append("files", file);
+    }
+    const response = await fetchWithTimeout(
+      `/page-assistant/tasks/${encodeURIComponent(taskId)}/messages/upload`,
+      {
+        method: "POST",
+        headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+        body: form,
+      },
+      UPLOAD_TIMEOUT_MS,
+      clientTurnId ? 1 : 0,
+    );
+    if (!response.ok) {
+      throw new ApiError(
+        response.status,
+        parseApiErrorMessage(await response.text(), response.statusText),
+      );
+    }
+    return response.json() as Promise<PageAssistantTask>;
+  },
   butlerSuggestions: () => request<{ questions: string[] }>("/event-butler/suggestions"),
   butlerConversations: () => request<ButlerConversation[]>("/event-butler/conversations"),
   createButlerConversation: (title = "新对话") => request<ButlerConversation>("/event-butler/conversations", {

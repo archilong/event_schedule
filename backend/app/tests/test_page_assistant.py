@@ -1,5 +1,6 @@
 import asyncio
 import json
+from pathlib import Path
 import time
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
@@ -9,7 +10,7 @@ from fastapi.testclient import TestClient
 from sqlmodel import Session, SQLModel, create_engine, select
 
 from app import main
-from app.models import Birthday, ButlerConversation, Event, ModelProfile, Note, User
+from app.models import Birthday, ButlerConversation, Event, ModelProfile, Note, Source, SourceType, User
 from app.services import page_assistant
 from app.services.notes import refresh_note_knowledge_index
 from app.services.page_assistant import (
@@ -122,6 +123,318 @@ def test_birthday_page_skill_lists_creates_and_updates_birthdays():
         events = toolbox.drain_events()
         assert events[-1]["resource_type"] == "birthday"
         assert events[-1]["action"] == "updated"
+
+
+def test_page_task_attachment_snapshot_and_vision_runner(monkeypatch, tmp_path):
+    engine = _engine()
+    with Session(engine) as session:
+        user = _user(session, "page-vision-user")
+        image_path = tmp_path / "birthday.png"
+        image_path.write_bytes(b"\x89PNG\r\n\x1a\nbirthday-image")
+        source = Source(
+            user_id=user.id,
+            type=SourceType.image,
+            original_name="birthday.png",
+            content_text="",
+            file_path=str(image_path),
+        )
+        session.add(source)
+        session.commit()
+        session.refresh(source)
+        profile = ModelProfile(
+            user_id=user.id,
+            name="vision",
+            provider="openai",
+            base_url="https://example.com/v1",
+            model_id="vision-model",
+            api_key="test-key",
+            supports_vision=True,
+            use_ocr=False,
+        )
+        store = EphemeralPageTaskStore()
+        task = create_ephemeral_page_task(
+            store,
+            session,
+            user_id=user.id,
+            view="notes",
+            page_kind="birthdays",
+            page_label="生日",
+        )
+        attachments = [{"name": "birthday.png", "kind": "image", "source_id": source.id}]
+        task, turn, created = store.start_turn(
+            user.id,
+            task.id,
+            "",
+            "vision-turn-1",
+            attachments,
+        )
+        assert created is True
+        assert turn.content == page_assistant.default_page_attachment_prompt(
+            "birthday.records.v1"
+        )
+        snapshot = store.snapshot(user.id, task.id)
+        assert snapshot["turns"][0]["attachments"] == attachments
+
+        captured_messages: list[dict[str, object]] = []
+
+        async def fake_call(profile_arg, messages, tools):
+            del profile_arg, tools
+            captured_messages.extend(messages)
+            return {"content": "图片已识别。"}
+
+        monkeypatch.setattr(page_assistant, "_call_chat_model", fake_call)
+
+        async def collect():
+            runner = PageAssistantRunner(profile)
+            return [
+                event
+                async for event in runner.stream(
+                    session=session,
+                    task=task,
+                    question=turn.content,
+                    attachments=turn.attachments,
+                )
+            ]
+
+        events = asyncio.run(collect())
+        assert events[-1]["type"] == "task.completed"
+        last_user = next(
+            message
+            for message in reversed(captured_messages)
+            if message.get("role") == "user"
+        )
+        content = last_user["content"]
+        assert isinstance(content, list)
+        assert any(
+            isinstance(part, dict)
+            and part.get("type") == "image_url"
+            and str(part["image_url"]["url"]).startswith("data:image/png;base64,")
+            for part in content
+        )
+
+
+def test_birthday_image_ocr_can_create_birthday_record(monkeypatch, tmp_path):
+    engine = _engine()
+    with Session(engine) as session:
+        user = _user(session, "page-image-birthday-user")
+        image_path = tmp_path / "friend.png"
+        image_path.write_bytes(b"fake-image")
+        source = Source(
+            user_id=user.id,
+            type=SourceType.image,
+            original_name="friend.png",
+            content_text="",
+            file_path=str(image_path),
+        )
+        session.add(source)
+        session.commit()
+        session.refresh(source)
+        profile = ModelProfile(
+            user_id=user.id,
+            name="text-only",
+            provider="openai",
+            base_url="https://example.com/v1",
+            model_id="text-model",
+            api_key="test-key",
+            supports_vision=False,
+            use_ocr=True,
+        )
+        task = create_ephemeral_page_task(
+            EphemeralPageTaskStore(),
+            session,
+            user_id=user.id,
+            view="notes",
+            page_kind="birthdays",
+            page_label="生日",
+        )
+
+        async def fake_ocr(path):
+            assert path == image_path
+            return ("姓名：小林\n生日：农历八月十五\n", [])
+
+        calls = 0
+
+        async def fake_call(profile_arg, messages, tools):
+            nonlocal calls
+            del profile_arg, tools
+            calls += 1
+            if calls == 1:
+                assert any(
+                    "小林" in str(message.get("content") or "")
+                    for message in messages
+                    if message.get("role") == "user"
+                )
+                return {
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "birthday-image-call-1",
+                            "function": {
+                                "name": "create_birthday",
+                                "arguments": json.dumps(
+                                    {
+                                        "name": "小林",
+                                        "calendar_type": "lunar",
+                                        "birth_month": 8,
+                                        "birth_day": 15,
+                                    },
+                                    ensure_ascii=False,
+                                ),
+                            },
+                        }
+                    ],
+                }
+            return {"content": "已为小林创建农历八月十五的生日记录。"}
+
+        monkeypatch.setattr(page_assistant, "extract_text_from_image", fake_ocr)
+        monkeypatch.setattr(page_assistant, "_call_chat_model", fake_call)
+
+        async def collect():
+            runner = PageAssistantRunner(profile)
+            return [
+                event
+                async for event in runner.stream(
+                    session=session,
+                    task=task,
+                    question="请识别图片里的生日并创建",
+                    attachments=[
+                        {
+                            "name": "friend.png",
+                            "kind": "image",
+                            "source_id": source.id,
+                        }
+                    ],
+                )
+            ]
+
+        events = asyncio.run(collect())
+        assert calls == 2
+        assert events[-1]["type"] == "task.completed"
+        birthday = session.exec(
+            select(Birthday).where(Birthday.user_id == user.id)
+        ).one()
+        assert birthday.name == "小林"
+        assert birthday.calendar_type == "lunar"
+        assert birthday.birth_month == 8
+        assert birthday.birth_day == 15
+        assert birthday.reminder_time == "10:00"
+        assert any(
+            event["type"] == "resource.updated"
+            and event["resource_type"] == "birthday"
+            for event in events
+        )
+
+
+def test_page_vision_falls_back_when_ocr_finds_no_text(monkeypatch, tmp_path):
+    engine = _engine()
+    with Session(engine) as session:
+        user = _user(session, "page-vision-fallback-user")
+        image_path = tmp_path / "handwritten.png"
+        image_path.write_bytes(b"\x89PNG\r\n\x1a\nhandwritten-image")
+        source = Source(
+            user_id=user.id,
+            type=SourceType.image,
+            original_name="handwritten.png",
+            content_text="",
+            file_path=str(image_path),
+        )
+        session.add(source)
+        session.commit()
+        session.refresh(source)
+        profile = ModelProfile(
+            user_id=user.id,
+            name="vision-with-ocr",
+            provider="openai",
+            base_url="https://example.com/v1",
+            model_id="vision-model",
+            api_key="test-key",
+            supports_vision=True,
+            use_ocr=True,
+        )
+        task = create_ephemeral_page_task(
+            EphemeralPageTaskStore(),
+            session,
+            user_id=user.id,
+            view="notes",
+            page_kind="birthdays",
+            page_label="生日",
+        )
+
+        async def fake_ocr(path):
+            assert path == image_path
+            return ("", ["未识别到文字"])
+
+        captured: list[dict[str, object]] = []
+
+        async def fake_call(profile_arg, messages, tools):
+            del profile_arg, tools
+            captured.extend(messages)
+            return {"content": "已通过视觉识别图片。"}
+
+        monkeypatch.setattr(page_assistant, "extract_text_from_image", fake_ocr)
+        monkeypatch.setattr(page_assistant, "_call_chat_model", fake_call)
+
+        async def collect():
+            runner = PageAssistantRunner(profile)
+            return [
+                event
+                async for event in runner.stream(
+                    session=session,
+                    task=task,
+                    question="请识别这张手写生日图片",
+                    attachments=[
+                        {
+                            "name": "handwritten.png",
+                            "kind": "image",
+                            "source_id": source.id,
+                        }
+                    ],
+                )
+            ]
+
+        events = asyncio.run(collect())
+        assert events[-1]["type"] == "task.completed"
+        last_user = next(
+            message
+            for message in reversed(captured)
+            if message.get("role") == "user"
+        )
+        content = last_user["content"]
+        assert isinstance(content, list)
+        assert any(
+            isinstance(part, dict) and part.get("type") == "image_url"
+            for part in content
+        )
+
+
+def test_page_task_keeps_final_reply_after_old_max_lifetime():
+    store = EphemeralPageTaskStore()
+    now = time.time()
+    task = page_assistant.EphemeralPageTask(
+        id="long-lived-page-task",
+        user_id="long-lived-user",
+        view="notes",
+        skill_id="birthday.records.v1",
+        page_label="生日",
+        resource_id=None,
+        created_at=now - 3 * 60 * 60,
+        expires_at=now + 1,
+    )
+    turn = page_assistant.PageAssistantTurn(id="long-turn", content="识别图片")
+    task.turns.append(turn)
+    task.running_turn_id = turn.id
+    store._tasks[task.id] = task
+
+    store.apply_event(
+        task.user_id,
+        task.id,
+        turn.id,
+        {"type": "task.completed", "message": "已创建生日记录"},
+    )
+
+    snapshot = store.snapshot(task.user_id, task.id)
+    assert snapshot["status"] == "completed"
+    assert snapshot["turns"][0]["result"] == "已创建生日记录"
 
 
 def test_knowledge_tools_list_and_read_only_enabled_notes_for_current_user():
@@ -777,6 +1090,114 @@ def test_page_assistant_api_returns_immediately_and_polling_returns_background_r
             assert completed_payload is not None
             assert completed_payload["status"] == "completed"
             assert completed_payload["turns"][0]["result"] == "后台回复已经完成。"
+    finally:
+        main.app.dependency_overrides.pop(main.get_session, None)
+        main.PAGE_TASK_STORE.clear()
+
+
+def test_page_assistant_upload_api_starts_vision_turn(monkeypatch, tmp_path):
+    engine = create_engine(
+        f"sqlite:///{tmp_path / 'page-upload-api.db'}",
+        connect_args={"check_same_thread": False},
+    )
+    SQLModel.metadata.create_all(engine)
+    monkeypatch.setattr(main, "init_db", lambda: None)
+    monkeypatch.setattr(main, "seed_defaults", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(main, "start_backup_scheduler", lambda: None)
+    monkeypatch.setattr(main, "UPLOAD_DIR", tmp_path / "uploads")
+    monkeypatch.setattr(page_assistant, "engine", engine)
+
+    def override_session():
+        with Session(engine) as session:
+            yield session
+
+    main.app.dependency_overrides[main.get_session] = override_session
+
+    async def fake_call(profile_arg, messages, tools):
+        del profile_arg, messages, tools
+        await asyncio.sleep(0.05)
+        return {"content": "生日图片已处理。"}
+
+    monkeypatch.setattr(page_assistant, "_call_chat_model", fake_call)
+    username = f"page-upload-{uuid4().hex}"
+    try:
+        with TestClient(main.app) as client:
+            registered = client.post(
+                "/auth/register",
+                json={"username": username, "password": "{{SECRET_6a5b1a8e}}"},
+            )
+            assert registered.status_code == 200
+            headers = {"Authorization": f"Bearer {registered.json()['token']}"}
+            with Session(engine) as session:
+                user = session.exec(select(User).where(User.username == username)).one()
+                profile = ModelProfile(
+                    user_id=user.id,
+                    name="vision",
+                    provider="openai",
+                    base_url="https://example.com/v1",
+                    model_id="vision-model",
+                    api_key="test-key",
+                    supports_vision=True,
+                    use_ocr=False,
+                )
+                session.add(profile)
+                session.commit()
+                session.refresh(profile)
+                profile_id = profile.id
+
+            created = client.post(
+                "/page-assistant/tasks",
+                headers=headers,
+                json={
+                    "view": "notes",
+                    "page_kind": "birthdays",
+                    "page_label": "生日",
+                },
+            )
+            assert created.status_code == 200
+            task_id = created.json()["task_id"]
+
+            uploaded = client.post(
+                f"/page-assistant/tasks/{task_id}/messages/upload",
+                headers=headers,
+                data={
+                    "content": "请识别图片并创建生日",
+                    "model_profile_id": profile_id,
+                    "client_turn_id": "upload-api-turn-1",
+                },
+                files={
+                    "files": (
+                        "birthday.png",
+                        b"\x89PNG\r\n\x1a\nbirthday-image",
+                        "image/png",
+                    )
+                },
+            )
+            assert uploaded.status_code == 200, uploaded.text
+            uploaded_payload = uploaded.json()
+            assert uploaded_payload["status"] == "running"
+            assert uploaded_payload["turns"][0]["attachments"][0]["name"] == "birthday.png"
+
+            completed = None
+            for _ in range(30):
+                polled = client.get(
+                    f"/page-assistant/tasks/{task_id}",
+                    headers=headers,
+                )
+                assert polled.status_code == 200
+                completed = polled.json()
+                if completed["status"] == "completed":
+                    break
+                time.sleep(0.05)
+            assert completed is not None
+            assert completed["status"] == "completed"
+            assert completed["turns"][0]["result"] == "生日图片已处理。"
+
+            with Session(engine) as session:
+                sources = session.exec(select(Source)).all()
+                assert len(sources) == 1
+                assert sources[0].file_path
+                assert Path(sources[0].file_path).exists()
     finally:
         main.app.dependency_overrides.pop(main.get_session, None)
         main.PAGE_TASK_STORE.clear()

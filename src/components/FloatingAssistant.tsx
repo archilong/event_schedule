@@ -1,8 +1,9 @@
-import { Check, Loader2, RefreshCw, Send, Sparkles, X } from "lucide-react";
+import { Camera, Check, ImagePlus, Loader2, RefreshCw, Send, Sparkles, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, ApiError, mergeRemoteRecordsIntoLocal } from "../api";
 import type {
+  ButlerAttachment,
   EventItem,
   ModelProfile,
   NoteItem,
@@ -63,6 +64,13 @@ interface PageAssistantSession {
   error: string | null;
 }
 
+interface PendingPageAttachment {
+  id: string;
+  file: File;
+  name: string;
+  previewUrl: string;
+}
+
 const ORB_POSITION_KEY = "event_schedule_floating_ai_orb";
 const TASK_STORAGE_PREFIX = "event_schedule_page_ai_tasks_v3";
 const SHEET_MIN_HEIGHT = 220;
@@ -107,7 +115,7 @@ function suggestionsFor(context: AssistantContext) {
     return ["总结知识库中的关键主题", "检索与当前主题相关的笔记"];
   }
   if (context.view === "notes" && context.pageKind === "birthdays") {
-    return ["这个月有谁过生日？", "帮我添加一条生日记录"];
+    return ["上传图片识别生日", "这个月有谁过生日？", "帮我添加一条生日记录"];
   }
   if (context.view === "notes") {
     if (!context.note) return [];
@@ -120,6 +128,29 @@ function suggestionsFor(context: AssistantContext) {
     return ["如何修改提醒设置？", "在哪里配置 AI 模型？"];
   }
   return [];
+}
+
+function isImageFile(file: File) {
+  return file.type.startsWith("image/") || /\.(?:png|jpe?g|webp|gif|bmp)$/i.test(file.name);
+}
+
+function defaultPageImagePrompt(context: AssistantContext) {
+  if (context.view === "notes" && context.pageKind === "birthdays") {
+    return "请识别图片中的生日信息，并创建对应的生日记录。信息不完整时请先询问我。";
+  }
+  if (context.view === "notes" && context.pageKind === "knowledge") {
+    return "请识别图片中的内容，并基于我的个人知识库帮我分析或整理。";
+  }
+  if (context.view === "notes") {
+    return "请识别图片中的内容，并按我的要求处理当前笔记。";
+  }
+  if (context.view === "events" || context.view === "calendar" || context.view === "gantt") {
+    return "请识别图片中的日期和待办信息，并创建或更新相关事件。";
+  }
+  if (context.view === "settings") {
+    return "请识别图片中的内容，并说明它和当前设置页面的关系。";
+  }
+  return "请识别图片中的内容并帮我处理。";
 }
 
 function storageKey(accountId: string) {
@@ -188,11 +219,13 @@ export function FloatingAssistant({
   const [sessions, setSessions] = useState<Record<string, PageAssistantSession>>({});
   const [dismissedContexts, setDismissedContexts] = useState<Record<string, boolean>>({});
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [pendingAttachments, setPendingAttachments] = useState<Record<string, PendingPageAttachment[]>>({});
   const [position, setPosition] = useState(orbInitialPosition);
   const [sheetHeight, setSheetHeight] = useState(initialSheetHeight);
   const [keyboardInset, setKeyboardInset] = useState(0);
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
+  const previewUrlsRef = useRef<Set<string>>(new Set());
   const refreshingRef = useRef<Set<string>>(new Set());
   const startingKeysRef = useRef<Set<string>>(new Set());
   const appliedResourcesRef = useRef<Set<string>>(new Set());
@@ -208,13 +241,29 @@ export function FloatingAssistant({
   const sheetDragRef = useRef<{ startY: number; startHeight: number } | null>(null);
   const previousContextKeyRef = useRef("");
   const contentRef = useRef<HTMLDivElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const defaultModel = useMemo(() => resolveDefaultModel(models), [models]);
   const contextKey = buildAssistantContextKey(context);
   const isButler = context.view === "butler";
   const activeSession = sessions[contextKey] ?? createSession(context.label);
   const activeDraft = drafts[contextKey] ?? "";
+  const activeAttachments = pendingAttachments[contextKey] ?? [];
   const activeRunning = activeSession.submitting
     || activeSession.turns.some((turn) => turn.status === "running");
+
+  const createPreviewUrl = useCallback((file: File) => {
+    const url = URL.createObjectURL(file);
+    previewUrlsRef.current.add(url);
+    return url;
+  }, []);
+
+  const releasePreviewUrl = useCallback((url?: string | null) => {
+    if (!url || !previewUrlsRef.current.has(url)) return;
+    previewUrlsRef.current.delete(url);
+    URL.revokeObjectURL(url);
+  }, []);
 
   const updateSession = useCallback((
     key: string,
@@ -229,6 +278,43 @@ export function FloatingAssistant({
       return all;
     });
   }, []);
+
+  const addImageFiles = useCallback((fileList: FileList | File[]) => {
+    const incoming = Array.from(fileList).filter(isImageFile);
+    if (!incoming.length) return;
+    const existing = pendingAttachments[contextKey] ?? [];
+    const available = Math.max(0, 6 - existing.length);
+    if (!available) return;
+    const items: PendingPageAttachment[] = incoming.slice(0, available).map((file, index) => ({
+      id: `${Date.now()}-${index}-${file.name || "image"}`,
+      file,
+      name: file.name || `图片 ${index + 1}.png`,
+      previewUrl: createPreviewUrl(file),
+    }));
+    setPendingAttachments((current) => ({
+      ...current,
+      [contextKey]: [...(current[contextKey] ?? []), ...items],
+    }));
+    window.setTimeout(() => textareaRef.current?.focus(), 0);
+  }, [contextKey, createPreviewUrl, pendingAttachments]);
+
+  const removePendingAttachment = useCallback((id: string) => {
+    setPendingAttachments((current) => {
+      const existing = current[contextKey] ?? [];
+      const target = existing.find((item) => item.id === id);
+      if (target) releasePreviewUrl(target.previewUrl);
+      return {
+        ...current,
+        [contextKey]: existing.filter((item) => item.id !== id),
+      };
+    });
+  }, [contextKey, releasePreviewUrl]);
+
+  const clearPendingAttachments = useCallback(() => {
+    const existing = pendingAttachments[contextKey] ?? [];
+    existing.forEach((item) => releasePreviewUrl(item.previewUrl));
+    setPendingAttachments((current) => ({ ...current, [contextKey]: [] }));
+  }, [contextKey, pendingAttachments, releasePreviewUrl]);
 
   const applySnapshot = useCallback((
     key: string,
@@ -257,22 +343,43 @@ export function FloatingAssistant({
       }
     }
     writeStoredTaskId(accountId, key, snapshot.task_id);
-    updateSession(key, fallbackLabel, (current) => ({
-      ...current,
-      taskId: snapshot.task_id,
-      label: snapshot.label || current.label || fallbackLabel,
-      turns: current.submitting
-        ? [
-            ...snapshot.turns,
-            ...current.turns.filter((turn) => (
-              turn.status === "running"
-              && !snapshot.turns.some((remote) => remote.id === turn.id)
-            )),
-          ]
-        : snapshot.turns,
-      loading: false,
-      error: null,
-    }));
+    updateSession(key, fallbackLabel, (current) => {
+      const hydrateRemoteTurn = (turn: PageAssistantTurn): PageAssistantTurn => {
+        const attachments = turn.attachments ?? [];
+        if (!attachments.length) return { ...turn, attachments };
+        const localAttachments = current.turns.find((item) => item.id === turn.id)?.attachments ?? [];
+        return {
+          ...turn,
+          attachments: attachments.map((attachment, index) => {
+            const local = (attachment.source_id
+              ? localAttachments.find((item) => item.source_id === attachment.source_id)
+              : undefined)
+              ?? localAttachments[index]
+              ?? localAttachments.find((item) => item.name === attachment.name);
+            return local?.preview_url
+              ? { ...attachment, preview_url: local.preview_url }
+              : attachment;
+          }),
+        };
+      };
+      const remoteTurns = snapshot.turns.map(hydrateRemoteTurn);
+      const remoteIds = new Set(remoteTurns.map((turn) => turn.id));
+      const mergedTurns = [...remoteTurns];
+      for (const localTurn of current.turns) {
+        if (remoteIds.has(localTurn.id)) continue;
+        const insertIndex = mergedTurns.findIndex((remote) => remote.created_at > localTurn.created_at);
+        if (insertIndex === -1) mergedTurns.push(localTurn);
+        else mergedTurns.splice(insertIndex, 0, localTurn);
+      }
+      return {
+        ...current,
+        taskId: snapshot.task_id,
+        label: snapshot.label || current.label || fallbackLabel,
+        turns: mergedTurns,
+        loading: false,
+        error: null,
+      };
+    });
   }, [accountId, onBirthdayUpdated, onEventUpdated, onNoteCreated, onNoteUpdated, updateSession]);
 
   const fetchTask = useCallback(async (key: string, taskId: string, quiet = false) => {
@@ -292,15 +399,22 @@ export function FloatingAssistant({
     } catch (reason) {
       if (reason instanceof ApiError && reason.status === 404) {
         writeStoredTaskId(accountId, key, null);
-        appliedResourcesRef.current = new Set(
-          [...appliedResourcesRef.current].filter((item) => !item.startsWith(`${taskId}:`)),
-        );
+        const nowSeconds = Date.now() / 1000;
         updateSession(key, sessionsRef.current[key]?.label ?? "", (current) => ({
           ...current,
           taskId: null,
-          turns: [],
+          turns: current.turns.map((turn) => (
+            turn.status === "running"
+              ? {
+                  ...turn,
+                  status: "error",
+                  error: "本页任务连接已失效，本次对话已保留。请重新发送消息继续。",
+                  updated_at: nowSeconds,
+                }
+              : turn
+          )),
           loading: false,
-          error: "本页任务已过期，请重新发送。",
+          error: "本页任务已过期，已保留当前对话。请重新发送消息继续。",
         }));
       } else if (!quiet) {
         const message = reason instanceof Error ? reason.message : "页面任务加载失败";
@@ -337,23 +451,41 @@ export function FloatingAssistant({
     return created.task_id;
   }, [accountId, onPrepareTask, updateSession]);
 
-  const sendMessage = useCallback(async (overrideText?: string) => {
+  const sendMessage = useCallback(async (overrideText?: string, filesOverride?: File[]) => {
     const targetKey = contextKey;
     const targetLabel = context.label;
     const text = (overrideText !== undefined ? overrideText : drafts[targetKey] ?? "").trim();
-    if (!text || startingKeysRef.current.has(targetKey)) return;
+    const queuedAttachments = overrideText === undefined && filesOverride === undefined
+      ? pendingAttachments[targetKey] ?? []
+      : [];
+    const filesToSend = filesOverride ?? queuedAttachments.map((item) => item.file);
+    if ((!text && !filesToSend.length) || startingKeysRef.current.has(targetKey)) return;
     if (sessionsRef.current[targetKey]?.turns.some((turn) => turn.status === "running")) return;
     startingKeysRef.current.add(targetKey);
     setDrafts((current) => ({ ...current, [targetKey]: "" }));
+    if (!filesOverride && queuedAttachments.length) {
+      setPendingAttachments((current) => ({ ...current, [targetKey]: [] }));
+    }
 
+    const localPreviews: ButlerAttachment[] = filesToSend.map((file, index) => {
+      const queued = queuedAttachments.find((item) => item.file === file);
+      const image = isImageFile(file);
+      return {
+        name: file.name || (image ? `图片 ${index + 1}.png` : `附件 ${index + 1}`),
+        kind: image ? "image" : "document",
+        preview_url: queued?.previewUrl ?? (image ? createPreviewUrl(file) : undefined),
+      };
+    });
+    const displayText = text || defaultPageImagePrompt(context);
     const turnId = `page-turn-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const nowSeconds = Date.now() / 1000;
     const optimisticTurn: PageAssistantTurn = {
       id: turnId,
-      content: text,
+      content: displayText,
       status: "running",
       steps: [],
       resources: [],
+      attachments: localPreviews,
       result: "",
       error: "",
       created_at: nowSeconds,
@@ -367,36 +499,39 @@ export function FloatingAssistant({
       error: null,
     }));
 
+    const sendRequest = (taskId: string) => (
+      filesToSend.length
+        ? api.sendPageAssistantMessageWithFiles(
+            taskId,
+            displayText,
+            filesToSend,
+            defaultModel?.id,
+            turnId,
+          )
+        : api.sendPageAssistantMessage(
+            taskId,
+            displayText,
+            defaultModel?.id,
+            turnId,
+          )
+    );
+
     try {
       let taskId = sessionsRef.current[targetKey]?.taskId
         ?? readStoredTaskId(accountId, targetKey);
       if (!taskId) taskId = await ensureTask(targetKey, targetLabel);
       let snapshot: PageAssistantTask;
       try {
-        snapshot = await api.sendPageAssistantMessage(
-          taskId,
-          text,
-          defaultModel?.id,
-          turnId,
-        );
+        snapshot = await sendRequest(taskId);
       } catch (reason) {
         if (!(reason instanceof ApiError) || reason.status !== 404) throw reason;
         writeStoredTaskId(accountId, targetKey, null);
-        appliedResourcesRef.current = new Set(
-          [...appliedResourcesRef.current].filter((item) => !item.startsWith(`${taskId}:`)),
-        );
         updateSession(targetKey, targetLabel, (current) => ({
           ...current,
           taskId: null,
-          turns: [],
         }));
         const freshTaskId = await ensureTask(targetKey, targetLabel, true);
-        snapshot = await api.sendPageAssistantMessage(
-          freshTaskId,
-          text,
-          defaultModel?.id,
-          turnId,
-        );
+        snapshot = await sendRequest(freshTaskId);
       }
       applySnapshot(targetKey, targetLabel, snapshot);
     } catch (reason) {
@@ -423,11 +558,13 @@ export function FloatingAssistant({
   }, [
     accountId,
     applySnapshot,
-    context.label,
+    context,
     contextKey,
+    createPreviewUrl,
     defaultModel?.id,
     drafts,
     ensureTask,
+    pendingAttachments,
     updateSession,
   ]);
 
@@ -445,10 +582,20 @@ export function FloatingAssistant({
         [...appliedResourcesRef.current].filter((item) => !item.startsWith(`${taskId}:`)),
       );
     }
+    (pendingAttachments[key] ?? []).forEach((item) => releasePreviewUrl(item.previewUrl));
+    sessionsRef.current[key]?.turns.forEach((turn) => {
+      turn.attachments?.forEach((attachment) => releasePreviewUrl(attachment.preview_url));
+    });
+    setPendingAttachments((current) => ({ ...current, [key]: [] }));
     writeStoredTaskId(accountId, key, null);
     setDrafts((current) => ({ ...current, [key]: "" }));
     updateSession(key, context.label, () => createSession(context.label));
-  }, [accountId, context.label, contextKey, updateSession]);
+  }, [accountId, context.label, contextKey, pendingAttachments, releasePreviewUrl, updateSession]);
+
+  useEffect(() => () => {
+    previewUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+    previewUrlsRef.current.clear();
+  }, []);
 
   useEffect(() => {
     if (!previousContextKeyRef.current) {
@@ -546,6 +693,7 @@ export function FloatingAssistant({
 
   useEffect(() => {
     if (!openRequest || isButler) return;
+    setDismissedContexts((current) => ({ ...current, [contextKey]: false }));
     setOpen(true);
     if (openRequest.prompt) {
       if (openRequest.autoSend) {
@@ -667,13 +815,44 @@ export function FloatingAssistant({
     sheetDragRef.current = null;
   };
 
+  const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = Array.from(event.clipboardData.files).filter(isImageFile);
+    if (!files.length) return;
+    event.preventDefault();
+    addImageFiles(files);
+  };
+
   if (isButler) return null;
 
   const suggestions = suggestionsFor(context);
-  const canSend = Boolean(activeDraft.trim()) && !activeRunning;
+  const canSend = (Boolean(activeDraft.trim()) || activeAttachments.length > 0) && !activeRunning;
 
   return (
     <>
+      <input
+        ref={cameraInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        className="sr-only"
+        onChange={(event) => {
+          const files = event.target.files;
+          if (files?.length) addImageFiles(files);
+          event.currentTarget.value = "";
+        }}
+      />
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        className="sr-only"
+        onChange={(event) => {
+          const files = event.target.files;
+          if (files?.length) addImageFiles(files);
+          event.currentTarget.value = "";
+        }}
+      />
       {showOrb && (
         <button
           className={`floating-ai-orb ${open ? "is-open" : ""}`}
@@ -768,10 +947,20 @@ export function FloatingAssistant({
                       {suggestions.map((suggestion) => (
                         <button
                           key={suggestion}
-                          onClick={() => setDrafts((current) => ({
-                            ...current,
-                            [contextKey]: suggestion,
-                          }))}
+                          onClick={() => {
+                            if (
+                              context.view === "notes"
+                              && context.pageKind === "birthdays"
+                              && suggestion === "上传图片识别生日"
+                            ) {
+                              fileInputRef.current?.click();
+                              return;
+                            }
+                            setDrafts((current) => ({
+                              ...current,
+                              [contextKey]: suggestion,
+                            }));
+                          }}
                         >
                           {suggestion}
                         </button>
@@ -784,7 +973,29 @@ export function FloatingAssistant({
               {activeSession.turns.map((turn) => (
                 <div className="page-ai-turn" key={turn.id}>
                   <div className="page-ai-user-row">
-                    <div className="page-ai-user-bubble">{turn.content}</div>
+                    <div className="page-ai-user-stack">
+                      {Boolean(turn.attachments?.length) && (
+                        <div className="page-ai-user-attachments">
+                          {turn.attachments!.map((attachment, index) => {
+                            const key = `${attachment.source_id ?? attachment.name}-${index}`;
+                            return attachment.preview_url ? (
+                              <img
+                                key={key}
+                                className="page-ai-user-image"
+                                src={attachment.preview_url}
+                                alt={attachment.name || "上传图片"}
+                              />
+                            ) : (
+                              <span className="page-ai-user-file-chip" key={key}>
+                                <ImagePlus size={13} />
+                                {attachment.name}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
+                      {turn.content && <div className="page-ai-user-bubble">{turn.content}</div>}
+                    </div>
                   </div>
                   <div className="page-ai-assistant-row">
                     {turn.steps.length > 0 && (
@@ -818,33 +1029,85 @@ export function FloatingAssistant({
               )}
             </div>
 
-            <div className="page-ai-composer">
-              <textarea
-                value={activeDraft}
-                onChange={(event) => setDrafts((current) => ({
-                  ...current,
-                  [contextKey]: event.target.value,
-                }))}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" && !event.shiftKey) {
-                    event.preventDefault();
-                    if (canSend) void sendMessage();
-                  }
-                }}
-                rows={1}
-                placeholder={context.pageKind === "knowledge"
-                  ? "向个人知识库提问…"
-                  : context.note
-                    ? `修改《${context.note.title}》…`
-                    : `操作当前${context.label}…`}
-              />
-              <button
-                title={activeRunning ? "正在后台执行" : "发送"}
-                disabled={!canSend}
-                onClick={() => void sendMessage()}
-              >
-                {activeRunning ? <Loader2 className="spin" size={17} /> : <Send size={17} />}
-              </button>
+            <div className="page-ai-composer-wrap">
+              {activeAttachments.length > 0 && (
+                <div className="page-ai-pending-attachments">
+                  {activeAttachments.map((attachment) => (
+                    <div className="page-ai-pending-chip" key={attachment.id}>
+                      <img src={attachment.previewUrl} alt={attachment.name} />
+                      <span>{attachment.name}</span>
+                      <button
+                        type="button"
+                        aria-label="移除图片"
+                        onClick={() => removePendingAttachment(attachment.id)}
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
+                  ))}
+                  {activeAttachments.length > 1 && (
+                    <button
+                      type="button"
+                      className="page-ai-pending-clear"
+                      onClick={clearPendingAttachments}
+                    >
+                      清空
+                    </button>
+                  )}
+                </div>
+              )}
+              <div className="page-ai-composer">
+                <button
+                  type="button"
+                  className="page-ai-tool-button"
+                  title="添加图片"
+                  disabled={activeRunning}
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  <ImagePlus size={17} />
+                </button>
+                <button
+                  type="button"
+                  className="page-ai-tool-button"
+                  title="拍照识别"
+                  disabled={activeRunning}
+                  onClick={() => cameraInputRef.current?.click()}
+                >
+                  <Camera size={17} />
+                </button>
+                <textarea
+                  ref={textareaRef}
+                  value={activeDraft}
+                  onChange={(event) => setDrafts((current) => ({
+                    ...current,
+                    [contextKey]: event.target.value,
+                  }))}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && !event.shiftKey) {
+                      event.preventDefault();
+                      if (canSend) void sendMessage();
+                    }
+                  }}
+                  onPaste={handlePaste}
+                  rows={1}
+                  placeholder={context.pageKind === "birthdays"
+                    ? "输入生日信息，或添加图片识别…"
+                    : context.pageKind === "knowledge"
+                      ? "向个人知识库提问…"
+                      : context.note
+                        ? `修改《${context.note.title}》…`
+                        : `操作当前${context.label}…`}
+                />
+                <button
+                  type="button"
+                  className="page-ai-send-button"
+                  title={activeRunning ? "正在后台执行" : "发送"}
+                  disabled={!canSend}
+                  onClick={() => void sendMessage()}
+                >
+                  {activeRunning ? <Loader2 className="spin" size={17} /> : <Send size={17} />}
+                </button>
+              </div>
             </div>
           </section>
         </div>,

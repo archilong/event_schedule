@@ -121,6 +121,7 @@ from app.services.page_assistant import (
     PageAssistantTaskBusy,
     PageAssistantTaskNotFound,
     create_ephemeral_page_task,
+    default_page_attachment_prompt,
     page_task_snapshot,
 )
 from app.services.rate_limit import AI_RATE_LIMITER, LOGIN_RATE_LIMITER
@@ -152,7 +153,7 @@ def _optional_regex(value: str) -> str | None:
     stripped = value.strip()
     return stripped or None
 
-app = FastAPI(title="事件管家 API", version="0.0.22")
+app = FastAPI(title="事件管家 API", version="0.0.23")
 
 app.add_middleware(
     CORSMiddleware,
@@ -844,6 +845,133 @@ async def send_page_assistant_message(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except PageAssistantError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return PageAssistantTaskStateRead.model_validate(snapshot)
+
+
+@app.post(
+    "/page-assistant/tasks/{task_id}/messages/upload",
+    response_model=PageAssistantTaskStateRead,
+)
+async def send_page_assistant_message_upload(
+    task_id: str,
+    session: SessionDep,
+    user: CurrentUser,
+    content: str = Form(default=""),
+    model_profile_id: Optional[str] = Form(default=None),
+    client_turn_id: Optional[str] = Form(default=None),
+    files: list[UploadFile] = File(default=[]),
+) -> PageAssistantTaskStateRead:
+    _enforce_ai_rate_limit(user.id)
+    try:
+        task = PAGE_TASK_STORE.get(user.id, task_id)
+    except PageAssistantTaskNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    normalized_turn_id = (client_turn_id or "").strip()
+    if normalized_turn_id:
+        existing = next(
+            (turn for turn in task.turns if turn.id == normalized_turn_id),
+            None,
+        )
+        if existing is not None:
+            return PageAssistantTaskStateRead.model_validate(page_task_snapshot(task))
+
+    profile = await run_in_session_thread(
+        session,
+        get_default_profile,
+        session,
+        user.id,
+        model_profile_id,
+    )
+    if not profile:
+        raise HTTPException(status_code=400, detail="没有可用的对话模型")
+    if not profile.api_key or not profile.supports_text:
+        raise HTTPException(status_code=400, detail="当前模型未配置可用的文本对话能力")
+
+    user_text = content.strip()
+    if not user_text and not files:
+        raise HTTPException(status_code=400, detail="请输入文字或上传图片")
+    if len(files) > MAX_UPLOAD_FILES:
+        raise HTTPException(status_code=400, detail=f"最多上传 {MAX_UPLOAD_FILES} 张图片")
+
+    attachments: list[ButlerAttachmentRead] = []
+    written_paths: list[Path] = []
+    created_source_ids: list[str] = []
+    total_upload_bytes = 0
+    try:
+        for upload in files:
+            filename = upload.filename or "image"
+            mime = (upload.content_type or "").lower()
+            is_image = mime.startswith("image/") or Path(filename).suffix.lower() in {
+                ".png",
+                ".jpg",
+                ".jpeg",
+                ".webp",
+                ".gif",
+                ".bmp",
+            }
+            if not is_image:
+                raise HTTPException(status_code=400, detail=f"仅支持上传图片：{filename}")
+            remaining_bytes = MAX_BUTLER_UPLOAD_TOTAL_BYTES - total_upload_bytes
+            destination = _upload_destination(filename, "page-assistant-image.png")
+            written_bytes = await _save_upload_limited(
+                upload,
+                destination,
+                max_bytes=min(MAX_UPLOAD_FILE_BYTES, remaining_bytes),
+                label=f"图片「{filename}」",
+            )
+            if not written_bytes:
+                destination.unlink(missing_ok=True)
+                continue
+            total_upload_bytes += written_bytes
+            written_paths.append(destination)
+            source_id = new_id()
+            source = Source(
+                id=source_id,
+                user_id=user.id,
+                type=SourceType.image,
+                original_name=filename,
+                content_text="",
+                file_path=str(destination),
+                imported_at=utc_now(),
+                model_profile_id=profile.id,
+            )
+            session.add(source)
+            created_source_ids.append(source_id)
+            attachments.append(
+                ButlerAttachmentRead(
+                    name=filename,
+                    kind="image",
+                    source_id=source_id,
+                )
+            )
+        if not user_text and not attachments:
+            raise HTTPException(status_code=400, detail="上传的图片为空")
+        if created_source_ids:
+            session.commit()
+        snapshot = PAGE_TASK_MANAGER.start_turn(
+            user_id=user.id,
+            task_id=task_id,
+            content=user_text or default_page_attachment_prompt(task.skill_id),
+            model_profile_id=profile.id,
+            client_turn_id=client_turn_id,
+            attachments=[attachment.model_dump() for attachment in attachments],
+        )
+    except PageAssistantTaskBusy as exc:
+        _cleanup_page_assistant_upload(session, written_paths, created_source_ids)
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except PageAssistantTaskNotFound as exc:
+        _cleanup_page_assistant_upload(session, written_paths, created_source_ids)
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PageAssistantError as exc:
+        _cleanup_page_assistant_upload(session, written_paths, created_source_ids)
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except HTTPException:
+        _cleanup_page_assistant_upload(session, written_paths, created_source_ids)
+        raise
+    except Exception:
+        _cleanup_page_assistant_upload(session, written_paths, created_source_ids)
+        raise
     return PageAssistantTaskStateRead.model_validate(snapshot)
 
 
@@ -4545,6 +4673,28 @@ def _upload_destination(filename: str | None, fallback: str) -> Path:
     if not safe_name:
         safe_name = fallback
     return UPLOAD_DIR / f"{datetime.now(timezone.utc).timestamp()}-{safe_name}"
+
+
+def _cleanup_page_assistant_upload(
+    session: Session,
+    paths: list[Path],
+    source_ids: list[str],
+) -> None:
+    try:
+        session.rollback()
+        if source_ids:
+            for source in session.exec(
+                select(Source).where(col(Source.id).in_(source_ids))
+            ).all():
+                session.delete(source)
+            session.commit()
+    except Exception:  # noqa: BLE001
+        session.rollback()
+    for path in paths:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 async def _save_upload_limited(

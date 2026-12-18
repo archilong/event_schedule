@@ -184,6 +184,7 @@ export interface PageAssistantTurn {
   status: "running" | "completed" | "error";
   steps: PageAssistantStep[];
   resources: PageAssistantResourceUpdate[];
+  attachments?: ButlerAttachment[];
   result: string;
   error: string;
   created_at: number;
