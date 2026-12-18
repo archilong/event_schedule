@@ -2,6 +2,7 @@ import {
   AlertCircle,
   ArrowLeft,
   BrainCircuit,
+  Cake,
   CalendarDays,
   ChartNoAxesGantt,
   Check,
@@ -31,16 +32,42 @@ import type { ComponentType, PointerEvent as ReactPointerEvent } from "react";
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { createPortal } from "react-dom";
 import { API_REQUEST_ACTIVITY_EVENT, api, getStoredAuthUser, hasApiToken, isAuthError, setApiToken } from "./api";
+import { fetchRemoteSnapshot, flushOfflineMutations, mergeRemoteRecordsIntoLocal, setActiveSyncUser } from "./api";
+import {
+  createEmptyWorkspace,
+  getCachedLocalWorkspaceForInitial,
+  isSnapshotEmpty,
+  isWorkspaceEmpty,
+  loadLocalWorkspace,
+  localSnapshotFingerprint,
+  mergeServerWorkspaceData,
+  replaceLocalWorkspace,
+  saveLocalSyncMeta,
+  toSyncSnapshot,
+  subscribeLocalSync,
+  updateLocalSyncMeta,
+  workspaceChangeSummary,
+  workspaceFromRemote,
+  workspacesEqual,
+} from "./offlineSync";
 import { AppleSegmentSelect, AppleSelect, type ApplePickerOption } from "./components/ApplePicker";
 import { ButlerIcon } from "./components/ButlerIcon";
 import { ButlerModule as ButlerModuleComponent } from "./components/ButlerModule";
 import { buildAssistantContextKey, FloatingAssistant, type AssistantContext, type AssistantOpenRequest } from "./components/FloatingAssistant";
+import { AppDialog, type AppDialogRequest } from "./components/AppDialog";
+import {
+  birthdayDateLabel,
+  birthdayOccurrencesInYear,
+  upcomingBirthdayOccurrences,
+  type BirthdayItem,
+  type BirthdayOccurrence,
+} from "./utils/birthdays";
 import type { NotesPageAiBridge } from "./components/NotesModule";
 import type { ActiveNoteContext } from "./components/NotesModule";
 import type { EventsPageAiBridge } from "./components/EventsModule";
 import type { SettingsSection } from "./components/SettingsModule";
 import { loadSourceImageBlob } from "./sourceImageCache";
-import type { AuthUser, EventItem, ModelProfile, NoteItem, Priority, Source, Stats, Tag } from "./types";
+import type { AppUpdateInfo, AuthUser, EventItem, ModelProfile, NoteItem, Priority, Source, Stats, Tag, SyncSnapshot } from "./types";
 import {
   dismissPermissionPromptForToday,
   hydrateEventReminder,
@@ -65,11 +92,11 @@ type StatusFilter = "all" | "active" | "done" | "overdue";
 type EventQuickFilter = StatusFilter;
 type EventSortMode = "urgency" | "deadline" | "remaining" | "created";
 type ReminderRuleKey = "overdueDaily" | "todayAgendaDaily";
-type ScheduledReminderKind = "eventReminder" | ReminderRuleKey;
+type ScheduledReminderKind = "eventReminder" | "birthday" | ReminderRuleKey;
 type ReminderRule = { enabled: boolean; days: number; time: string };
 type AlarmSettings = { enabled: boolean; sound: boolean; vibration: boolean };
 type ReminderSettings = Record<ReminderRuleKey, ReminderRule> & { alarm: AlarmSettings };
-type BootstrapCache = { events: EventItem[]; tags: Tag[]; models: ModelProfile[]; stats: Stats | null; cachedAt: string };
+type BootstrapCache = { events: EventItem[]; tags: Tag[]; models: ModelProfile[]; stats: Stats | null; birthdays?: BirthdayItem[]; cachedAt: string };
 type EventNameModalState = { title: string; events: EventItem[] };
 type AlarmOverlayState = { title: string; body: string; eventTitles: string[] };
 type NativePermissionStatus = {
@@ -247,6 +274,7 @@ type ConfirmAction = {
   confirmText: string;
   tone?: "danger" | "normal";
   onConfirm: () => Promise<void>;
+  onCancel?: () => void;
 };
 
 type VoiceSession = {
@@ -455,18 +483,25 @@ function App() {
   const [authChecking, setAuthChecking] = useState(() => hasApiToken() && !getStoredAuthUser());
   const [bootstrapCacheUserId, setBootstrapCacheUserId] = useState(() => getStoredAuthUser()?.id ?? "");
   const initialBootstrapCache = useMemo(() => readBootstrapCache(bootstrapCacheUserId), [bootstrapCacheUserId]);
+  const initialLocalWorkspace = useMemo(() => {
+    const userId = getStoredAuthUser()?.id ?? "";
+    return userId ? getCachedLocalWorkspaceForInitial(userId) : null;
+  }, []);
   const [view, setView] = useState<View>(() => {
     const stored = readStoredFeatureVisibility();
     return primaryViews.find((id) => stored[id]) ?? "butler";
   });
   const [settingsSection, setSettingsSection] = useState<SettingsSection>(null);
   const [focusPermissionsToken, setFocusPermissionsToken] = useState(0);
-  const [events, setEvents] = useState<EventItem[]>(() => initialBootstrapCache?.events ?? []);
-  const [tags, setTags] = useState<Tag[]>(() => initialBootstrapCache?.tags ?? []);
-  const [models, setModels] = useState<ModelProfile[]>(() => initialBootstrapCache?.models ?? []);
-  const [stats, setStats] = useState<Stats | null>(() => initialBootstrapCache?.stats ?? null);
+  const [events, setEvents] = useState<EventItem[]>(() => initialLocalWorkspace?.events ?? initialBootstrapCache?.events ?? []);
+  const [tags, setTags] = useState<Tag[]>(() => initialLocalWorkspace?.tags ?? initialBootstrapCache?.tags ?? []);
+  const [models, setModels] = useState<ModelProfile[]>(() => initialLocalWorkspace?.models ?? initialBootstrapCache?.models ?? []);
+  const [birthdays, setBirthdays] = useState<BirthdayItem[]>(() => initialLocalWorkspace?.birthdays ?? initialBootstrapCache?.birthdays ?? []);
+  const [stats, setStats] = useState<Stats | null>(() => initialLocalWorkspace?.stats ?? initialBootstrapCache?.stats ?? null);
   const [selectedEvent, setSelectedEvent] = useState<EventItem | null>(null);
   const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null);
+  const [appDialog, setAppDialog] = useState<AppDialogRequest | null>(null);
+  const [launchUpdatePrompt, setLaunchUpdatePrompt] = useState<AppUpdateInfo | null>(null);
   const [eventNameModal, setEventNameModal] = useState<EventNameModalState | null>(null);
   const [alarmOverlay, setAlarmOverlay] = useState<AlarmOverlayState | null>(null);
   const [permissionStatus, setPermissionStatus] = useState<NativePermissionStatus | null>(null);
@@ -479,12 +514,17 @@ function App() {
   const [activeNoteContext, setActiveNoteContext] = useState<ActiveNoteContext | null>(null);
   const [assistantRequest, setAssistantRequest] = useState<AssistantOpenRequest | null>(null);
   const [assistantBusyKeys, setAssistantBusyKeys] = useState<Set<string>>(() => new Set());
+  const [updatePrompt, setUpdatePrompt] = useState<AppUpdateInfo | null>(null);
+  const [syncDialog, setSyncDialog] = useState<AppDialogRequest | null>(null);
+  const [syncReady, setSyncReady] = useState(false);
+  const syncDialogOpenRef = useRef(false);
   const notesAiBridgeRef = useRef<NotesPageAiBridge | null>(null);
   const eventsAiBridgeRef = useRef<EventsPageAiBridge | null>(null);
   const [knowledgeAutoRefine, setKnowledgeAutoRefine] = useState(true);
   const eventsRef = useRef(events);
   const tagsRef = useRef(tags);
   const modelsRef = useRef(models);
+  const birthdaysRef = useRef(birthdays);
   const statsRef = useRef(stats);
   const refreshRetryTimerRef = useRef<number | null>(null);
   const refreshRetryDelayRef = useRef(8_000);
@@ -493,11 +533,44 @@ function App() {
   const visibleRefreshTimerRef = useRef<number | null>(null);
   const reminderSettingsRef = useRef(reminderSettings);
   const reminderScheduleKeyRef = useRef("");
+  const loadedLocalUserIdRef = useRef("");
+  const syncingWorkspaceRef = useRef(false);
 
   eventsRef.current = events;
   tagsRef.current = tags;
   modelsRef.current = models;
+  birthdaysRef.current = birthdays;
   statsRef.current = stats;
+
+  const activeUpdatePrompt = updatePrompt ?? launchUpdatePrompt;
+
+  useEffect(() => {
+    if (!isAndroidBuild || !Capacitor.isNativePlatform()) return undefined;
+    let cancelled = false;
+    const check = () => {
+      void api.appUpdate(appVersion, appVersionCode)
+        .then((update) => {
+          if (cancelled || !update.has_update) return;
+          const dismissed = window.localStorage.getItem("event_schedule_update_dismissed_version");
+          if (dismissed === `${update.latest_version_code}`) return;
+          if (authUser) setUpdatePrompt(update);
+          else setLaunchUpdatePrompt(update);
+        })
+        .catch(() => undefined);
+    };
+    const timer = window.setTimeout(check, 350);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [authUser?.id]);
+
+  useEffect(() => {
+    if (authUser && launchUpdatePrompt) {
+      setUpdatePrompt(launchUpdatePrompt);
+      setLaunchUpdatePrompt(null);
+    }
+  }, [authUser, launchUpdatePrompt]);
 
   const refreshNativePermissions = async () => {
     if (!isAndroidBuild || !Capacitor.isNativePlatform()) return null;
@@ -526,18 +599,100 @@ function App() {
     refreshRetryDelayRef.current = Math.min(delay * 2, 60_000);
   };
 
+  const applyWorkspaceToUi = useCallback((workspace: {
+    events: EventItem[];
+    tags: Tag[];
+    birthdays: BirthdayItem[];
+    models: ModelProfile[];
+    stats: Stats | null;
+  }) => {
+    const hydratedEvents = hydrateEventsReminders(workspace.events);
+    setEvents(hydratedEvents);
+    setTags(workspace.tags);
+    setBirthdays(workspace.birthdays);
+    setModels(workspace.models);
+    setStats(workspace.stats);
+    setSelectedEvent((current) => current ? hydratedEvents.find((event) => event.id === current.id) ?? null : null);
+  }, []);
+
+  const resolveLoginConflict = useCallback(async (userId: string, local: Awaited<ReturnType<typeof loadLocalWorkspace>>, remote: SyncSnapshot) => {
+    const localWorkspace = local ?? createEmptyWorkspace();
+    const changes = workspaceChangeSummary(localWorkspace, remote);
+    const remotePreference = remote.preferences?.knowledge_auto_refine !== false;
+    const localPreference = localWorkspace.preferences?.knowledge_auto_refine !== false;
+    const preferenceNote = localPreference === remotePreference
+      ? ""
+      : `\n\n“知识库自动提炼”设置不一致：本地为${localPreference ? "开启" : "关闭"}，云端为${remotePreference ? "开启" : "关闭"}，将随本次选择一并生效。`;
+    syncDialogOpenRef.current = true;
+    setSyncDialog({
+      title: "发现本地与云端数据不一致",
+      message: `检测到事件 ${changes.events} 项、笔记 ${changes.notes} 项、标签 ${changes.tags} 项、生日 ${changes.birthdays} 项存在差异。请选择要保留的数据来源，选择后另一侧将被覆盖。${preferenceNote}`,
+      requireChoice: true,
+      hideCancel: true,
+      confirmLabel: "上传本地数据",
+      secondaryLabel: "下载云端数据",
+      onConfirm: async () => {
+        await api.putSyncSnapshot(toSyncSnapshot(localWorkspace));
+        const syncedRemote = await fetchRemoteSnapshot();
+        const syncedLocal = workspaceFromRemote(syncedRemote, localWorkspace);
+        await replaceLocalWorkspace(userId, syncedLocal);
+        await updateLocalSyncMeta(userId, { queue: [] });
+        await saveLocalSyncMeta(userId, {
+          userId,
+          lastSyncedAt: Date.now(),
+          localRevision: 0,
+          serverRevision: Date.now(),
+          serverFingerprint: localSnapshotFingerprint(syncedRemote),
+          queue: [],
+        });
+        applyWorkspaceToUi(syncedLocal);
+        setKnowledgeAutoRefine(localPreference);
+        syncDialogOpenRef.current = false;
+      },
+      onSecondary: async () => {
+        const next = workspaceFromRemote(remote, localWorkspace);
+        await replaceLocalWorkspace(userId, next);
+        await updateLocalSyncMeta(userId, { queue: [] });
+        await saveLocalSyncMeta(userId, {
+          userId,
+          lastSyncedAt: Date.now(),
+          localRevision: 0,
+          serverRevision: Date.now(),
+          serverFingerprint: localSnapshotFingerprint(remote),
+          queue: [],
+        });
+        applyWorkspaceToUi(next);
+        setKnowledgeAutoRefine(remotePreference);
+        syncDialogOpenRef.current = false;
+      },
+      onCancel: () => {
+        syncDialogOpenRef.current = false;
+      },
+    });
+  }, [applyWorkspaceToUi]);
+
+  useEffect(() => {
+    if (!syncDialog) return;
+    syncDialogOpenRef.current = true;
+    return () => {
+      syncDialogOpenRef.current = false;
+    };
+  }, [syncDialog]);
+
   const refresh = async () => {
     if (!authUser) return;
-    if (refreshInFlightRef.current) return;
+    if (refreshInFlightRef.current || syncDialogOpenRef.current) return;
     const clearAuthState = () => {
       if (isAndroidBuild && Capacitor.isNativePlatform()) {
         void EventScheduleNative.clearPersistentNotification().catch(() => undefined);
       }
       setApiToken("");
+      setActiveSyncUser("");
       setAuthUser(null);
       setEvents([]);
       setTags([]);
       setModels([]);
+      setBirthdays([]);
       setStats(null);
       setSelectedEvent(null);
       setEventNameModal(null);
@@ -548,11 +703,14 @@ function App() {
       try {
         const bootstrap = await api.bootstrap();
         const hydratedEvents = hydrateEventsReminders(bootstrap.events);
-        setEvents(hydratedEvents);
-        setTags(bootstrap.tags);
-        setModels(bootstrap.models);
-        setStats(bootstrap.stats);
-        setSelectedEvent((current) => current ? hydratedEvents.find((event) => event.id === current.id) ?? null : null);
+        if (bootstrap.events.length > 0) {
+          await mergeServerWorkspaceData(authUser.id, { events: hydratedEvents });
+        }
+        await mergeServerWorkspaceData(authUser.id, {
+          tags: bootstrap.tags,
+          birthdays: bootstrap.birthdays,
+          models: bootstrap.models,
+        });
         writeBootstrapCache(authUser.id, { ...bootstrap, events: hydratedEvents });
         clearRefreshRetry();
         refreshRetryDelayRef.current = 4_000;
@@ -563,13 +721,14 @@ function App() {
           return;
         }
       }
-      const [eventResult, tagResult, statResult, modelResult] = await Promise.allSettled([
+      const [eventResult, tagResult, statResult, modelResult, birthdayResult] = await Promise.allSettled([
         api.events("?sort=urgency"),
         api.tags(),
         api.stats(),
         api.models(),
+        api.birthdays(),
       ]);
-      const authFailure = [eventResult, tagResult, statResult, modelResult]
+      const authFailure = [eventResult, tagResult, statResult, modelResult, birthdayResult]
         .some((result) => result.status === "rejected" && isAuthError(result.reason));
       if (authFailure) {
         clearAuthState();
@@ -578,26 +737,22 @@ function App() {
       const eventData = eventResult.status === "fulfilled"
         ? hydrateEventsReminders(eventResult.value)
         : null;
-      if (eventData) {
-        setEvents(eventData);
-        setSelectedEvent((current) => current ? eventData.find((event) => event.id === current.id) ?? null : null);
-      }
-      if (tagResult.status === "fulfilled") {
-        setTags(tagResult.value);
-      }
-      if (statResult.status === "fulfilled") {
-        setStats(statResult.value);
-      }
-      if (modelResult.status === "fulfilled") {
-        setModels(modelResult.value);
-      }
       const hadCriticalSuccess = eventResult.status === "fulfilled" || tagResult.status === "fulfilled" || statResult.status === "fulfilled";
       if (hadCriticalSuccess) {
         const nextEvents = eventData ?? eventsRef.current;
         const nextTags = tagResult.status === "fulfilled" ? tagResult.value : tagsRef.current;
         const nextStats = statResult.status === "fulfilled" ? statResult.value : statsRef.current;
         const nextModels = modelResult.status === "fulfilled" ? modelResult.value : modelsRef.current;
-        writeBootstrapCache(authUser.id, { events: nextEvents, tags: nextTags, models: nextModels, stats: nextStats });
+        const nextBirthdays = birthdayResult.status === "fulfilled" ? birthdayResult.value : birthdaysRef.current;
+        if (eventResult.status === "fulfilled") {
+          await mergeServerWorkspaceData(authUser.id, { events: nextEvents });
+        }
+        await mergeServerWorkspaceData(authUser.id, {
+          tags: tagResult.status === "fulfilled" ? tagResult.value : undefined,
+          birthdays: birthdayResult.status === "fulfilled" ? birthdayResult.value : undefined,
+          models: nextModels,
+        });
+        writeBootstrapCache(authUser.id, { events: nextEvents, tags: nextTags, models: nextModels, stats: nextStats, birthdays: nextBirthdays });
         clearRefreshRetry();
         refreshRetryDelayRef.current = 4_000;
       } else {
@@ -614,12 +769,15 @@ function App() {
   const upsertEvents = useCallback((updatedEvents: EventItem[]) => {
     if (!updatedEvents.length) return;
     const hydrated = hydrateEventsReminders(updatedEvents);
+    if (authUser?.id) {
+      void api.mergeEventsToLocal(hydrated);
+    }
     setEvents((current) => {
       const updatedIds = new Set(hydrated.map((event) => event.id));
       return [...hydrated, ...current.filter((event) => !updatedIds.has(event.id))];
     });
     setSelectedEvent((current) => hydrated.find((event) => event.id === current?.id) ?? current);
-  }, []);
+  }, [authUser?.id]);
 
   const upsertEvent = useCallback((updatedEvent: EventItem) => upsertEvents([updatedEvent]), [upsertEvents]);
 
@@ -648,7 +806,132 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (!authUser) return undefined;
+    if (!authUser) {
+      loadedLocalUserIdRef.current = "";
+      setSyncReady(false);
+      return undefined;
+    }
+    const userId = authUser.id;
+    let cancelled = false;
+    if (loadedLocalUserIdRef.current !== userId) {
+      loadedLocalUserIdRef.current = userId;
+      void (async () => {
+        const local = await loadLocalWorkspace(userId);
+        if (cancelled) return;
+        if (local) {
+          setEvents(hydrateEventsReminders(local.events));
+          setTags(local.tags);
+          setModels(local.models);
+          setBirthdays(local.birthdays);
+          setStats(local.stats);
+        }
+        try {
+          const remote = await fetchRemoteSnapshot();
+          if (cancelled) return;
+          const current = local ?? createEmptyWorkspace();
+          if (isWorkspaceEmpty(current) && isSnapshotEmpty(remote)) {
+            await updateLocalSyncMeta(userId, {
+              lastSyncedAt: Date.now(),
+              serverFingerprint: localSnapshotFingerprint(remote),
+              queue: [],
+            });
+          } else if (isWorkspaceEmpty(current)) {
+            const next = workspaceFromRemote(remote, current);
+            await replaceLocalWorkspace(userId, next);
+            await saveLocalSyncMeta(userId, {
+              userId,
+              lastSyncedAt: Date.now(),
+              localRevision: 0,
+              serverRevision: Date.now(),
+              serverFingerprint: localSnapshotFingerprint(remote),
+              queue: [],
+            });
+            applyWorkspaceToUi(next);
+            void mergeRemoteRecordsIntoLocal(userId, {
+              events: next.events,
+              tags: next.tags,
+              birthdays: next.birthdays,
+              notes: next.notes,
+              models: next.models,
+              preferences: next.preferences,
+            });
+            setKnowledgeAutoRefine(remote.preferences?.knowledge_auto_refine !== false);
+          } else if (isSnapshotEmpty(remote) || !workspacesEqual(current, remote)) {
+            await resolveLoginConflict(userId, local, remote);
+          } else {
+            applyWorkspaceToUi(current);
+            await updateLocalSyncMeta(userId, {
+              lastSyncedAt: Date.now(),
+              serverFingerprint: localSnapshotFingerprint(remote),
+              queue: [],
+            });
+          }
+          if (!cancelled) setSyncReady(true);
+        } catch {
+          // Keep local data visible and retry when the network returns.
+          if (!cancelled) setSyncReady(true);
+        }
+      })();
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [applyWorkspaceToUi, authUser?.id, resolveLoginConflict]);
+
+  useEffect(() => {
+    if (!authUser || !syncReady) return undefined;
+    const sync = () => {
+      if (syncDialogOpenRef.current || syncingWorkspaceRef.current) return;
+      syncingWorkspaceRef.current = true;
+      void (async () => {
+        try {
+          await flushOfflineMutations(authUser.id);
+          const local = await loadLocalWorkspace(authUser.id);
+          if (!local) return;
+          const remote = await fetchRemoteSnapshot();
+          if (!isSnapshotEmpty(remote) && !workspacesEqual(local, remote)) {
+            await resolveLoginConflict(authUser.id, local, remote);
+            return;
+          }
+          await updateLocalSyncMeta(authUser.id, {
+            lastSyncedAt: Date.now(),
+            serverFingerprint: localSnapshotFingerprint(remote),
+          });
+        } catch {
+          // Queue remains persisted locally and will be retried on the next resume or network event.
+        } finally {
+          syncingWorkspaceRef.current = false;
+        }
+      })();
+    };
+    const timer = window.setInterval(sync, 15_000);
+    window.addEventListener("online", sync);
+    window.addEventListener("focus", sync);
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("online", sync);
+      window.removeEventListener("focus", sync);
+      document.removeEventListener("visibilitychange", sync);
+    };
+  }, [authUser?.id, resolveLoginConflict, syncReady]);
+
+  useEffect(() => {
+    if (!authUser || !syncReady) return undefined;
+    const unsubscribe = subscribeLocalSync(() => {
+      void (async () => {
+        const workspace = await loadLocalWorkspace(authUser.id);
+        if (!workspace || syncDialogOpenRef.current) return;
+        applyWorkspaceToUi(workspace);
+      })();
+    });
+    return () => {
+      unsubscribe();
+    };
+  }, [applyWorkspaceToUi, authUser?.id, syncReady]);
+
+  useEffect(() => {
+    if (!authUser || !syncReady) return undefined;
     void refresh();
     const timer = window.setInterval(() => void refresh(), 180_000);
     const refreshWhenVisible = () => {
@@ -670,7 +953,7 @@ function App() {
       visibleRefreshTimerRef.current = null;
       clearRefreshRetry();
     };
-  }, [authUser]);
+  }, [authUser, syncReady]);
 
   useEffect(() => {
     if (!authUser) {
@@ -678,12 +961,6 @@ function App() {
       return;
     }
     setBootstrapCacheUserId(authUser.id);
-    const cache = readBootstrapCache(authUser.id);
-    if (!cache) return;
-    setEvents((current) => current.length ? current : hydrateEventsReminders(cache.events));
-    setTags((current) => current.length ? current : cache.tags);
-    setModels((current) => current.length ? current : cache.models);
-    setStats((current) => current ?? cache.stats);
   }, [authUser?.id]);
 
   useEffect(() => {
@@ -716,11 +993,21 @@ function App() {
         event.reminder_at ?? null,
         event.title,
       ]),
+      birthdays: birthdays.map((item) => [
+        item.id,
+        item.name,
+        item.calendar_type,
+        item.birth_month,
+        item.birth_day,
+        item.is_leap_month,
+        item.reminder_enabled,
+        item.reminder_time,
+      ]),
     });
     if (reminderScheduleKeyRef.current === scheduleKey) return;
     reminderScheduleKeyRef.current = scheduleKey;
-    void scheduleEventReminders(events, reminderSettings);
-  }, [events, reminderSettings]);
+    void scheduleEventReminders(events, reminderSettings, birthdays);
+  }, [birthdays, events, reminderSettings]);
 
   useEffect(() => {
     if (!isAndroidBuild || !Capacitor.isNativePlatform()) return undefined;
@@ -802,7 +1089,7 @@ function App() {
     let removeListener: (() => void) | undefined;
     void CapacitorApp.addListener("backButton", () => {
       const handled = window.dispatchEvent(new CustomEvent(appBackEventName, { cancelable: true }));
-      if (!handled) return;
+      if (handled || syncDialogOpenRef.current || appDialog) return;
       if (confirmAction) {
         setConfirmAction(null);
         return;
@@ -832,7 +1119,7 @@ function App() {
       active = false;
       removeListener?.();
     };
-  }, [confirmAction, featureVisibility, selectedEvent, settingsSection, view]);
+  }, [appDialog, confirmAction, featureVisibility, selectedEvent, settingsSection, view]);
 
   const tagMap = useMemo(() => new Map(tags.map((tag) => [tag.id, tag])), [tags]);
   const activeTags = useMemo(() => tags.filter((tag) => !tag.deleted_at), [tags]);
@@ -880,9 +1167,30 @@ function App() {
 
   useEffect(() => {
     if (!authUser) return;
-    void api.preferences().then((preferences) => {
-      setKnowledgeAutoRefine(preferences.knowledge_auto_refine);
-    }).catch(() => undefined);
+    let cancelled = false;
+    void loadLocalWorkspace(authUser.id).then(async (local) => {
+      if (!cancelled && local?.preferences?.knowledge_auto_refine !== undefined) {
+        setKnowledgeAutoRefine(local.preferences.knowledge_auto_refine !== false);
+      }
+      try {
+        const preferences = await api.preferences();
+        if (cancelled) return;
+        const workspace = await loadLocalWorkspace(authUser.id);
+        if (workspace && !isWorkspaceEmpty(workspace) && workspace.preferences?.knowledge_auto_refine === undefined) {
+          await mergeServerWorkspaceData(authUser.id, {
+            preferences: { knowledge_auto_refine: preferences.knowledge_auto_refine },
+          });
+        }
+        if (local?.preferences?.knowledge_auto_refine === undefined) {
+          setKnowledgeAutoRefine(preferences.knowledge_auto_refine);
+        }
+      } catch {
+        // Keep the locally stored preference when the network is unavailable.
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [authUser?.id]);
 
   useEffect(() => {
@@ -1047,12 +1355,18 @@ function App() {
   }, []);
 
   const handleAssistantNoteUpdated = useCallback((note: NoteItem) => {
+    if (authUser?.id) {
+      void mergeRemoteRecordsIntoLocal(authUser.id, { notes: [note] });
+    }
     notesAiBridgeRef.current?.applyNote(note);
-  }, []);
+  }, [authUser?.id]);
 
-  const handleAssistantNoteCreated = useCallback(() => {
+  const handleAssistantNoteCreated = useCallback((note: NoteItem) => {
+    if (authUser?.id) {
+      void mergeRemoteRecordsIntoLocal(authUser.id, { notes: [note] });
+    }
     setNotesRefreshToken((token) => token + 1);
-  }, []);
+  }, [authUser?.id]);
 
   const handleAssistantTaskBusyChange = useCallback((contextKey: string, busy: boolean) => {
     setAssistantBusyKeys((current) => {
@@ -1086,6 +1400,7 @@ function App() {
 
   const logout = async () => {
     try {
+      await flushOfflineMutations(authUser?.id).catch(() => undefined);
       await api.logout();
     } catch {
       // Local logout should still work if the network is unavailable.
@@ -1099,16 +1414,75 @@ function App() {
     setEvents([]);
     setTags([]);
     setModels([]);
+    setBirthdays([]);
     setStats(null);
     setSelectedEvent(null);
   };
 
+  const updateDialog = activeUpdatePrompt ? (
+    <AppDialog
+      request={{
+        title: `发现新版本 v${activeUpdatePrompt.latest_version}`,
+        message: `${activeUpdatePrompt.notes || "有新版本可供更新。"} 你可以立即下载，也可以取消后稍后在设置中手动更新。`,
+        confirmLabel: "立即更新",
+        cancelLabel: "取消",
+        tone: "normal",
+        onConfirm: async () => {
+          if (!activeUpdatePrompt.apk_url) {
+            setView("settings");
+            setSettingsSection("updates");
+            setUpdatePrompt(null);
+            return;
+          }
+          if (!isAndroidBuild || !Capacitor.isNativePlatform()) {
+            window.open(activeUpdatePrompt.apk_url, "_blank", "noopener,noreferrer");
+            setUpdatePrompt(null);
+            return;
+          }
+          const status = await refreshNativePermissions().catch(() => null);
+          if (!status?.installPackages) {
+            await EventScheduleNative.openInstallPermissionSettings().catch(() => undefined);
+            setView("settings");
+            setSettingsSection("updates");
+            setUpdatePrompt(null);
+            return;
+          }
+          await EventScheduleNative.downloadAndInstallApk({ url: activeUpdatePrompt.apk_url }).catch(() => undefined);
+          setUpdatePrompt(null);
+        },
+        onCancel: () => {
+          window.localStorage.setItem(
+            "event_schedule_update_dismissed_version",
+            String(activeUpdatePrompt.latest_version_code),
+          );
+          setUpdatePrompt(null);
+          setLaunchUpdatePrompt(null);
+        },
+      }}
+      onClose={() => {
+        setUpdatePrompt(null);
+        setLaunchUpdatePrompt(null);
+      }}
+      backEventName={appBackEventName}
+    />
+  ) : null;
+
   if (authChecking) {
-    return <div className="auth-shell"><div className="auth-card glass"><Loader2 className="spin" size={22} /> 正在进入事件管家</div></div>;
+    return (
+      <>
+        <div className="auth-shell"><div className="auth-card glass"><Loader2 className="spin" size={22} /> 正在进入事件管家</div></div>
+        {updateDialog}
+      </>
+    );
   }
 
   if (!authUser) {
-    return <LoginView onLoggedIn={(user) => setAuthUser(user)} />;
+    return (
+      <>
+        <LoginView onLoggedIn={(user) => setAuthUser(user)} />
+        {updateDialog}
+      </>
+    );
   }
 
   const appShellClassName = isAndroidBuild ? "app-shell" : "app-shell web-app-shell";
@@ -1193,6 +1567,11 @@ function App() {
               onActiveNoteChange={setActiveNoteContext}
               onOpenAi={(prompt, autoSend = Boolean(prompt)) => openAssistant(prompt, autoSend)}
               onNotesChanged={handleNotesChanged}
+              onNotesSynced={(notes) => {
+                if (!authUser?.id) return;
+                void mergeRemoteRecordsIntoLocal(authUser.id, { notes });
+              }}
+              onBirthdaysChanged={setBirthdays}
             />
           )}
           {view === "events" && (
@@ -1230,7 +1609,7 @@ function App() {
               statusLabel={statusLabel}
             />
           )}
-          {view === "calendar" && <CalendarView events={events} tags={activeTags} tagMap={tagMap} onSelect={setSelectedEvent} refresh={refresh} onEventCreated={upsertEvent} onOpenGantt={() => setView("gantt")} />}
+          {view === "calendar" && <CalendarView events={events} birthdays={birthdays} tags={activeTags} tagMap={tagMap} onSelect={setSelectedEvent} refresh={refresh} onEventCreated={upsertEvent} onOpenGantt={() => setView("gantt")} />}
           {view === "gantt" && <GanttView events={events} tags={activeTags} tagMap={tagMap} onSelect={setSelectedEvent} refresh={refresh} onEventChanged={upsertEvent} onBackToCalendar={() => setView("calendar")} />}
           {view === "settings" && (
             <SettingsModule
@@ -1393,6 +1772,20 @@ function App() {
         onEventUpdated={upsertEvent}
         onTaskBusyChange={handleAssistantTaskBusyChange}
       />
+      <AppDialog
+        request={appDialog}
+        onClose={() => setAppDialog(null)}
+        backEventName={appBackEventName}
+      />
+      <AppDialog
+        request={syncDialog}
+        onClose={() => {
+          syncDialogOpenRef.current = false;
+          setSyncDialog(null);
+        }}
+        backEventName={appBackEventName}
+      />
+      {updateDialog}
     </div>
   );
 }
@@ -1705,8 +2098,8 @@ function NativePermissionPrompt({
   onOpenReminders: () => void;
 }) {
   return createPortal(
-    <div className="soft-modal-layer" role="dialog" aria-modal="true" onClick={onClose}>
-      <section className="permission-modal" onClick={(event) => event.stopPropagation()}>
+    <div className="soft-modal-layer app-modal-sheet-layer" role="dialog" aria-modal="true" onClick={onClose}>
+      <section className="permission-modal app-modal-sheet" onClick={(event) => event.stopPropagation()}>
         <div className="permission-modal-head">
           <div>
             <span>系统提醒权限</span>
@@ -2110,6 +2503,8 @@ function CreateEventModal({
       await onCreated(
         hydrateEventReminder({
           ...createdEvent,
+          status: createdEvent.status as EventItem["status"],
+          priority: createdEvent.priority as EventItem["priority"],
           reminder_enabled: reminderEnabled,
           reminder_at: reminderEnabled ? reminderIso : null,
         }),
@@ -2122,8 +2517,8 @@ function CreateEventModal({
   };
 
   return createPortal(
-    <div className="modal-layer" role="presentation">
-      <section className="create-modal glass" role="dialog" aria-modal="true" aria-labelledby="create-event-title">
+    <div className="modal-layer app-modal-sheet-layer" role="presentation">
+      <section className="create-modal glass app-modal-sheet" role="dialog" aria-modal="true" aria-labelledby="create-event-title">
         <button className="drawer-close" onClick={onClose}>×</button>
         <div className="panel-heading">
           <div>
@@ -2240,46 +2635,26 @@ function CreateEventModal({
 }
 
 function ConfirmDialog({ action, onClose }: { action: ConfirmAction; onClose: () => void }) {
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
-  const run = async () => {
-    setBusy(true);
-    setMessage(null);
-    try {
-      await action.onConfirm();
-      onClose();
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "操作失败，请稍后重试");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return createPortal(
-    <div className="modal-layer" role="presentation">
-      <section className="confirm-modal glass" role="dialog" aria-modal="true">
-        <button className="drawer-close" onClick={onClose}>×</button>
-        <div className={action.tone === "danger" ? "confirm-icon danger-bg" : "confirm-icon"}>
-          <AlertCircle size={24} />
-        </div>
-        <h2>{action.title}</h2>
-        <p>{action.body}</p>
-        {message && <p className="warning-line">{message}</p>}
-        <div className="modal-actions">
-          <button className="secondary-button" onClick={onClose}>取消</button>
-          <button className={action.tone === "danger" ? "danger-button" : "primary-button"} onClick={() => void run()} disabled={busy}>
-            {busy ? <Loader2 className="spin" size={18} /> : <Trash2 size={18} />}
-            {action.confirmText}
-          </button>
-        </div>
-      </section>
-    </div>,
-    document.body,
+  return (
+    <AppDialog
+      request={{
+        title: action.title,
+        message: action.body,
+        confirmLabel: action.confirmText,
+        cancelLabel: "取消",
+        tone: action.tone === "danger" ? "danger" : "normal",
+        onConfirm: action.onConfirm,
+        onCancel: action.onCancel,
+      }}
+      onClose={onClose}
+      backEventName={appBackEventName}
+    />
   );
 }
 
 function CalendarView({
   events,
+  birthdays,
   tags,
   tagMap,
   onSelect,
@@ -2288,6 +2663,7 @@ function CalendarView({
   onOpenGantt,
 }: {
   events: EventItem[];
+  birthdays: BirthdayItem[];
   tags: Tag[];
   tagMap: Map<string, Tag>;
   onSelect: (event: EventItem) => void;
@@ -2310,9 +2686,21 @@ function CalendarView({
     date.setHours(0, 0, 0, 0);
     return date;
   });
+  const [selectedBirthday, setSelectedBirthday] = useState<BirthdayOccurrence | null>(null);
   const calendarSwipeRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
   const calendarSwipeClickRef = useRef(false);
   const isWebCalendar = import.meta.env.MODE !== "android";
+
+  useEffect(() => {
+    const handleBack = (event: Event) => {
+      if (!selectedBirthday) return;
+      event.preventDefault();
+      setSelectedBirthday(null);
+    };
+    window.addEventListener(appBackEventName, handleBack, true);
+    return () => window.removeEventListener(appBackEventName, handleBack, true);
+  }, [selectedBirthday]);
+
   const calendarTagOptions = useMemo(() => buildTagOptions(tags, tagMap), [tags, tagMap]);
   const filtered = events.filter((event) => {
     const normalizedQuery = query.trim().toLowerCase();
@@ -2325,7 +2713,29 @@ function CalendarView({
     [anchorDate, isWebCalendar],
   );
   const eventsByDate = useMemo(() => groupEventsByDeadlineDate(filtered), [filtered]);
+  const birthdayOccurrences = useMemo(
+    () => {
+      const visibleYears = new Set(
+        days
+          .filter((day): day is Date => Boolean(day))
+          .map((day) => day.getFullYear()),
+      );
+      visibleYears.add(anchorDate.getFullYear());
+      return Array.from(visibleYears)
+        .flatMap((year) => birthdayOccurrencesInYear(birthdays, year))
+        .sort((left, right) => left.date.getTime() - right.date.getTime());
+    },
+    [anchorDate, birthdays, days],
+  );
+  const birthdaysByDate = useMemo(() => {
+    const groups = new Map<string, BirthdayOccurrence[]>();
+    for (const occurrence of birthdayOccurrences) {
+      groups.set(occurrence.dateKey, [...(groups.get(occurrence.dateKey) ?? []), occurrence]);
+    }
+    return groups;
+  }, [birthdayOccurrences]);
   const selectedEvents = eventsByDate.get(dateKey(selectedDate)) ?? [];
+  const selectedBirthdays = birthdaysByDate.get(dateKey(selectedDate)) ?? [];
   const monthTitle = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "long" }).format(anchorDate);
 
   const moveMonth = (offset: number) => {
@@ -2475,6 +2885,7 @@ function CalendarView({
             return <div className="wechat-calendar-empty" key={`blank-${index}`} aria-hidden="true" />;
           }
           const dayEvents = eventsByDate.get(dateKey(day)) ?? [];
+          const dayBirthdays = birthdaysByDate.get(dateKey(day)) ?? [];
           const today = isSameDay(day, new Date());
           const selected = isSameDay(day, selectedDate);
           const isOtherMonth = day.getMonth() !== anchorDate.getMonth();
@@ -2496,6 +2907,7 @@ function CalendarView({
               <span className="wechat-day-number">{day.getDate()}</span>
               <span className="wechat-day-sub">{today ? "今天" : formatShortWeekday(day)}</span>
               {dayEvents.length > 0 && <span className="deadline-dot" aria-label={`${dayEvents.length} 个截止事件`} />}
+              {dayBirthdays.length > 0 && <span className="birthday-dot" aria-label={`${dayBirthdays.length} 个生日`} />}
             </button>
           );
         })}
@@ -2512,6 +2924,19 @@ function CalendarView({
           </div>
         </div>
         <div className="calendar-agenda-list">
+          {selectedBirthdays.map((occurrence) => (
+            <button
+              className="agenda-event birthday-agenda-event"
+              key={`birthday-${occurrence.birthday.id}`}
+              onClick={() => setSelectedBirthday(occurrence)}
+            >
+              <span className="birthday-agenda-icon"><Cake size={17} /></span>
+              <div>
+                <strong>{occurrence.birthday.name} 的生日</strong>
+                <span>{birthdayDateLabel(occurrence.birthday)}{occurrence.age ? ` · ${occurrence.age} 岁` : ""}{occurrence.leapFallback ? " · 无闰月按普通月" : ""}</span>
+              </div>
+            </button>
+          ))}
           {selectedEvents.map((event) => {
             const tag = event.tag_id ? tagMap.get(event.tag_id) : null;
             return (
@@ -2524,7 +2949,7 @@ function CalendarView({
               </button>
             );
           })}
-          {!selectedEvents.length && (
+          {!selectedEvents.length && !selectedBirthdays.length && (
             <div className="agenda-empty">
               <span>当日没有相关事件</span>
               <small>点击创建可添加这一天的待办。</small>
@@ -2542,6 +2967,24 @@ function CalendarView({
             setCreateDate(null);
           }}
         />
+      )}
+      {selectedBirthday && createPortal(
+        <div className="birthday-detail-layer" role="presentation" onClick={() => setSelectedBirthday(null)}>
+          <aside className="birthday-detail-sheet" role="dialog" aria-modal="true" aria-label={`${selectedBirthday.birthday.name} 的生日`} onClick={(event) => event.stopPropagation()}>
+            <span className="birthday-detail-grabber" aria-hidden="true" />
+            <div className="birthday-detail-head">
+              <span className="birthday-detail-icon"><Cake size={22} /></span>
+              <div>
+                <h2>{selectedBirthday.birthday.name} 的生日</h2>
+                <p>{birthdayDateLabel(selectedBirthday.birthday)}{selectedBirthday.age ? ` · ${selectedBirthday.age} 岁` : ""}{selectedBirthday.leapFallback ? " · 今年没有对应闰月，按普通月提醒" : ""}</p>
+              </div>
+              <button className="drawer-close" onClick={() => setSelectedBirthday(null)} aria-label="关闭生日详情">×</button>
+            </div>
+            {selectedBirthday.birthday.notes && <p className="birthday-detail-notes">{selectedBirthday.birthday.notes}</p>}
+            <button className="primary-button birthday-detail-close" onClick={() => setSelectedBirthday(null)}>知道了</button>
+          </aside>
+        </div>,
+        document.body,
       )}
     </section>
   );
@@ -3059,8 +3502,8 @@ function ModelEditorModal({
   }, [onClose]);
 
   return createPortal(
-    <div className="modal-layer" onMouseDown={onClose}>
-      <div className="create-modal model-editor-modal" onMouseDown={(event) => event.stopPropagation()}>
+    <div className="modal-layer app-modal-sheet-layer" onMouseDown={onClose}>
+      <div className="create-modal model-editor-modal app-modal-sheet" onMouseDown={(event) => event.stopPropagation()}>
         <button className="drawer-close" onClick={onClose}>×</button>
         <div className="panel-heading model-editor-heading">
           <div>
@@ -3319,6 +3762,7 @@ function EventDrawer({
   const [source, setSource] = useState<Source | null>(null);
   const [sourceImageUrl, setSourceImageUrl] = useState<string | null>(null);
   const [imagePreviewOpen, setImagePreviewOpen] = useState(false);
+  const [dialog, setDialog] = useState<AppDialogRequest | null>(null);
   const selectedTag = tagId ? tagMap.get(tagId) : null;
 
   useEffect(() => {
@@ -3415,12 +3859,18 @@ function EventDrawer({
     onClose();
   };
 
-  const removeEvent = async () => {
-    const confirmed = window.confirm(`确认删除「${event.title}」吗？事件会进入回收站。`);
-    if (!confirmed) return;
-    await api.deleteEvent(event.id);
-    onEventChanged({ ...event, status: "trashed", updated_at: new Date().toISOString() });
-    onClose();
+  const removeEvent = () => {
+    setDialog({
+      title: "删除事件",
+      message: `确认删除「${event.title}」吗？事件会进入回收站。`,
+      confirmLabel: "移入回收站",
+      tone: "danger",
+      onConfirm: async () => {
+        await api.deleteEvent(event.id);
+        onEventChanged({ ...event, status: "trashed", updated_at: new Date().toISOString() });
+        onClose();
+      },
+    });
   };
 
   return (
@@ -3558,6 +4008,7 @@ function EventDrawer({
         <ImagePreviewModal imageUrl={sourceImageUrl} title={source?.original_name ?? event.title} onClose={() => setImagePreviewOpen(false)} />,
         document.body,
       )}
+      <AppDialog request={dialog} onClose={() => setDialog(null)} />
     </aside>
   );
 }
@@ -3600,8 +4051,8 @@ function EventNameModal({ title, events, onClose }: { title: string; events: Eve
   }, [onClose]);
 
   return createPortal(
-    <div className="soft-modal-layer" role="dialog" aria-modal="true" onClick={onClose}>
-      <section className="event-name-modal" onClick={(event) => event.stopPropagation()}>
+    <div className="soft-modal-layer app-modal-sheet-layer" role="dialog" aria-modal="true" onClick={onClose}>
+      <section className="event-name-modal app-modal-sheet" onClick={(event) => event.stopPropagation()}>
         <div className="event-name-modal-head">
           <div>
             <span>{events.length} 个事件</span>
@@ -3699,8 +4150,8 @@ function AlarmOverlay({
   }, [settings.sound]);
 
   return createPortal(
-    <div className="alarm-layer" role="alertdialog" aria-modal="true" onClick={onClose}>
-      <section className="alarm-modal" onClick={(event) => event.stopPropagation()}>
+    <div className="alarm-layer app-modal-sheet-layer" role="alertdialog" aria-modal="true" onClick={onClose}>
+      <section className="alarm-modal app-modal-sheet" onClick={(event) => event.stopPropagation()}>
         <div className="alarm-badge">
           <Volume2 size={24} />
         </div>
@@ -3739,7 +4190,11 @@ function isOverviewEvent(event: EventItem) {
   return event.status === "pending" || event.status === "in_progress";
 }
 
-async function scheduleEventReminders(events: EventItem[], settings: ReminderSettings) {
+async function scheduleEventReminders(
+  events: EventItem[],
+  settings: ReminderSettings,
+  birthdays: BirthdayItem[],
+) {
   if (!isAndroidBuild) return;
   if (!Capacitor.isNativePlatform()) return;
   try {
@@ -3761,7 +4216,7 @@ async function scheduleEventReminders(events: EventItem[], settings: ReminderSet
 
     if (settings.alarm.enabled) {
       await EventScheduleNative.cancelSystemAlarms().catch(() => undefined);
-      const alarms = buildSystemAlarmPayloads(events, settings);
+      const alarms = buildSystemAlarmPayloads(events, settings, birthdays);
       if (alarms.length) {
         await EventScheduleNative.scheduleSystemAlarms({ alarms }).catch(() => undefined);
       }
@@ -3771,7 +4226,7 @@ async function scheduleEventReminders(events: EventItem[], settings: ReminderSet
     await EventScheduleNative.cancelSystemAlarms().catch(() => undefined);
     if (!notificationsAllowed) return;
     await EventScheduleNative.ensureReminderNotificationChannel().catch(() => undefined);
-    const notifications = buildReminderNotifications(events, settings);
+    const notifications = buildReminderNotifications(events, settings, birthdays);
     if (notifications.length) {
       await LocalNotifications.schedule({ notifications });
     }
@@ -3791,13 +4246,21 @@ type ReminderPlan = {
   eventTitles: string[];
 };
 
-function buildReminderNotifications(events: EventItem[], settings: ReminderSettings) {
-  return buildReminderPlans(events, settings).map((plan) => ({
+function buildReminderNotifications(
+  events: EventItem[],
+  settings: ReminderSettings,
+  birthdays: BirthdayItem[],
+) {
+  return buildReminderPlans(events, settings, birthdays).map((plan) => ({
     id: plan.id,
     channelId: "event_butler_reminder_v1",
     title: plan.title,
     body: plan.body,
-    schedule: { at: plan.at, repeats: plan.repeatsDaily, every: plan.repeatsDaily ? "day" as const : undefined },
+    schedule: {
+      at: plan.at,
+      repeats: plan.repeatsDaily,
+      every: plan.repeatsDaily ? "day" as const : undefined,
+    },
     extra: buildReminderExtra(plan.eventTitles, {
       ...(plan.eventId ? { eventId: plan.eventId } : {}),
       rule: plan.rule,
@@ -3806,10 +4269,14 @@ function buildReminderNotifications(events: EventItem[], settings: ReminderSetti
   })).slice(0, 64);
 }
 
-function buildSystemAlarmPayloads(events: EventItem[], settings: ReminderSettings): SystemAlarmPayload[] {
+function buildSystemAlarmPayloads(
+  events: EventItem[],
+  settings: ReminderSettings,
+  birthdays: BirthdayItem[],
+): SystemAlarmPayload[] {
   const alarm = settings.alarm;
   if (!alarm.enabled) return [];
-  return buildReminderPlans(events, settings).map((plan) => ({
+  return buildReminderPlans(events, settings, birthdays).map((plan) => ({
     id: plan.id,
     title: plan.title,
     body: plan.body,
@@ -3821,9 +4288,28 @@ function buildSystemAlarmPayloads(events: EventItem[], settings: ReminderSetting
   })).slice(0, 64);
 }
 
-function buildReminderPlans(events: EventItem[], settings: ReminderSettings) {
+function buildReminderPlans(
+  events: EventItem[],
+  settings: ReminderSettings,
+  birthdays: BirthdayItem[] = [],
+) {
   const now = Date.now();
   const plans: ReminderPlan[] = [];
+  for (const birthday of birthdays) {
+    if (!birthday.reminder_enabled) continue;
+    for (const occurrence of upcomingBirthdayOccurrences(birthday, 5, new Date(now))) {
+      const at = reminderDateOnDay(occurrence.date, birthday.reminder_time || "10:00");
+      if (at.getTime() <= now) continue;
+      plans.push({
+        id: reminderNotificationId(`${birthday.id}:${occurrence.dateKey}`, "birthday"),
+        title: `生日提醒：${birthday.name}`,
+        body: `${birthday.name} 今天生日，别忘了送上祝福。`,
+        at,
+        rule: "birthday",
+        eventTitles: [`${birthday.name} 的生日`],
+      });
+    }
+  }
   const agendaRule = settings.todayAgendaDaily;
   if (agendaRule.enabled) {
     for (let offset = 0; offset < 14; offset += 1) {
@@ -3928,6 +4414,7 @@ function applyReminderTime(date: Date, time: string) {
 function reminderNotificationId(eventId: string, rule: ScheduledReminderKind) {
   const ruleOffsets: Record<ScheduledReminderKind, number> = {
     eventReminder: 1,
+    birthday: 2,
     overdueDaily: 5,
     todayAgendaDaily: 6,
   };

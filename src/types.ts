@@ -399,3 +399,13 @@ export interface AppUpdateInfo {
   apk_url: string;
   notes: string;
 }
+
+export interface SyncSnapshot {
+  events: EventItem[];
+  tags: Tag[];
+  birthdays: import("./utils/birthdays").BirthdayItem[];
+  notes: NoteItem[];
+  preferences?: {
+    knowledge_auto_refine?: boolean;
+  };
+}

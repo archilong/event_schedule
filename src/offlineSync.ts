@@ -1,0 +1,718 @@
+import type {
+  EventItem,
+  ModelProfile,
+  NoteItem,
+  Stats,
+  SyncSnapshot,
+  Tag,
+} from "./types";
+import type { BirthdayItem } from "./utils/birthdays";
+
+const DB_NAME = "event_schedule_offline_sync";
+const DB_VERSION = 1;
+const STATE_STORE = "state";
+const META_STORE = "meta";
+
+export interface LocalWorkspace {
+  version: 1;
+  updatedAt: number;
+  events: EventItem[];
+  tags: Tag[];
+  models: ModelProfile[];
+  birthdays: BirthdayItem[];
+  stats: Stats | null;
+  notes: NoteItem[];
+  notesLoaded: boolean;
+  preferences?: Record<string, unknown>;
+  butler?: Record<string, unknown>;
+  ui?: Record<string, unknown>;
+}
+
+export type LocalMutation =
+  | { kind: "event.create"; entity: EventItem }
+  | { kind: "event.update"; id: string; patch: Partial<EventItem> }
+  | { kind: "event.delete"; id: string }
+  | { kind: "event.permanentDelete"; id: string }
+  | { kind: "event.restore"; id: string }
+  | { kind: "note.create"; entity: NoteItem }
+  | { kind: "note.update"; id: string; patch: Partial<NoteItem> }
+  | { kind: "note.delete"; id: string }
+  | { kind: "birthday.create"; entity: BirthdayItem }
+  | { kind: "birthday.update"; id: string; patch: Partial<BirthdayItem> }
+  | { kind: "birthday.delete"; id: string }
+  | { kind: "tag.create"; entity: Tag }
+  | { kind: "tag.update"; id: string; patch: Partial<Tag> }
+  | { kind: "tag.delete"; id: string }
+  | { kind: "model.create"; entity: ModelProfile; apiKey?: string }
+  | { kind: "model.update"; id: string; patch: Partial<ModelProfile>; apiKey?: string }
+  | { kind: "preference.update"; patch: Record<string, unknown> };
+
+export interface QueuedMutation {
+  id: string;
+  createdAt: number;
+  attempts: number;
+  lastError?: string;
+  mutation: LocalMutation;
+}
+
+export interface LocalSyncMeta {
+  userId: string;
+  lastSyncedAt: number;
+  localRevision: number;
+  serverRevision: number;
+  serverFingerprint: string;
+  queue: QueuedMutation[];
+}
+
+export interface ConflictSummary {
+  events: number;
+  tags: number;
+  birthdays: number;
+  notes: number;
+  pending: number;
+}
+
+const memoryState = new Map<string, LocalWorkspace>();
+const memoryMeta = new Map<string, LocalSyncMeta>();
+let dbPromise: Promise<IDBDatabase | null> | null = null;
+const listeners = new Set<() => void>();
+let activeUserId = "";
+let localMutationChain: Promise<unknown> = Promise.resolve();
+
+export function setActiveSyncUser(userId: string) {
+  activeUserId = userId;
+}
+
+export function getActiveSyncUser() {
+  return activeUserId;
+}
+
+function openDb() {
+  if (typeof window === "undefined" || !("indexedDB" in window)) return Promise.resolve(null);
+  if (dbPromise) return dbPromise;
+  dbPromise = new Promise((resolve) => {
+    const request = window.indexedDB.open(DB_NAME, DB_VERSION);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(STATE_STORE)) db.createObjectStore(STATE_STORE, { keyPath: "userId" });
+      if (!db.objectStoreNames.contains(META_STORE)) db.createObjectStore(META_STORE, { keyPath: "userId" });
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => resolve(null);
+    request.onblocked = () => resolve(null);
+  });
+  return dbPromise;
+}
+
+function requestResult<T>(request: IDBRequest<T>): Promise<T | null> {
+  return new Promise((resolve) => {
+    request.onsuccess = () => resolve(request.result ?? null);
+    request.onerror = () => resolve(null);
+  });
+}
+
+async function idbGet<T>(store: string, userId: string): Promise<T | null> {
+  const db = await openDb();
+  if (!db) return null;
+  try {
+    return await requestResult(db.transaction(store, "readonly").objectStore(store).get(userId) as IDBRequest<T>);
+  } catch {
+    return null;
+  }
+}
+
+async function idbPut(store: string, value: unknown): Promise<void> {
+  const db = await openDb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(store, "readwrite");
+      tx.objectStore(store).put(value);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+function notifyListeners() {
+  listeners.forEach((listener) => listener());
+}
+
+export function createEmptyWorkspace(): LocalWorkspace {
+  return {
+    version: 1,
+    updatedAt: Date.now(),
+    events: [],
+    tags: [],
+    models: [],
+    birthdays: [],
+    stats: null,
+    notes: [],
+    notesLoaded: false,
+    preferences: {},
+    butler: {},
+    ui: {},
+  };
+}
+
+function normalizeWorkspace(value: Partial<LocalWorkspace> | null | undefined): LocalWorkspace | null {
+  if (!value || !Array.isArray(value.events) || !Array.isArray(value.tags)) return null;
+  return {
+    version: 1,
+    updatedAt: Number.isFinite(value.updatedAt) ? Number(value.updatedAt) : Date.now(),
+    events: value.events,
+    tags: value.tags,
+    models: Array.isArray(value.models) ? value.models : [],
+    birthdays: Array.isArray(value.birthdays) ? value.birthdays : [],
+    stats: value.stats ?? null,
+    notes: Array.isArray(value.notes) ? value.notes : [],
+    notesLoaded: Boolean(value.notesLoaded),
+    preferences: value.preferences && typeof value.preferences === "object" ? value.preferences : {},
+    butler: value.butler && typeof value.butler === "object" ? value.butler : {},
+    ui: value.ui && typeof value.ui === "object" ? value.ui : {},
+  };
+}
+
+function normalizeMeta(value: Partial<LocalSyncMeta> | null | undefined, userId: string): LocalSyncMeta {
+  return {
+    userId,
+    lastSyncedAt: Number.isFinite(value?.lastSyncedAt) ? Number(value?.lastSyncedAt) : 0,
+    localRevision: Number.isFinite(value?.localRevision) ? Number(value?.localRevision) : 0,
+    serverRevision: Number.isFinite(value?.serverRevision) ? Number(value?.serverRevision) : 0,
+    serverFingerprint: typeof value?.serverFingerprint === "string" ? value.serverFingerprint : "",
+    queue: Array.isArray(value?.queue) ? value!.queue : [],
+  };
+}
+
+export async function loadLocalWorkspace(userId: string): Promise<LocalWorkspace | null> {
+  if (!userId) return null;
+  const memory = memoryState.get(userId);
+  if (memory) return memory;
+  const stored = await idbGet<{ workspace?: Partial<LocalWorkspace> }>(STATE_STORE, userId);
+  const workspace = normalizeWorkspace(stored?.workspace);
+  if (workspace) memoryState.set(userId, workspace);
+  return workspace;
+}
+
+export async function saveLocalWorkspace(userId: string, workspace: LocalWorkspace): Promise<void> {
+  if (!userId) return;
+  memoryState.set(userId, workspace);
+  await idbPut(STATE_STORE, { userId, workspace });
+  notifyListeners();
+}
+
+export async function loadLocalSyncMeta(userId: string): Promise<LocalSyncMeta> {
+  if (!userId) return normalizeMeta(null, "");
+  const memory = memoryMeta.get(userId);
+  if (memory) return memory;
+  const stored = await idbGet<Partial<LocalSyncMeta>>(META_STORE, userId);
+  const meta = normalizeMeta(stored, userId);
+  memoryMeta.set(userId, meta);
+  return meta;
+}
+
+export async function saveLocalSyncMeta(userId: string, meta: LocalSyncMeta): Promise<void> {
+  if (!userId) return;
+  memoryMeta.set(userId, meta);
+  await idbPut(META_STORE, meta);
+  notifyListeners();
+}
+
+export function subscribeLocalSync(listener: () => void) {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+export function getCachedLocalWorkspace(userId: string) {
+  return memoryState.get(userId) ?? null;
+}
+
+export function getCachedLocalWorkspaceForInitial(userId: string) {
+  return memoryState.get(userId) ?? null;
+}
+
+export function getCachedLocalSyncMeta(userId: string) {
+  return memoryMeta.get(userId) ?? normalizeMeta(null, userId);
+}
+
+export function hasPendingLocalMutations(userId: string) {
+  return (memoryMeta.get(userId)?.queue.length ?? 0) > 0;
+}
+
+function serializeLocalMutation<T>(task: () => Promise<T>): Promise<T> {
+  const run = localMutationChain.then(task, task);
+  localMutationChain = run.then(() => undefined, () => undefined);
+  return run;
+}
+
+export function applyLocalMutation(
+  userId: string,
+  mutation: LocalMutation,
+): Promise<{ workspace: LocalWorkspace; meta: LocalSyncMeta }> {
+  return serializeLocalMutation(async () => {
+    const currentWorkspace = await loadLocalWorkspace(userId) ?? createEmptyWorkspace();
+    const currentMeta = await loadLocalSyncMeta(userId);
+    const workspace = applyMutationToWorkspace(currentWorkspace, mutation);
+    const meta = enqueueMutation(currentMeta, mutation);
+    await saveLocalWorkspace(userId, workspace);
+    await saveLocalSyncMeta(userId, meta);
+    return { workspace, meta };
+  });
+}
+
+export async function replaceLocalWorkspace(
+  userId: string,
+  workspace: LocalWorkspace,
+): Promise<void> {
+  await saveLocalWorkspace(userId, workspace);
+}
+
+export function updateLocalSyncMeta(
+  userId: string,
+  patch: Partial<LocalSyncMeta>,
+): Promise<LocalSyncMeta> {
+  return serializeLocalMutation(async () => {
+    const current = await loadLocalSyncMeta(userId);
+    const next = { ...current, ...patch, userId };
+    await saveLocalSyncMeta(userId, next);
+    return next;
+  });
+}
+
+export function mergeServerWorkspaceData(
+  userId: string,
+  patch: {
+    events?: EventItem[];
+    tags?: Tag[];
+    notes?: NoteItem[];
+    birthdays?: BirthdayItem[];
+    models?: ModelProfile[];
+    preferences?: Record<string, unknown>;
+  },
+): Promise<LocalWorkspace> {
+  return serializeLocalMutation(async () => {
+    const current = await loadLocalWorkspace(userId) ?? createEmptyWorkspace();
+    const currentMeta = await loadLocalSyncMeta(userId);
+    const pendingEventIds = new Set(
+      currentMeta.queue
+        .map((entry) => entry.mutation)
+        .filter((mutation): mutation is Extract<LocalMutation, { kind: "event.create" | "event.update" | "event.delete" | "event.restore" | "event.permanentDelete" }> =>
+          mutation.kind === "event.create"
+          || mutation.kind === "event.update"
+          || mutation.kind === "event.delete"
+          || mutation.kind === "event.restore"
+          || mutation.kind === "event.permanentDelete")
+        .map((mutation) => mutation.kind === "event.create" ? mutation.entity.id : mutation.id),
+    );
+    const pendingNoteIds = new Set(
+      currentMeta.queue
+        .map((entry) => entry.mutation)
+        .filter((mutation): mutation is Extract<LocalMutation, { kind: "note.create" | "note.update" | "note.delete" }> =>
+          mutation.kind === "note.create"
+          || mutation.kind === "note.update"
+          || mutation.kind === "note.delete")
+        .map((mutation) => mutation.kind === "note.create" ? mutation.entity.id : mutation.id),
+    );
+    const pendingPreference = currentMeta.queue.some((entry) => entry.mutation.kind === "preference.update");
+    const pendingBirthdayIds = new Set(
+      currentMeta.queue
+        .map((entry) => entry.mutation)
+        .filter((mutation): mutation is Extract<LocalMutation, { kind: "birthday.create" | "birthday.update" | "birthday.delete" }> =>
+          mutation.kind === "birthday.create"
+          || mutation.kind === "birthday.update"
+          || mutation.kind === "birthday.delete")
+        .map((mutation) => mutation.kind === "birthday.create" ? mutation.entity.id : mutation.id),
+    );
+    const pendingModelIds = new Set(
+      currentMeta.queue
+        .map((entry) => entry.mutation)
+        .filter((mutation): mutation is Extract<LocalMutation, { kind: "model.create" | "model.update" }> =>
+          mutation.kind === "model.create" || mutation.kind === "model.update")
+        .map((mutation) => mutation.kind === "model.create" ? mutation.entity.id : mutation.id),
+    );
+    const pendingTagIds = new Set(
+      currentMeta.queue
+        .map((entry) => entry.mutation)
+        .filter((mutation): mutation is Extract<LocalMutation, { kind: "tag.create" | "tag.update" | "tag.delete" }> =>
+          mutation.kind === "tag.create"
+          || mutation.kind === "tag.update"
+          || mutation.kind === "tag.delete")
+        .map((mutation) => mutation.kind === "tag.create" ? mutation.entity.id : mutation.id),
+    );
+    const next: LocalWorkspace = {
+      ...current,
+      updatedAt: Date.now(),
+      events: [...current.events],
+      tags: [...current.tags],
+      notes: [...current.notes],
+      birthdays: [...current.birthdays],
+      models: [...current.models],
+      preferences: { ...(current.preferences ?? {}) },
+    };
+    const upsert = <T extends { id: string }>(items: T[], incoming: T[]) => {
+      const byId = new Map(incoming.map((item) => [item.id, item]));
+      const merged = items.map((item) => byId.get(item.id) ?? item);
+      for (const item of incoming) {
+        if (!items.some((entry) => entry.id === item.id)) merged.unshift(item);
+      }
+      return merged;
+    };
+    if (patch.events?.length) {
+      next.events = upsert(next.events, patch.events.filter((event) => !pendingEventIds.has(event.id)));
+    }
+    if (patch.tags) {
+      const remoteTags = patch.tags.filter((tag) => !pendingTagIds.has(tag.id));
+      next.tags = [
+        ...remoteTags,
+        ...current.tags.filter((tag) => !pendingTagIds.has(tag.id) && !remoteTags.some((incoming) => incoming.id === tag.id)),
+      ];
+    }
+    if (patch.notes?.length) {
+      next.notes = upsert(next.notes, patch.notes.filter((note) => !pendingNoteIds.has(note.id)));
+      next.notesLoaded = true;
+    }
+    if (patch.birthdays) {
+      const remoteBirthdays = patch.birthdays.filter((item) => !pendingBirthdayIds.has(item.id));
+      next.birthdays = [
+        ...remoteBirthdays,
+        ...current.birthdays.filter((item) => !pendingBirthdayIds.has(item.id) && !remoteBirthdays.some((incoming) => incoming.id === item.id)),
+      ];
+    }
+    if (patch.models) {
+      const remoteModels = patch.models.filter((model) => !pendingModelIds.has(model.id));
+      const localOnly = current.models.filter((model) => (
+        pendingModelIds.has(model.id)
+        ||
+        !model.is_system
+        && model.provider !== "limited_free"
+        && !remoteModels.some((remote) => remote.id === model.id)
+      ));
+      next.models = [...remoteModels, ...localOnly];
+    }
+    if (patch.preferences && !pendingPreference) {
+      next.preferences = { ...(next.preferences ?? {}), ...patch.preferences };
+    }
+    next.stats = calculateStats(next.events);
+    await saveLocalWorkspace(userId, next);
+    return next;
+  });
+}
+
+export function isWorkspaceEmpty(workspace: LocalWorkspace | null | undefined) {
+  if (!workspace) return true;
+  return workspace.events.length === 0
+    && workspace.tags.length === 0
+    && workspace.birthdays.length === 0
+    && workspace.notes.length === 0
+    && !workspace.models.some((model) => !model.is_system && model.provider !== "limited_free")
+    && Object.keys(workspace.preferences ?? {}).length === 0;
+}
+
+export function isSnapshotEmpty(snapshot: SyncSnapshot) {
+  return snapshot.events.length === 0
+    && snapshot.tags.length === 0
+    && snapshot.birthdays.length === 0
+    && snapshot.notes.length === 0;
+}
+
+export function applyMutationToWorkspace(workspace: LocalWorkspace, mutation: LocalMutation): LocalWorkspace {
+  const next = { ...workspace, updatedAt: Date.now(), version: 1 as const };
+  const replace = <T extends { id: string }>(items: T[], id: string, patch: Partial<T>) =>
+    items.map((item) => item.id === id ? { ...item, ...patch } : item);
+  const upsert = <T extends { id: string }>(items: T[], entity: T) => [
+    entity,
+    ...items.filter((item) => item.id !== entity.id),
+  ];
+  switch (mutation.kind) {
+    case "event.create":
+      next.events = upsert(workspace.events, mutation.entity);
+      break;
+    case "event.update":
+      next.events = replace(workspace.events, mutation.id, mutation.patch);
+      break;
+    case "event.delete":
+      next.events = replace(workspace.events, mutation.id, { status: "trashed", updated_at: new Date().toISOString() });
+      break;
+    case "event.restore":
+      next.events = replace(workspace.events, mutation.id, { status: "pending", updated_at: new Date().toISOString() });
+      break;
+    case "event.permanentDelete":
+      next.events = workspace.events.filter((item) => item.id !== mutation.id);
+      break;
+    case "note.create":
+      next.notes = upsert(workspace.notes, mutation.entity);
+      next.notesLoaded = true;
+      break;
+    case "note.update":
+      next.notes = replace(workspace.notes, mutation.id, mutation.patch);
+      next.notesLoaded = true;
+      break;
+    case "note.delete":
+      next.notes = workspace.notes.filter((item) => item.id !== mutation.id);
+      next.notesLoaded = true;
+      break;
+    case "birthday.create":
+      next.birthdays = upsert(workspace.birthdays, mutation.entity);
+      break;
+    case "birthday.update":
+      next.birthdays = replace(workspace.birthdays, mutation.id, mutation.patch);
+      break;
+    case "birthday.delete":
+      next.birthdays = workspace.birthdays.filter((item) => item.id !== mutation.id);
+      break;
+    case "tag.create":
+      next.tags = upsert(workspace.tags, mutation.entity);
+      break;
+    case "tag.update":
+      next.tags = replace(workspace.tags, mutation.id, mutation.patch);
+      break;
+    case "tag.delete":
+      next.tags = replace(workspace.tags, mutation.id, { deleted_at: new Date().toISOString(), updated_at: new Date().toISOString() });
+      break;
+    case "model.create":
+      next.models = mutation.entity.is_default
+        ? [mutation.entity, ...workspace.models.map((model) => model.id === mutation.entity.id ? model : { ...model, is_default: false })]
+        : upsert(workspace.models, mutation.entity);
+      break;
+    case "model.update":
+      next.models = workspace.models.map((model) => {
+        if (model.id === mutation.id) return { ...model, ...mutation.patch };
+        return mutation.patch.is_default ? { ...model, is_default: false } : model;
+      });
+      break;
+    case "preference.update":
+      next.preferences = { ...(workspace.preferences ?? {}), ...mutation.patch };
+      break;
+  }
+  next.stats = calculateStats(next.events);
+  return next;
+}
+
+export function calculateStats(events: EventItem[]): Stats {
+  const now = Date.now();
+  const actionable = (event: EventItem) => !["done", "archived", "trashed"].includes(event.status);
+  const dayKey = (date: Date) => new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit",
+  }).format(date);
+  const todayKey = dayKey(new Date(now));
+  return {
+    total: events.length,
+    pending: events.filter((event) => event.status === "pending" || event.status === "in_progress").length,
+    done: events.filter((event) => event.status === "done" || event.status === "archived").length,
+    overdue: events.filter((event) => actionable(event) && new Date(event.deadline_at).getTime() < now).length,
+    due_today: events.filter((event) => actionable(event) && dayKey(new Date(event.deadline_at)) === todayKey).length,
+    due_soon: events.filter((event) => {
+      const remaining = new Date(event.deadline_at).getTime() - now;
+      return actionable(event) && remaining >= 0 && remaining <= 3 * 24 * 3600 * 1000;
+    }).length,
+    low_confidence: events.filter((event) => event.confidence < 0.7).length,
+  };
+}
+
+export function enqueueMutation(meta: LocalSyncMeta, mutation: LocalMutation): LocalSyncMeta {
+  return {
+    ...meta,
+    localRevision: meta.localRevision + 1,
+    queue: [...meta.queue, {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+      createdAt: Date.now(),
+      attempts: 0,
+      mutation,
+    }],
+  };
+}
+
+function stableValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stableValue);
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>)
+      .filter(([, entry]) => entry !== undefined)
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([key, entry]) => [key, stableValue(entry)]),
+  );
+}
+
+function comparableDate(value: unknown) {
+  if (!value) return null;
+  const timestamp = new Date(String(value)).getTime();
+  return Number.isFinite(timestamp) ? timestamp : String(value);
+}
+
+function comparableEvent(event: EventItem) {
+  return {
+    id: event.id,
+    title: event.title,
+    deadline_at: comparableDate(event.deadline_at),
+    start_at: comparableDate(event.start_at),
+    reminder_enabled: Boolean(event.reminder_enabled),
+    reminder_at: comparableDate(event.reminder_at),
+    status: event.status,
+    priority: event.priority,
+    tag_id: event.tag_id ?? null,
+    source_id: event.source_id ?? null,
+    confidence: Number(event.confidence ?? 0),
+    extraction_method: event.extraction_method || "manual",
+    location: event.location ?? null,
+    participants: Array.isArray(event.participants) ? event.participants : [],
+    source_quote: event.source_quote ?? null,
+    warnings: Array.isArray(event.warnings) ? event.warnings : [],
+    notes: event.notes ?? null,
+    timezone: event.timezone || "Asia/Shanghai",
+  };
+}
+
+function comparableTag(tag: Tag) {
+  return {
+    id: tag.id,
+    name: tag.name,
+    color: tag.color,
+    parent_id: tag.parent_id ?? null,
+    deleted_at: comparableDate(tag.deleted_at),
+  };
+}
+
+function comparableBirthday(item: BirthdayItem) {
+  return {
+    id: item.id,
+    name: item.name,
+    calendar_type: item.calendar_type,
+    birth_month: item.birth_month,
+    birth_day: item.birth_day,
+    birth_year: item.birth_year ?? null,
+    is_leap_month: Boolean(item.is_leap_month),
+    reminder_enabled: Boolean(item.reminder_enabled),
+    reminder_time: item.reminder_time || "10:00",
+    notes: item.notes || "",
+  };
+}
+
+function comparableNote(note: NoteItem) {
+  return {
+    id: note.id,
+    title: note.title,
+    content_html: note.content_html || "",
+    tags: Array.isArray(note.tags) ? note.tags : [],
+    linked_event_id: note.linked_event_id ?? null,
+    pinned: Boolean(note.pinned),
+    knowledge_enabled: note.knowledge_enabled !== false,
+  };
+}
+
+function comparableSnapshot(snapshot: SyncSnapshot) {
+  const sortById = <T extends { id: string }>(items: T[]) =>
+    items.map(stableValue).sort((left, right) =>
+      String((left as { id: string }).id).localeCompare(String((right as { id: string }).id)));
+  const eventIds = new Set(snapshot.events.map((event) => event.id));
+  const tagIds = new Set(snapshot.tags.map((tag) => tag.id));
+  return stableValue({
+    events: sortById(snapshot.events.map((event) => comparableEvent({
+      ...event,
+      tag_id: event.tag_id && tagIds.has(event.tag_id) ? event.tag_id : null,
+      source_id: event.source_id ?? null,
+    }))),
+    tags: sortById(snapshot.tags.map(comparableTag)),
+    birthdays: sortById(snapshot.birthdays.map(comparableBirthday)),
+    notes: sortById(snapshot.notes.map((note) => comparableNote({
+      ...note,
+      linked_event_id: note.linked_event_id && eventIds.has(note.linked_event_id) ? note.linked_event_id : null,
+    }))),
+    preferences: {
+      knowledge_auto_refine: snapshot.preferences?.knowledge_auto_refine ?? true,
+    },
+  });
+}
+
+function comparableSyncFingerprint(snapshot: SyncSnapshot) {
+  const sortById = <T extends { id: string }>(items: T[]) =>
+    items.map(stableValue).sort((left, right) =>
+      String((left as { id: string }).id).localeCompare(String((right as { id: string }).id)));
+  const eventIds = new Set(snapshot.events.map((event) => event.id));
+  const tagIds = new Set(snapshot.tags.map((tag) => tag.id));
+  return stableValue({
+    events: sortById(snapshot.events.map((event) => comparableEvent({
+      ...event,
+      tag_id: event.tag_id && tagIds.has(event.tag_id) ? event.tag_id : null,
+    }))),
+    tags: sortById(snapshot.tags.map(comparableTag)),
+    birthdays: sortById(snapshot.birthdays.map(comparableBirthday)),
+    notes: sortById(snapshot.notes.map((note) => comparableNote({
+      ...note,
+      linked_event_id: note.linked_event_id && eventIds.has(note.linked_event_id) ? note.linked_event_id : null,
+    }))),
+  });
+}
+
+export function toSyncSnapshot(workspace: LocalWorkspace): SyncSnapshot {
+  return {
+    events: workspace.events,
+    tags: workspace.tags,
+    birthdays: workspace.birthdays,
+    notes: workspace.notes,
+    preferences: {
+      knowledge_auto_refine: workspace.preferences?.knowledge_auto_refine !== false,
+    },
+  };
+}
+
+export function localSnapshotFingerprint(snapshot: SyncSnapshot) {
+  return JSON.stringify(comparableSyncFingerprint(snapshot));
+}
+
+export function workspaceFromRemote(
+  remote: SyncSnapshot,
+  current: LocalWorkspace,
+): LocalWorkspace {
+  return {
+    ...current,
+    version: 1,
+    updatedAt: Date.now(),
+    events: remote.events,
+    tags: remote.tags,
+    birthdays: remote.birthdays,
+    notes: remote.notes,
+    notesLoaded: true,
+    stats: calculateStats(remote.events),
+    preferences: {
+      ...(current.preferences ?? {}),
+      knowledge_auto_refine: remote.preferences?.knowledge_auto_refine !== false,
+    },
+  };
+}
+
+export function workspacesEqual(workspace: LocalWorkspace, remote: SyncSnapshot) {
+  return JSON.stringify(comparableSnapshot(toSyncSnapshot(workspace)))
+    === JSON.stringify(comparableSnapshot(remote));
+}
+
+export function workspaceChangeSummary(workspace: LocalWorkspace, remote: SyncSnapshot) {
+  const local = toSyncSnapshot(workspace);
+  const localComparable = comparableSnapshot(local) as {
+    events: Array<{ id: string }>;
+    tags: Array<{ id: string }>;
+    birthdays: Array<{ id: string }>;
+    notes: Array<{ id: string }>;
+  };
+  const remoteComparable = comparableSnapshot(remote) as typeof localComparable;
+  const countChanges = <T extends { id: string }>(left: T[], right: T[]) => {
+    const rightById = new Map(right.map((item) => [item.id, JSON.stringify(item)]));
+    return left.filter((item) => rightById.get(item.id) !== JSON.stringify(item)).length
+      + right.filter((item) => !left.some((entry) => entry.id === item.id)).length;
+  };
+  return {
+    events: countChanges(localComparable.events, remoteComparable.events),
+    tags: countChanges(localComparable.tags, remoteComparable.tags),
+    birthdays: countChanges(localComparable.birthdays, remoteComparable.birthdays),
+    notes: countChanges(localComparable.notes, remoteComparable.notes),
+  };
+}
+
+export function makeLocalId() {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `local-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+}

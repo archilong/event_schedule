@@ -1,4 +1,5 @@
 import type { EventItem, ModelProfile, Tag } from "../types";
+import type { BirthdayItem } from "./birthdays";
 
 export type EventDisplayMode = "flat" | "stack";
 
@@ -74,6 +75,87 @@ export function resolveDefaultModel(models: ModelProfile[]): ModelProfile | unde
     ?? models.find((model) => model.api_key_configured || model.is_system)
     ?? models[0]
   );
+}
+
+export function hydrateLocalEvent(raw: EventItem): EventItem {
+  return hydrateEventReminder({
+    ...raw,
+    issued_at: raw.issued_at || new Date().toISOString(),
+    start_at: raw.start_at ?? raw.issued_at ?? new Date().toISOString(),
+    participants: Array.isArray(raw.participants) ? raw.participants : [],
+    warnings: Array.isArray(raw.warnings) ? raw.warnings : [],
+    confidence: Number.isFinite(raw.confidence) ? raw.confidence : 1,
+    extraction_method: raw.extraction_method || "manual",
+    timezone: raw.timezone || "Asia/Shanghai",
+    remaining_seconds: Number.isFinite(raw.remaining_seconds) ? raw.remaining_seconds : 0,
+    urgency_level: raw.urgency_level || "普通",
+    urgency_score: Number.isFinite(raw.urgency_score) ? raw.urgency_score : 0,
+  });
+}
+
+export function createLocalEvent(payload: Record<string, unknown>, id: string, now = new Date().toISOString()): EventItem {
+  return hydrateLocalEvent({
+    id,
+    title: String(payload.title || "未命名事件"),
+    issued_at: now,
+    deadline_at: String(payload.deadline_at || now),
+    start_at: typeof payload.start_at === "string" ? payload.start_at : now,
+    reminder_enabled: Boolean(payload.reminder_enabled),
+    reminder_at: typeof payload.reminder_at === "string" ? payload.reminder_at : null,
+    status: (payload.status as EventItem["status"]) || "pending",
+    priority: (payload.priority as EventItem["priority"]) || "normal",
+    tag_id: typeof payload.tag_id === "string" ? payload.tag_id : null,
+    source_id: null,
+    source_type: "manual",
+    confidence: 1,
+    extraction_method: "manual",
+    location: typeof payload.location === "string" ? payload.location : null,
+    participants: [],
+    source_quote: null,
+    warnings: [],
+    notes: typeof payload.notes === "string" ? payload.notes : null,
+    timezone: "Asia/Shanghai",
+    created_at: now,
+    updated_at: now,
+    remaining_seconds: 0,
+    urgency_level: "普通",
+    urgency_score: 0,
+  });
+}
+
+export function createLocalNote(
+  payload: Partial<Pick<import("../types").NoteItem, "title" | "content_html" | "plain_text" | "tags" | "linked_event_id" | "pinned" | "knowledge_enabled">>,
+  id: string,
+  now = new Date().toISOString(),
+): import("../types").NoteItem {
+  const html = String(payload.content_html || "<p><br></p>");
+  return {
+    id,
+    title: String(payload.title || "未命名笔记"),
+    content_html: html,
+    plain_text: String(payload.plain_text || ""),
+    tags: Array.isArray(payload.tags) ? payload.tags : [],
+    linked_event_id: payload.linked_event_id ?? null,
+    pinned: Boolean(payload.pinned),
+    knowledge_enabled: payload.knowledge_enabled !== false,
+    knowledge_status: payload.knowledge_enabled === false ? "disabled" : "pending",
+    knowledge_summary: "",
+    created_at: now,
+    updated_at: now,
+  };
+}
+
+export function createLocalBirthday(
+  payload: Omit<BirthdayItem, "id" | "created_at" | "updated_at">,
+  id: string,
+  now = new Date().toISOString(),
+): BirthdayItem {
+  return {
+    ...payload,
+    id,
+    created_at: now,
+    updated_at: now,
+  };
 }
 
 export function readStoredEventDisplayMode(): EventDisplayMode {

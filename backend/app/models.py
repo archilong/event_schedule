@@ -264,6 +264,22 @@ class Note(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=utc_now, index=True)
 
 
+class Birthday(SQLModel, table=True):
+    id: str = Field(default_factory=new_id, primary_key=True)
+    user_id: str = Field(foreign_key="user.id", index=True)
+    name: str = Field(index=True)
+    calendar_type: str = Field(default="solar", index=True)
+    birth_month: int = Field(default=1)
+    birth_day: int = Field(default=1)
+    birth_year: Optional[int] = Field(default=None)
+    is_leap_month: bool = Field(default=False)
+    reminder_enabled: bool = Field(default=True, index=True)
+    reminder_time: str = Field(default="10:00")
+    notes: str = Field(default="", sa_column=Column(Text))
+    created_at: datetime = Field(default_factory=utc_now, index=True)
+    updated_at: datetime = Field(default_factory=utc_now, index=True)
+
+
 class NoteAsset(SQLModel, table=True):
     id: str = Field(default_factory=new_id, primary_key=True)
     user_id: str = Field(foreign_key="user.id", index=True)

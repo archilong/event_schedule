@@ -1,7 +1,7 @@
 import { Check, Loader2, RefreshCw, Send, Sparkles, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { api, ApiError } from "../api";
+import { api, ApiError, mergeRemoteRecordsIntoLocal } from "../api";
 import type {
   EventItem,
   ModelProfile,
@@ -180,6 +180,7 @@ export function FloatingAssistant({
 }: FloatingAssistantProps) {
   const [open, setOpen] = useState(false);
   const [sessions, setSessions] = useState<Record<string, PageAssistantSession>>({});
+  const [dismissedContexts, setDismissedContexts] = useState<Record<string, boolean>>({});
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [position, setPosition] = useState(orbInitialPosition);
   const [sheetHeight, setSheetHeight] = useState(initialSheetHeight);
@@ -237,10 +238,13 @@ export function FloatingAssistant({
         applied.add(eventId);
         if (resourceEvent.resource_type === "note") {
           const note = resourceEvent.resource as NoteItem;
+          void mergeRemoteRecordsIntoLocal(accountId, { notes: [note] });
           if (resourceEvent.action === "created") onNoteCreated(note);
           else onNoteUpdated(note);
         } else {
-          onEventUpdated(resourceEvent.resource as EventItem);
+          const event = resourceEvent.resource as EventItem;
+          void api.mergeEventsToLocal([event]);
+          onEventUpdated(event);
         }
       }
     }
@@ -420,8 +424,9 @@ export function FloatingAssistant({
   ]);
 
   const closeAssistant = useCallback(() => {
+    setDismissedContexts((current) => ({ ...current, [contextKey]: true }));
     setOpen(false);
-  }, []);
+  }, [contextKey]);
 
   const resetActiveTask = useCallback(async () => {
     const key = contextKey;
@@ -449,6 +454,7 @@ export function FloatingAssistant({
 
   useEffect(() => {
     if (!open || isButler) return;
+    if (dismissedContexts[contextKey]) return;
     const existing = sessionsRef.current[contextKey];
     if (existing?.taskId) {
       void fetchTask(contextKey, existing.taskId, existing.turns.length > 0);
@@ -468,7 +474,7 @@ export function FloatingAssistant({
       ...current,
       label: current.label || context.label,
     }));
-  }, [accountId, context.label, contextKey, fetchTask, isButler, open, updateSession]);
+  }, [accountId, context.label, contextKey, dismissedContexts, fetchTask, isButler, open, updateSession]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -674,7 +680,10 @@ export function FloatingAssistant({
               return;
             }
             if (open) closeAssistant();
-            else setOpen(true);
+            else {
+              setDismissedContexts((current) => ({ ...current, [contextKey]: false }));
+              setOpen(true);
+            }
           }}
           aria-label="唤起页面临时任务助手"
           title="页面临时任务助手（可拖动）"

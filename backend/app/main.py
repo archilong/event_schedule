@@ -27,7 +27,7 @@ from app.db import (
     init_db,
     run_in_session_thread,
 )
-from app.models import AIQuotaPeriod, AIQuotaReservation, AIUsageLog, AdminSession, AuthSession, ButlerChange, ButlerConversation, ButlerGeneratedFile, ButlerMessage, ButlerTurn, Event, EventStatus, ExtractionJob, ExtractionMethod, FreeModelConfig, KnowledgeCard, KnowledgeChunk, ModelProfile, Note, NoteAsset, NoteRevision, Priority, Source, SourceType, Tag, User, new_id, utc_now
+from app.models import AIQuotaPeriod, AIQuotaReservation, AIUsageLog, AdminSession, AuthSession, Birthday, ButlerChange, ButlerConversation, ButlerGeneratedFile, ButlerMessage, ButlerTurn, Event, EventStatus, ExtractionJob, ExtractionMethod, FreeModelConfig, KnowledgeCard, KnowledgeChunk, ModelProfile, Note, NoteAsset, NoteRevision, Priority, Source, SourceType, Tag, User, new_id, utc_now
 from app.schemas import (
     AIUsageClearRead,
     AIUsageSummaryRead,
@@ -45,6 +45,9 @@ from app.schemas import (
     AppUpdateRead,
     AuthResponse,
     AuthUserRead,
+    BirthdayCreate,
+    BirthdayRead,
+    BirthdayUpdate,
     ButlerAttachmentRead,
     ButlerChatResponse,
     ButlerConversationCreate,
@@ -80,6 +83,8 @@ from app.schemas import (
     PageAssistantTaskStateRead,
     SourceRead,
     StatsRead,
+    SyncSnapshotRead,
+    SyncSnapshotWrite,
     TagCreate,
     TagRead,
     TagUpdate,
@@ -147,7 +152,7 @@ def _optional_regex(value: str) -> str | None:
     stripped = value.strip()
     return stripped or None
 
-app = FastAPI(title="事件管家 API", version="0.0.16")
+app = FastAPI(title="事件管家 API", version="0.0.17")
 
 app.add_middleware(
     CORSMiddleware,
@@ -2669,6 +2674,12 @@ def list_tags(session: SessionDep, user: CurrentUser) -> list[TagRead]:
 
 @app.post("/tags", response_model=TagRead)
 def create_tag(payload: TagCreate, session: SessionDep, user: CurrentUser) -> TagRead:
+    if payload.id:
+        existing = session.get(Tag, payload.id)
+        if existing:
+            if existing.user_id != user.id:
+                raise HTTPException(status_code=409, detail="标签 ID 已被其他账户使用")
+            return read_tag(existing)
     duplicate = session.exec(
         select(Tag).where(
             Tag.user_id == user.id,
@@ -2683,7 +2694,13 @@ def create_tag(payload: TagCreate, session: SessionDep, user: CurrentUser) -> Ta
         parent = session.get(Tag, payload.parent_id)
         if not parent or parent.user_id != user.id or parent.deleted_at:
             raise HTTPException(status_code=404, detail="Parent tag not found")
-    tag = Tag(user_id=user.id, name=payload.name, color=payload.color, parent_id=payload.parent_id)
+    tag = Tag(
+        **({"id": payload.id} if payload.id else {}),
+        user_id=user.id,
+        name=payload.name,
+        color=payload.color,
+        parent_id=payload.parent_id,
+    )
     session.add(tag)
     session.commit()
     session.refresh(tag)
@@ -2787,8 +2804,17 @@ def create_event(payload: EventCreate, session: SessionDep, user: CurrentUser) -
         source = session.get(Source, payload.source_id)
         if not source or source.user_id != user.id:
             raise HTTPException(status_code=404, detail="Source not found")
+    if payload.id:
+        existing = session.get(Event, payload.id)
+        if existing:
+            if existing.user_id != user.id:
+                raise HTTPException(status_code=409, detail="事件 ID 已被其他账户使用")
+            return _read_event_with_source(existing, session)
+    if payload.reminder_enabled and payload.reminder_at is not None and payload.reminder_at > payload.deadline_at:
+        raise HTTPException(status_code=422, detail="提醒时间不能晚于截止时间")
     issued_at = datetime.now(timezone.utc)
     event = Event(
+        **({"id": payload.id} if payload.id else {}),
         user_id=user.id,
         title=payload.title,
         issued_at=issued_at,
@@ -2870,6 +2896,16 @@ def update_event(event_id: str, payload: EventUpdate, session: SessionDep, user:
         raise HTTPException(status_code=404, detail="Event not found")
     data = payload.model_dump(exclude_unset=True)
     data.pop("issued_at", None)
+    effective_reminder_enabled = data.get("reminder_enabled", event.reminder_enabled)
+    effective_reminder_at = data.get("reminder_at", event.reminder_at)
+    effective_deadline_at = data.get("deadline_at", event.deadline_at)
+    if (
+        effective_reminder_enabled
+        and effective_reminder_at is not None
+        and effective_deadline_at is not None
+        and effective_reminder_at > effective_deadline_at
+    ):
+        raise HTTPException(status_code=422, detail="提醒时间不能晚于截止时间")
     if "tag_id" in data and data["tag_id"]:
         tag = session.get(Tag, data["tag_id"])
         if not tag or tag.user_id != user.id or tag.deleted_at:
@@ -2938,12 +2974,259 @@ def bootstrap(session: SessionDep, user: CurrentUser) -> BootstrapRead:
     events.sort(key=lambda event: (-urgency_for(event)[1], ensure_aware(event.deadline_at)))
     tags = session.exec(select(Tag).where(Tag.user_id == user.id).order_by(Tag.created_at)).all()
     profiles = session.exec(select(ModelProfile).where(ModelProfile.user_id == user.id).order_by(ModelProfile.created_at)).all()
+    birthdays = session.exec(
+        select(Birthday)
+        .where(Birthday.user_id == user.id)
+        .order_by(col(Birthday.birth_month), col(Birthday.birth_day), col(Birthday.name))
+    ).all()
     return BootstrapRead(
         events=_read_events_with_sources(events, session),
         tags=[read_tag(tag) for tag in tags],
         models=[read_profile(profile) for profile in profiles],
+        birthdays=[_birthday_read(item) for item in birthdays],
         stats=_build_stats(events),
     )
+
+
+def _snapshot_event_dict(event: Event) -> dict[str, Any]:
+    return {
+        "id": event.id,
+        "title": event.title,
+        "issued_at": event.issued_at.isoformat(),
+        "deadline_at": event.deadline_at.isoformat(),
+        "start_at": event.start_at.isoformat() if event.start_at else None,
+        "reminder_enabled": bool(event.reminder_enabled),
+        "reminder_at": event.reminder_at.isoformat() if event.reminder_at else None,
+        "status": str(event.status.value if hasattr(event.status, "value") else event.status),
+        "priority": str(event.priority.value if hasattr(event.priority, "value") else event.priority),
+        "tag_id": event.tag_id,
+        "source_id": event.source_id,
+        "confidence": event.confidence,
+        "extraction_method": str(event.extraction_method.value if hasattr(event.extraction_method, "value") else event.extraction_method),
+        "location": event.location,
+        "participants": loads_json(event.participants_json, []),
+        "source_quote": event.source_quote,
+        "warnings": loads_json(event.warnings_json, []),
+        "notes": event.notes,
+        "timezone": event.timezone,
+        "created_at": event.created_at.isoformat(),
+        "updated_at": event.updated_at.isoformat(),
+    }
+
+
+@app.get("/sync/snapshot", response_model=SyncSnapshotRead)
+def get_sync_snapshot(session: SessionDep, user: CurrentUser) -> SyncSnapshotRead:
+    events = session.exec(select(Event).where(Event.user_id == user.id)).all()
+    tags = session.exec(select(Tag).where(Tag.user_id == user.id)).all()
+    birthdays = session.exec(select(Birthday).where(Birthday.user_id == user.id)).all()
+    notes = session.exec(select(Note).where(Note.user_id == user.id, Note.deleted_at == None)).all()  # noqa: E711
+    card_by_note: dict[str, KnowledgeCard] = {}
+    if notes:
+        cards = session.exec(
+            select(KnowledgeCard).where(
+                KnowledgeCard.user_id == user.id,
+                col(KnowledgeCard.note_id).in_([item.id for item in notes]),
+            )
+        ).all()
+        card_by_note = {card.note_id: card for card in cards}
+    return SyncSnapshotRead(
+        events=[_snapshot_event_dict(item) for item in events],
+        tags=[
+            {
+                "id": item.id,
+                "name": item.name,
+                "color": item.color,
+                "parent_id": item.parent_id,
+                "deleted_at": item.deleted_at.isoformat() if item.deleted_at else None,
+                "created_at": item.created_at.isoformat(),
+                "updated_at": item.updated_at.isoformat(),
+            }
+            for item in tags
+        ],
+        birthdays=[_birthday_read(item).model_dump(mode="json") for item in birthdays],
+        notes=[read_note(item, card_by_note.get(item.id)).model_dump(mode="json") for item in notes],
+        preferences={"knowledge_auto_refine": bool(user.knowledge_auto_refine)},
+    )
+
+
+def _parse_snapshot_datetime(value: Any) -> Optional[datetime]:
+    if not value:
+        return None
+    if isinstance(value, datetime):
+        return ensure_aware(value)
+    try:
+        return ensure_aware(datetime.fromisoformat(str(value).replace("Z", "+00:00")))
+    except ValueError:
+        return None
+
+
+@app.put("/sync/snapshot")
+def put_sync_snapshot(
+    payload: SyncSnapshotWrite,
+    background_tasks: BackgroundTasks,
+    session: SessionDep,
+    user: CurrentUser,
+) -> dict[str, Any]:
+    from sqlalchemy import delete as sql_delete
+
+    session.exec(sql_delete(KnowledgeChunk).where(KnowledgeChunk.user_id == user.id))
+    session.exec(sql_delete(KnowledgeCard).where(KnowledgeCard.user_id == user.id))
+    session.exec(sql_delete(NoteRevision).where(NoteRevision.user_id == user.id))
+    session.exec(sql_delete(Note).where(Note.user_id == user.id))
+    session.exec(sql_delete(Event).where(Event.user_id == user.id))
+    session.exec(sql_delete(Birthday).where(Birthday.user_id == user.id))
+    session.exec(sql_delete(Tag).where(Tag.user_id == user.id))
+
+    tag_ids = {
+        str(item["id"])[:64]
+        for item in payload.tags
+        if item.get("id") and item.get("name")
+    }
+    event_ids = {
+        str(item["id"])[:64]
+        for item in payload.events
+        if item.get("id") and item.get("title") and item.get("deadline_at")
+    }
+    source_ids = {
+        item.id
+        for item in session.exec(select(Source).where(Source.user_id == user.id)).all()
+    }
+
+    if "knowledge_auto_refine" in payload.preferences:
+        user.knowledge_auto_refine = bool(payload.preferences["knowledge_auto_refine"])
+        user.updated_at = utc_now()
+        session.add(user)
+
+    tag_items = [item for item in payload.tags if item.get("id") and item.get("name")]
+    pending_tags = list(tag_items)
+    inserted_tag_ids: set[str] = set()
+    while pending_tags:
+        progressed = False
+        next_pending = []
+        for item in pending_tags:
+            tag_id = str(item["id"])[:64]
+            parent_id = str(item["parent_id"])[:64] if item.get("parent_id") else None
+            if parent_id and parent_id in tag_ids and parent_id not in inserted_tag_ids:
+                next_pending.append(item)
+                continue
+            session.add(Tag(
+                id=tag_id,
+                user_id=user.id,
+                name=str(item["name"])[:80],
+                color=str(item.get("color") or "#4A90E2"),
+                parent_id=parent_id if parent_id in tag_ids else None,
+                deleted_at=_parse_snapshot_datetime(item.get("deleted_at")),
+                created_at=_parse_snapshot_datetime(item.get("created_at")) or utc_now(),
+                updated_at=_parse_snapshot_datetime(item.get("updated_at")) or utc_now(),
+            ))
+            inserted_tag_ids.add(tag_id)
+            progressed = True
+        if not progressed:
+            for item in next_pending:
+                tag_id = str(item["id"])[:64]
+                session.add(Tag(
+                    id=tag_id,
+                    user_id=user.id,
+                    name=str(item["name"])[:80],
+                    color=str(item.get("color") or "#4A90E2"),
+                    parent_id=None,
+                    deleted_at=_parse_snapshot_datetime(item.get("deleted_at")),
+                    created_at=_parse_snapshot_datetime(item.get("created_at")) or utc_now(),
+                    updated_at=_parse_snapshot_datetime(item.get("updated_at")) or utc_now(),
+                ))
+                inserted_tag_ids.add(tag_id)
+            break
+        pending_tags = next_pending
+    session.flush()
+    for item in payload.events:
+        if not item.get("id") or not item.get("title") or not item.get("deadline_at"):
+            continue
+        tag_id = str(item["tag_id"])[:64] if item.get("tag_id") and str(item["tag_id"])[:64] in tag_ids else None
+        source_id = str(item["source_id"])[:64] if item.get("source_id") and str(item["source_id"])[:64] in source_ids else None
+        reminder_enabled = bool(item.get("reminder_enabled"))
+        reminder_at = _parse_snapshot_datetime(item.get("reminder_at"))
+        deadline_at = _parse_snapshot_datetime(item.get("deadline_at")) or utc_now()
+        if reminder_enabled and reminder_at and reminder_at > deadline_at:
+            reminder_enabled = False
+            reminder_at = None
+        session.add(Event(
+            id=str(item["id"])[:64],
+            user_id=user.id,
+            title=str(item["title"])[:500],
+            issued_at=_parse_snapshot_datetime(item.get("issued_at")) or utc_now(),
+            deadline_at=_parse_snapshot_datetime(item.get("deadline_at")) or utc_now(),
+            start_at=_parse_snapshot_datetime(item.get("start_at")),
+            reminder_enabled=reminder_enabled,
+            reminder_at=reminder_at,
+            status=item.get("status") or "pending",
+            priority=item.get("priority") or "normal",
+            tag_id=tag_id,
+            source_id=source_id,
+            confidence=float(item.get("confidence") or 0),
+            extraction_method=item.get("extraction_method") or "manual",
+            location=item.get("location"),
+            participants_json=dumps_json(item.get("participants") or []),
+            source_quote=item.get("source_quote"),
+            warnings_json=dumps_json(item.get("warnings") or []),
+            notes=item.get("notes"),
+            timezone=str(item.get("timezone") or "Asia/Shanghai"),
+            created_at=_parse_snapshot_datetime(item.get("created_at")) or utc_now(),
+            updated_at=_parse_snapshot_datetime(item.get("updated_at")) or utc_now(),
+        ))
+    for item in payload.birthdays:
+        if not item.get("id") or not item.get("name"):
+            continue
+        session.add(Birthday(
+            id=str(item["id"])[:64],
+            user_id=user.id,
+            name=str(item["name"])[:80],
+            calendar_type="lunar" if item.get("calendar_type") == "lunar" else "solar",
+            birth_month=int(item.get("birth_month") or 1),
+            birth_day=int(item.get("birth_day") or 1),
+            birth_year=int(item["birth_year"]) if item.get("birth_year") else None,
+            is_leap_month=bool(item.get("is_leap_month")),
+            reminder_enabled=bool(item.get("reminder_enabled", True)),
+            reminder_time=str(item.get("reminder_time") or "10:00")[:5],
+            notes=str(item.get("notes") or ""),
+            created_at=_parse_snapshot_datetime(item.get("created_at")) or utc_now(),
+            updated_at=_parse_snapshot_datetime(item.get("updated_at")) or utc_now(),
+        ))
+    session.flush()
+    for item in payload.notes:
+        if not item.get("id"):
+            continue
+        content_html = sanitize_note_html(str(item.get("content_html") or ""))
+        linked_event_id = (
+            str(item["linked_event_id"])[:64]
+            if item.get("linked_event_id") and str(item["linked_event_id"])[:64] in event_ids
+            else None
+        )
+        note = Note(
+            id=str(item["id"])[:64],
+            user_id=user.id,
+            title=str(item.get("title") or "未命名笔记")[:200],
+            content_html=content_html,
+            plain_text=plain_text_from_html(content_html) or str(item.get("plain_text") or "")[:1_000_000],
+            tags_json=dumps_json(item.get("tags") or []),
+            linked_event_id=linked_event_id,
+            pinned=bool(item.get("pinned")),
+            knowledge_enabled=bool(item.get("knowledge_enabled", True)),
+            created_at=_parse_snapshot_datetime(item.get("created_at")) or utc_now(),
+            updated_at=_parse_snapshot_datetime(item.get("updated_at")) or utc_now(),
+        )
+        session.add(note)
+        session.flush()
+        refresh_note_knowledge_index(session, note)
+        if note.knowledge_enabled and user.knowledge_auto_refine:
+            background_tasks.add_task(schedule_note_knowledge_refresh, note.id, user.id)
+    session.commit()
+    return {
+        "status": "synced",
+        "events": len(payload.events),
+        "tags": len(payload.tags),
+        "birthdays": len(payload.birthdays),
+        "notes": len(payload.notes),
+    }
 
 
 def _require_note(session: Session, user_id: str, note_id: str) -> Note:
@@ -3017,6 +3300,140 @@ def list_notes(
     return [read_note(note, cards.get(note.id)) for note in notes]
 
 
+def _birthday_read(item: Birthday) -> BirthdayRead:
+    return BirthdayRead(
+        id=item.id,
+        name=item.name,
+        calendar_type="lunar" if item.calendar_type == "lunar" else "solar",
+        birth_month=item.birth_month,
+        birth_day=item.birth_day,
+        birth_year=item.birth_year,
+        is_leap_month=bool(item.is_leap_month),
+        reminder_enabled=bool(item.reminder_enabled),
+        reminder_time=item.reminder_time or "10:00",
+        notes=item.notes or "",
+        created_at=ensure_aware(item.created_at),
+        updated_at=ensure_aware(item.updated_at),
+    )
+
+
+def _validate_birthday_fields(
+    calendar_type: str,
+    month: int,
+    day: int,
+    reminder_time: str,
+) -> str:
+    max_day = 31 if calendar_type == "solar" else 30
+    if month < 1 or month > 12 or day < 1 or day > max_day:
+        raise HTTPException(status_code=422, detail="生日日期无效")
+    if calendar_type == "solar" and month in (2, 4, 6, 9, 11):
+        max_day = 29 if month == 2 else 30
+        if day > max_day:
+            raise HTTPException(status_code=422, detail="阳历生日日期无效")
+    cleaned_time = (reminder_time or "10:00").strip()
+    if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", cleaned_time):
+        raise HTTPException(status_code=422, detail="提醒时间格式应为 HH:MM")
+    return cleaned_time
+
+
+@app.get("/birthdays", response_model=list[BirthdayRead])
+def list_birthdays(session: SessionDep, user: CurrentUser) -> list[BirthdayRead]:
+    items = session.exec(
+        select(Birthday)
+        .where(Birthday.user_id == user.id)
+        .order_by(col(Birthday.birth_month), col(Birthday.birth_day), col(Birthday.name))
+    ).all()
+    return [_birthday_read(item) for item in items]
+
+
+@app.post("/birthdays", response_model=BirthdayRead)
+def create_birthday(
+    payload: BirthdayCreate,
+    session: SessionDep,
+    user: CurrentUser,
+) -> BirthdayRead:
+    name = payload.name.strip()[:80]
+    if not name:
+        raise HTTPException(status_code=422, detail="请填写朋友姓名")
+    reminder_time = _validate_birthday_fields(
+        payload.calendar_type,
+        payload.birth_month,
+        payload.birth_day,
+        payload.reminder_time,
+    )
+    if payload.id:
+        existing = session.get(Birthday, payload.id)
+        if existing:
+            if existing.user_id != user.id:
+                raise HTTPException(status_code=409, detail="生日 ID 已被其他账户使用")
+            return _birthday_read(existing)
+    item = Birthday(
+        **({"id": payload.id} if payload.id else {}),
+        user_id=user.id,
+        name=name,
+        calendar_type=payload.calendar_type,
+        birth_month=payload.birth_month,
+        birth_day=payload.birth_day,
+        birth_year=payload.birth_year,
+        is_leap_month=payload.is_leap_month if payload.calendar_type == "lunar" else False,
+        reminder_enabled=payload.reminder_enabled,
+        reminder_time=reminder_time,
+        notes=payload.notes.strip()[:2000],
+    )
+    session.add(item)
+    session.commit()
+    session.refresh(item)
+    return _birthday_read(item)
+
+
+@app.patch("/birthdays/{birthday_id}", response_model=BirthdayRead)
+def update_birthday(
+    birthday_id: str,
+    payload: BirthdayUpdate,
+    session: SessionDep,
+    user: CurrentUser,
+) -> BirthdayRead:
+    item = session.get(Birthday, birthday_id)
+    if not item or item.user_id != user.id:
+        raise HTTPException(status_code=404, detail="生日记录不存在")
+    data = payload.model_dump(exclude_unset=True)
+    calendar_type = data.get("calendar_type", item.calendar_type)
+    month = data.get("birth_month", item.birth_month)
+    day = data.get("birth_day", item.birth_day)
+    reminder_time = _validate_birthday_fields(
+        calendar_type,
+        month,
+        day,
+        data.get("reminder_time", item.reminder_time),
+    )
+    if "name" in data:
+        data["name"] = str(data["name"] or "").strip()[:80]
+        if not data["name"]:
+            raise HTTPException(status_code=422, detail="请填写朋友姓名")
+    if "notes" in data:
+        data["notes"] = str(data["notes"] or "").strip()[:2000]
+    data["reminder_time"] = reminder_time
+    if calendar_type != "lunar":
+        data["is_leap_month"] = False
+    for key, value in data.items():
+        setattr(item, key, value)
+    item.updated_at = utc_now()
+    session.add(item)
+    session.commit()
+    session.refresh(item)
+    return _birthday_read(item)
+
+
+@app.delete("/birthdays/{birthday_id}")
+def delete_birthday(birthday_id: str, session: SessionDep, user: CurrentUser) -> dict[str, str]:
+    item = session.get(Birthday, birthday_id)
+    if not item or item.user_id != user.id:
+        raise HTTPException(status_code=404, detail="生日记录不存在")
+    session.delete(item)
+    session.commit()
+    return {"status": "deleted"}
+
+
 @app.post("/notes", response_model=NoteRead)
 def create_note(
     payload: NoteCreate,
@@ -3025,8 +3442,15 @@ def create_note(
     user: CurrentUser,
 ) -> NoteRead:
     _validate_note_event_link(session, user.id, payload.linked_event_id)
+    if payload.id:
+        existing = session.get(Note, payload.id)
+        if existing:
+            if existing.user_id != user.id:
+                raise HTTPException(status_code=409, detail="笔记 ID 已被其他账户使用")
+            return read_note(existing, _note_card(session, existing.id))
     content_html = sanitize_note_html(payload.content_html)
     note = Note(
+        **({"id": payload.id} if payload.id else {}),
         user_id=user.id,
         title=payload.title.strip()[:200] or "未命名笔记",
         content_html=content_html,
@@ -3308,7 +3732,13 @@ def create_model(payload: ModelProfileCreate, session: SessionDep, user: Current
         data["use_ocr"] = True
     if not data["supports_audio"]:
         data["use_asr"] = True
-    profile = ModelProfile(user_id=user.id, **data)
+    if payload.id:
+        existing = session.get(ModelProfile, payload.id)
+        if existing:
+            if existing.user_id != user.id:
+                raise HTTPException(status_code=409, detail="模型 ID 已被其他账户使用")
+            return read_profile(existing)
+    profile = ModelProfile(**({"id": payload.id} if payload.id else {}), user_id=user.id, **data)
     session.add(profile)
     session.commit()
     session.refresh(profile)

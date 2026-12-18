@@ -54,10 +54,10 @@ class Settings(BaseSettings):
     ai_tokens_per_point: int = 10_000
     ai_usage_retention_days: int = 90
     ai_quota_reservation_seconds: int = 600
-    app_update_version: str = "0.0.16"
-    app_update_version_code: int = 23
+    app_update_version: str = "0.0.17"
+    app_update_version_code: int = 24
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.16：优化后端性能与并发能力：降低 SQLite 快照写盘频率并避免阻塞写请求；数据库与检索任务移出事件循环；新增登录、AI 接口限流与页面助手并发/排队上限；上传改为流式写盘，知识库检索与笔记列表按需查询。"
+    app_update_notes: str = "事件管家 0.0.17：App 端事件、笔记、生日、标签、偏好和模型配置改为本地优先写入并后台静默同步；登录与恢复网络时检测本地和云端差异并必须选择保留来源；新增阳历/农历生日记录、日历标记与默认上午十点提醒；所有弹窗统一为应用内底部样式；Android 打开应用时提示新版本更新。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

@@ -1,4 +1,18 @@
-import type { AIUsageSummary, AppUpdateInfo, AuthResponse, AuthUser, ButlerChatResponse, ButlerConversation, ButlerMessage, ButlerSyncResponse, Draft, EventItem, ExtractResponse, KnowledgeOverview, KnowledgeSearchResult, ModelProfile, NoteAsset, NoteItem, NoteRevision, PageAssistantTask, Source, Stats, Tag } from "./types";
+import type { AIUsageSummary, AppUpdateInfo, AuthResponse, AuthUser, ButlerChatResponse, ButlerConversation, ButlerMessage, ButlerSyncResponse, Draft, EventItem, ExtractResponse, KnowledgeOverview, KnowledgeSearchResult, ModelProfile, NoteAsset, NoteItem, NoteRevision, PageAssistantTask, Source, Stats, Tag, SyncSnapshot } from "./types";
+import type { BirthdayItem } from "./utils/birthdays";
+import {
+  applyLocalMutation,
+  createEmptyWorkspace,
+  loadLocalWorkspace,
+  loadLocalSyncMeta,
+  localSnapshotFingerprint,
+  mergeServerWorkspaceData,
+  setActiveSyncUser as setActiveSyncUserInternal,
+  updateLocalSyncMeta,
+  type LocalMutation,
+  type LocalWorkspace,
+} from "./offlineSync";
+import { createLocalBirthday, createLocalEvent, createLocalNote, hydrateLocalEvent } from "./utils/appHelpers";
 
 const rawApiBase = import.meta.env.VITE_API_BASE || (import.meta.env.DEV ? "http://127.0.0.1:8000" : window.location.origin);
 export const API_BASE = rawApiBase.replace(/\/+$/, "");
@@ -10,6 +24,10 @@ let requestSequence = 0;
 
 let authToken = window.localStorage.getItem("event_schedule_token") ?? "";
 const authUserKey = "event_schedule_auth_user";
+let activeLocalUserId = getStoredAuthUser()?.id ?? "";
+let offlineFlushPromise: Promise<void> | null = null;
+let offlineFlushRequested = false;
+setActiveSyncUser(activeLocalUserId);
 
 export class ApiError extends Error {
   status: number;
@@ -54,11 +72,18 @@ export function setApiToken(token: string, user?: AuthUser | null) {
     window.localStorage.setItem("event_schedule_token", token);
     if (user) {
       setStoredAuthUser(user);
+      setActiveSyncUser(user.id);
     }
   } else {
     window.localStorage.removeItem("event_schedule_token");
     window.localStorage.removeItem(authUserKey);
+    setActiveSyncUser("");
   }
+}
+
+export function setActiveSyncUser(userId: string) {
+  activeLocalUserId = userId;
+  setActiveSyncUserInternal(userId);
 }
 
 type RequestOptions = RequestInit & {
@@ -173,19 +198,208 @@ function notifyRequestActivity(id: number, active: boolean) {
   window.dispatchEvent(new CustomEvent(API_REQUEST_ACTIVITY_EVENT, { detail: { id, active } }));
 }
 
+async function persistMutation(mutation: LocalMutation) {
+  if (!activeLocalUserId) return;
+  await applyLocalMutation(activeLocalUserId, mutation);
+}
+
+export async function mergeRemoteRecordsIntoLocal(
+  userId: string,
+  records: {
+    events?: EventItem[];
+    tags?: Tag[];
+    notes?: NoteItem[];
+    birthdays?: BirthdayItem[];
+    models?: ModelProfile[];
+    preferences?: Record<string, unknown>;
+  },
+) {
+  if (!userId) return;
+  await mergeServerWorkspaceData(userId, records);
+}
+
+async function syncQueuedMutations(userId: string) {
+  if (!userId) return;
+  for (;;) {
+    const meta = await loadLocalSyncMeta(userId);
+    const entry = meta.queue[0];
+    if (!entry) return;
+    try {
+      await pushMutation(entry.mutation);
+      const latest = await loadLocalSyncMeta(userId);
+      await updateLocalSyncMeta(userId, {
+        queue: latest.queue.filter((item) => item.id !== entry.id),
+      });
+    } catch (error) {
+      const latest = await loadLocalSyncMeta(userId);
+      const nextQueue = latest.queue.map((item) => item.id === entry.id
+        ? {
+            ...item,
+            attempts: item.attempts + 1,
+            lastError: error instanceof Error ? error.message : "同步失败",
+          }
+        : item);
+      await updateLocalSyncMeta(userId, { queue: nextQueue });
+      return;
+    }
+  }
+}
+
+async function pushMutation(mutation: LocalMutation) {
+  switch (mutation.kind) {
+    case "event.create":
+      await request<EventItem>("/events", {
+        method: "POST",
+        body: JSON.stringify({ ...mutation.entity, id: mutation.entity.id }),
+      });
+      return;
+    case "event.update":
+      await request<EventItem>(`/events/${encodeURIComponent(mutation.id)}`, {
+        method: "PATCH",
+        body: JSON.stringify(mutation.patch),
+      });
+      return;
+    case "event.delete":
+      await request(`/events/${encodeURIComponent(mutation.id)}`, { method: "DELETE" });
+      return;
+    case "event.permanentDelete":
+      await request(`/events/${encodeURIComponent(mutation.id)}/permanent`, { method: "DELETE" });
+      return;
+    case "event.restore":
+      await request(`/events/${encodeURIComponent(mutation.id)}/restore`, { method: "POST" });
+      return;
+    case "note.create":
+      await request<NoteItem>("/notes", {
+        method: "POST",
+        body: JSON.stringify({
+          id: mutation.entity.id,
+          title: mutation.entity.title,
+          content_html: mutation.entity.content_html,
+          plain_text: mutation.entity.plain_text,
+          tags: mutation.entity.tags,
+          pinned: mutation.entity.pinned,
+          knowledge_enabled: mutation.entity.knowledge_enabled,
+        }),
+      });
+      return;
+    case "note.update":
+      await request<NoteItem>(`/notes/${encodeURIComponent(mutation.id)}`, {
+        method: "PATCH",
+        body: JSON.stringify(mutation.patch),
+        timeoutMs: 30_000,
+      });
+      return;
+    case "note.delete":
+      await request(`/notes/${encodeURIComponent(mutation.id)}`, { method: "DELETE" });
+      return;
+    case "birthday.create":
+      await request<BirthdayItem>("/birthdays", {
+        method: "POST",
+        body: JSON.stringify({ ...mutation.entity, id: mutation.entity.id }),
+      });
+      return;
+    case "birthday.update":
+      await request<BirthdayItem>(`/birthdays/${encodeURIComponent(mutation.id)}`, {
+        method: "PATCH",
+        body: JSON.stringify(mutation.patch),
+      });
+      return;
+    case "birthday.delete":
+      await request(`/birthdays/${encodeURIComponent(mutation.id)}`, { method: "DELETE" });
+      return;
+    case "tag.create":
+      await request<Tag>("/tags", {
+        method: "POST",
+        body: JSON.stringify({ ...mutation.entity, id: mutation.entity.id }),
+      });
+      return;
+    case "tag.update":
+      await request<Tag>(`/tags/${encodeURIComponent(mutation.id)}`, {
+        method: "PATCH",
+        body: JSON.stringify(mutation.patch),
+      });
+      return;
+    case "tag.delete":
+      await request(`/tags/${encodeURIComponent(mutation.id)}`, { method: "DELETE" });
+      return;
+    case "model.create": {
+      const payload = { ...mutation.entity, ...(mutation.apiKey ? { api_key: mutation.apiKey } : {}) };
+      delete (payload as Partial<ModelProfile>).api_key_configured;
+      await request<ModelProfile>("/models", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      return;
+    }
+    case "model.update": {
+      const payload = { ...mutation.patch, ...(mutation.apiKey ? { api_key: mutation.apiKey } : {}) };
+      await request<ModelProfile>(`/models/${encodeURIComponent(mutation.id)}`, {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      });
+      return;
+    }
+    case "preference.update":
+      await request("/settings/preferences", {
+        method: "PATCH",
+        body: JSON.stringify(mutation.patch),
+      });
+      return;
+  }
+}
+
+export async function flushOfflineMutations(userId = activeLocalUserId) {
+  if (!userId || !authToken) return;
+  if (offlineFlushPromise) {
+    offlineFlushRequested = true;
+    return offlineFlushPromise;
+  }
+  offlineFlushPromise = (async () => {
+    do {
+      offlineFlushRequested = false;
+      await syncQueuedMutations(userId);
+    } while (offlineFlushRequested);
+  })().finally(() => {
+    offlineFlushPromise = null;
+  });
+  return offlineFlushPromise;
+}
+
+export async function getLocalWorkspaceForUser(userId: string) {
+  return loadLocalWorkspace(userId) ?? createEmptyWorkspace();
+}
+
+export async function fetchRemoteSnapshot() {
+  return request<SyncSnapshot>("/sync/snapshot", { timeoutMs: 30_000 });
+}
+
 export const api = {
   login: (payload: { username: string; password: string }) =>
     request<AuthResponse>("/auth/login", { method: "POST", body: JSON.stringify(payload) }),
   register: (payload: { username: string; password: string }) =>
     request<AuthResponse>("/auth/register", { method: "POST", body: JSON.stringify(payload) }),
   me: () => request<AuthUser>("/auth/me"),
-  bootstrap: () => request<{ events: EventItem[]; tags: Tag[]; models: ModelProfile[]; stats: Stats }>("/bootstrap"),
+  bootstrap: () => request<{ events: EventItem[]; tags: Tag[]; models: ModelProfile[]; birthdays: BirthdayItem[]; stats: Stats }>("/bootstrap"),
+  syncSnapshot: () => request<SyncSnapshot>("/sync/snapshot"),
+  putSyncSnapshot: (payload: SyncSnapshot) =>
+    request<{ status: string; events: number; tags: number; birthdays: number; notes: number }>("/sync/snapshot", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+      timeoutMs: 60_000,
+    }),
   logout: () => request<{ status: string }>("/auth/logout", { method: "POST" }),
   changePassword: (payload: { current_password: string; new_password: string }) =>
     request<{ status: string }>("/auth/password", { method: "POST", body: JSON.stringify(payload) }),
   preferences: () => request<{ knowledge_auto_refine: boolean }>("/settings/preferences"),
   updatePreferences: (payload: { knowledge_auto_refine: boolean }) =>
-    request<{ knowledge_auto_refine: boolean }>("/settings/preferences", { method: "PATCH", body: JSON.stringify(payload) }),
+    (async () => {
+      await persistMutation({ kind: "preference.update", patch: payload });
+      void flushOfflineMutations();
+      const current = await loadLocalWorkspace(activeLocalUserId);
+      return {
+        knowledge_auto_refine: current?.preferences?.knowledge_auto_refine !== false,
+      };
+    })(),
   aiUsageSummary: (days = 30, recentLimit = 30) =>
     request<AIUsageSummary>(`/ai-usage/summary?days=${days}&recent_limit=${recentLimit}`, { timeoutMs: 20_000 }),
   clearAiUsageLogs: () =>
@@ -193,22 +407,81 @@ export const api = {
   appUpdate: (currentVersion: string, currentVersionCode: number) =>
     request<AppUpdateInfo>(`/app/update?current_version=${encodeURIComponent(currentVersion)}&current_version_code=${currentVersionCode}`),
   tags: () => request<Tag[]>("/tags"),
-  createTag: (payload: { name: string; color: string; parent_id?: string | null }) =>
-    request<Tag>("/tags", { method: "POST", body: JSON.stringify(payload) }),
-  updateTag: (id: string, payload: Partial<{ name: string; color: string; parent_id: string | null }>) =>
-    request<Tag>(`/tags/${id}`, { method: "PATCH", body: JSON.stringify(payload) }),
-  deleteTag: (id: string) => request<{ status: string }>(`/tags/${id}`, { method: "DELETE" }),
+  createTag: async (payload: { name: string; color: string; parent_id?: string | null }) => {
+    const now = new Date().toISOString();
+    const entity: Tag = {
+      id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+      name: payload.name,
+      color: payload.color,
+      parent_id: payload.parent_id ?? null,
+      deleted_at: null,
+      created_at: now,
+      updated_at: now,
+    };
+    await persistMutation({ kind: "tag.create", entity });
+    void flushOfflineMutations();
+    return entity;
+  },
+  updateTag: async (id: string, payload: Partial<{ name: string; color: string; parent_id: string | null }>) => {
+    await persistMutation({ kind: "tag.update", id, patch: payload });
+    void flushOfflineMutations();
+    const current = (await loadLocalWorkspace(activeLocalUserId))?.tags.find((item) => item.id === id);
+    return { ...(current ?? {
+      id, name: "", color: "#4A90E2", parent_id: null, deleted_at: null,
+      created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+    }), ...payload };
+  },
+  deleteTag: async (id: string) => {
+    await persistMutation({ kind: "tag.delete", id });
+    void flushOfflineMutations();
+    return { status: "deleted" };
+  },
 
   events: (params = "") => request<EventItem[]>(`/events${params}`),
-  createEvent: (payload: Record<string, unknown>) =>
-    request<EventItem>("/events", { method: "POST", body: JSON.stringify(payload) }),
+  mergeEventsToLocal: async (events: EventItem[]) => {
+    if (!activeLocalUserId || !events.length) return;
+    await mergeServerWorkspaceData(activeLocalUserId, {
+      events: events.map(hydrateLocalEvent),
+    });
+  },
+  mergeTagsToLocal: async (tags: Tag[]) => {
+    if (!activeLocalUserId || !tags.length) return;
+    await mergeServerWorkspaceData(activeLocalUserId, { tags });
+  },
+  mergeBirthdaysToLocal: async (birthdays: BirthdayItem[]) => {
+    if (!activeLocalUserId || !birthdays.length) return;
+    await mergeServerWorkspaceData(activeLocalUserId, { birthdays });
+  },
+  createEvent: async (payload: Record<string, unknown>) => {
+    const entity = createLocalEvent(payload, `local-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+    await persistMutation({ kind: "event.create", entity });
+    void flushOfflineMutations();
+    return entity;
+  },
   createEventsFromDrafts: (payload: { source_id?: string | null; drafts: Draft[] }) =>
     request<EventItem[]>("/events/from-drafts", { method: "POST", body: JSON.stringify(payload) }),
-  updateEvent: (id: string, payload: Record<string, unknown>) =>
-    request<EventItem>(`/events/${id}`, { method: "PATCH", body: JSON.stringify(payload) }),
-  deleteEvent: (id: string) => request<{ status: string }>(`/events/${id}`, { method: "DELETE" }),
-  restoreEvent: (id: string) => request<EventItem>(`/events/${id}/restore`, { method: "POST" }),
-  permanentlyDeleteEvent: (id: string) => request<{ status: string }>(`/events/${id}/permanent`, { method: "DELETE" }),
+  updateEvent: async (id: string, payload: Record<string, unknown>) => {
+    await persistMutation({ kind: "event.update", id, patch: payload as Partial<EventItem> });
+    void flushOfflineMutations();
+    const current = (await loadLocalWorkspace(activeLocalUserId))?.events.find((item) => item.id === id);
+    return { ...(current as EventItem), ...(payload as Partial<EventItem>), updated_at: new Date().toISOString() };
+  },
+  deleteEvent: async (id: string) => {
+    await persistMutation({ kind: "event.delete", id });
+    void flushOfflineMutations();
+    return { status: "trashed" };
+  },
+  restoreEvent: async (id: string) => {
+    await persistMutation({ kind: "event.restore", id });
+    void flushOfflineMutations();
+    const current = (await loadLocalWorkspace(activeLocalUserId))?.events.find((item) => item.id === id) as EventItem;
+    return { ...current, status: "pending" as EventItem["status"], updated_at: new Date().toISOString() };
+  },
+  permanentlyDeleteEvent: async (id: string) => {
+    await persistMutation({ kind: "event.permanentDelete", id });
+    void flushOfflineMutations();
+    return { status: "deleted" };
+  },
   stats: () => request<Stats>("/stats"),
   createPageAssistantTask: (payload: {
     view: string;
@@ -315,11 +588,45 @@ export const api = {
     ),
   deleteButlerConversation: (conversationId: string) => request<{ status: string }>(`/event-butler/conversations/${encodeURIComponent(conversationId)}`, { method: "DELETE" }),
   notes: (q = "") => request<NoteItem[]>(`/notes${q ? `?q=${encodeURIComponent(q)}` : ""}`),
-  createNote: (payload: Partial<Pick<NoteItem, "title" | "content_html" | "plain_text" | "tags" | "linked_event_id" | "pinned" | "knowledge_enabled">>) =>
-    request<NoteItem>("/notes", { method: "POST", body: JSON.stringify(payload) }),
-  updateNote: (id: string, payload: Partial<Pick<NoteItem, "title" | "content_html" | "plain_text" | "tags" | "linked_event_id" | "pinned" | "knowledge_enabled">> & { source?: string }) =>
-    request<NoteItem>(`/notes/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(payload), timeoutMs: 30_000 }),
-  deleteNote: (id: string) => request<{ status: string }>(`/notes/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  mergeNotesToLocal: async (notes: NoteItem[]) => {
+    if (!activeLocalUserId || !notes.length) return;
+    await mergeServerWorkspaceData(activeLocalUserId, { notes });
+  },
+  birthdays: () => request<BirthdayItem[]>("/birthdays"),
+  createBirthday: async (payload: Omit<BirthdayItem, "id" | "created_at" | "updated_at">) => {
+    const entity = createLocalBirthday(payload, `local-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+    await persistMutation({ kind: "birthday.create", entity });
+    void flushOfflineMutations();
+    return entity;
+  },
+  updateBirthday: async (id: string, payload: Partial<Omit<BirthdayItem, "id" | "created_at" | "updated_at">>) => {
+    await persistMutation({ kind: "birthday.update", id, patch: payload });
+    void flushOfflineMutations();
+    const current = (await loadLocalWorkspace(activeLocalUserId))?.birthdays.find((item) => item.id === id);
+    return { ...(current as BirthdayItem), ...payload, updated_at: new Date().toISOString() };
+  },
+  deleteBirthday: async (id: string) => {
+    await persistMutation({ kind: "birthday.delete", id });
+    void flushOfflineMutations();
+    return { status: "deleted" };
+  },
+  createNote: async (payload: Partial<Pick<NoteItem, "title" | "content_html" | "plain_text" | "tags" | "linked_event_id" | "pinned" | "knowledge_enabled">>) => {
+    const entity = createLocalNote(payload, `local-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+    await persistMutation({ kind: "note.create", entity });
+    void flushOfflineMutations();
+    return entity;
+  },
+  updateNote: async (id: string, payload: Partial<Pick<NoteItem, "title" | "content_html" | "plain_text" | "tags" | "linked_event_id" | "pinned" | "knowledge_enabled">> & { source?: string }) => {
+    await persistMutation({ kind: "note.update", id, patch: payload });
+    void flushOfflineMutations();
+    const current = (await loadLocalWorkspace(activeLocalUserId))?.notes.find((item) => item.id === id);
+    return { ...(current as NoteItem), ...payload, updated_at: new Date().toISOString() };
+  },
+  deleteNote: async (id: string) => {
+    await persistMutation({ kind: "note.delete", id });
+    void flushOfflineMutations();
+    return { status: "deleted" };
+  },
   noteRevisions: (id: string) => request<NoteRevision[]>(`/notes/${encodeURIComponent(id)}/revisions`),
   restoreNoteRevision: (noteId: string, revisionId: string) =>
     request<NoteItem>(`/notes/${encodeURIComponent(noteId)}/revisions/${encodeURIComponent(revisionId)}/restore`, { method: "POST" }),
@@ -358,10 +665,46 @@ export const api = {
   },
 
   models: () => request<ModelProfile[]>("/models"),
-  updateModel: (id: string, payload: Record<string, unknown>) =>
-    request<ModelProfile>(`/models/${id}`, { method: "PATCH", body: JSON.stringify(payload) }),
-  createModel: (payload: Record<string, unknown>) =>
-    request<ModelProfile>("/models", { method: "POST", body: JSON.stringify(payload) }),
+  updateModel: async (id: string, payload: Record<string, unknown>) => {
+    const { api_key: apiKey, ...profilePatch } = payload;
+    await persistMutation({
+      kind: "model.update",
+      id,
+      patch: profilePatch as Partial<ModelProfile>,
+      apiKey: typeof apiKey === "string" && apiKey ? apiKey : undefined,
+    });
+    void flushOfflineMutations();
+    const current = (await loadLocalWorkspace(activeLocalUserId))?.models.find((item) => item.id === id);
+    return { ...(current as ModelProfile), ...(profilePatch as Partial<ModelProfile>), updated_at: new Date().toISOString() };
+  },
+  createModel: async (payload: Record<string, unknown>) => {
+    const now = new Date().toISOString();
+    const apiKey = typeof payload.api_key === "string" ? payload.api_key : "";
+    const entity: ModelProfile = {
+      id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+      name: String(payload.name || "AI 模型"),
+      provider: String(payload.provider || "deepseek"),
+      base_url: String(payload.base_url || "https://api.deepseek.com"),
+      model_id: String(payload.model_id || "deepseek-v4-flash"),
+      api_key_configured: Boolean(apiKey),
+      is_system: false,
+      system_model_id: null,
+      supports_text: payload.supports_text !== false,
+      supports_vision: Boolean(payload.supports_vision),
+      supports_audio: Boolean(payload.supports_audio),
+      supports_json: payload.supports_json !== false,
+      use_ocr: payload.use_ocr !== false,
+      use_asr: payload.use_asr !== false,
+      is_default: Boolean(payload.is_default),
+      timeout_seconds: Number(payload.timeout_seconds || 60),
+      temperature: Number(payload.temperature ?? 0.1),
+      created_at: now,
+      updated_at: now,
+    };
+    await persistMutation({ kind: "model.create", entity, apiKey: apiKey || undefined });
+    void flushOfflineMutations();
+    return entity;
+  },
   testModel: (id: string) => request<{ ok: boolean; drafts: unknown[]; warnings: string[] }>(`/models/${id}/test`, { method: "POST" }),
 
   extractText: (payload: Record<string, unknown>) =>

@@ -3,9 +3,11 @@ import {
   Bold,
   BookOpen,
   Bot,
+  Cake,
   Check,
   Clock3,
   Code2,
+  Edit3,
   FilePlus2,
   FileText,
   Heading2,
@@ -20,12 +22,15 @@ import {
   Quote,
   RefreshCw,
   Search,
+  Save,
   Sparkles,
   Trash2,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { API_BASE, api } from "../api";
+import { AppDialog, type AppDialogRequest } from "./AppDialog";
+import { getCachedLocalWorkspace, subscribeLocalSync } from "../offlineSync";
 import type {
   KnowledgeCard,
   KnowledgeOverview,
@@ -40,12 +45,18 @@ import {
   writeNotesCache,
   type NotesLocalCache,
 } from "../utils/notesCache";
+import {
+  birthdayDateLabel,
+  daysUntilBirthday,
+  type BirthdayCalendarType,
+  type BirthdayItem,
+} from "../utils/birthdays";
 
 export interface ActiveNoteContext {
   id: string;
   title: string;
   plainText: string;
-  mode: "notes" | "knowledge";
+  mode: "notes" | "knowledge" | "birthdays";
 }
 
 export interface NotesPageAiBridge {
@@ -62,6 +73,8 @@ interface NotesModuleProps {
   onActiveNoteChange?: (note: ActiveNoteContext | null) => void;
   onOpenAi?: (prompt?: string, autoSend?: boolean) => void;
   onNotesChanged?: () => void;
+  onNotesSynced?: (notes: NoteItem[]) => void;
+  onBirthdaysChanged?: (birthdays: BirthdayItem[]) => void;
 }
 
 function formatNoteTime(value: string) {
@@ -105,9 +118,24 @@ export function NotesModule({
   onActiveNoteChange,
   onOpenAi,
   onNotesChanged,
+  onNotesSynced,
+  onBirthdaysChanged,
 }: NotesModuleProps) {
-  const [mode, setMode] = useState<"notes" | "knowledge">("notes");
+  const [mode, setMode] = useState<"notes" | "knowledge" | "birthdays">("notes");
   const [notes, setNotes] = useState<NoteItem[]>([]);
+  const [birthdays, setBirthdays] = useState<BirthdayItem[]>([]);
+  const [birthdaysLoading, setBirthdaysLoading] = useState(false);
+  const [birthdayEditingId, setBirthdayEditingId] = useState<string | null>(null);
+  const [birthdayName, setBirthdayName] = useState("");
+  const [birthdayCalendar, setBirthdayCalendar] = useState<BirthdayCalendarType>("solar");
+  const [birthdayMonth, setBirthdayMonth] = useState(1);
+  const [birthdayDay, setBirthdayDay] = useState(1);
+  const [birthdayYear, setBirthdayYear] = useState("");
+  const [birthdayLeapMonth, setBirthdayLeapMonth] = useState(false);
+  const [birthdayReminder, setBirthdayReminder] = useState(true);
+  const [birthdayReminderTime, setBirthdayReminderTime] = useState("");
+  const [birthdayNotes, setBirthdayNotes] = useState("");
+  const [birthdaySaving, setBirthdaySaving] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [title, setTitle] = useState("");
   const [contentHtml, setContentHtml] = useState("");
@@ -128,6 +156,7 @@ export function NotesModule({
   const [knowledgeSearching, setKnowledgeSearching] = useState(false);
   const [editorRevision, setEditorRevision] = useState(0);
   const [cacheReady, setCacheReady] = useState(false);
+  const [dialog, setDialog] = useState<AppDialogRequest | null>(null);
   const editorRef = useRef<HTMLDivElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const savingRef = useRef(false);
@@ -165,6 +194,14 @@ export function NotesModule({
     return notes.filter((note) =>
       `${note.title} ${note.plain_text} ${note.tags.join(" ")}`.toLowerCase().includes(query));
   }, [notes, searchQuery]);
+  const sortedBirthdays = useMemo(
+    () => [...birthdays].sort((left, right) => {
+      const leftDays = daysUntilBirthday(left) ?? Number.MAX_SAFE_INTEGER;
+      const rightDays = daysUntilBirthday(right) ?? Number.MAX_SAFE_INTEGER;
+      return leftDays - rightDays || left.name.localeCompare(right.name, "zh-CN");
+    }),
+    [birthdays],
+  );
 
   const showMessage = (value: string) => {
     setMessage(value);
@@ -184,17 +221,132 @@ export function NotesModule({
     writeNotesCache(accountId, next);
   }, [accountId]);
 
+  const loadBirthdays = async () => {
+    const localBirthdays = getCachedLocalWorkspace(accountId)?.birthdays;
+    if (localBirthdays?.length) {
+      setBirthdays(localBirthdays);
+      onBirthdaysChanged?.(localBirthdays);
+    }
+    setBirthdaysLoading(true);
+    try {
+      const result = await api.birthdays();
+      await api.mergeBirthdaysToLocal(result);
+      if (result.length) {
+        const merged = [...result, ...(localBirthdays ?? []).filter((item) => !result.some((entry) => entry.id === item.id))];
+        setBirthdays(merged);
+        onBirthdaysChanged?.(merged);
+      }
+    } catch (error) {
+      showMessage(error instanceof Error ? error.message : "加载生日记录失败");
+    } finally {
+      setBirthdaysLoading(false);
+    }
+  };
+
+  const resetBirthdayForm = () => {
+    setBirthdayEditingId(null);
+    setBirthdayName("");
+    setBirthdayCalendar("solar");
+    setBirthdayMonth(1);
+    setBirthdayDay(1);
+    setBirthdayYear("");
+    setBirthdayLeapMonth(false);
+    setBirthdayReminder(true);
+    setBirthdayReminderTime("");
+    setBirthdayNotes("");
+  };
+
+  const editBirthday = (item: BirthdayItem) => {
+    setBirthdayEditingId(item.id);
+    setBirthdayName(item.name);
+    setBirthdayCalendar(item.calendar_type);
+    setBirthdayMonth(item.birth_month);
+    setBirthdayDay(item.birth_day);
+    setBirthdayYear(item.birth_year ? String(item.birth_year) : "");
+    setBirthdayLeapMonth(item.is_leap_month);
+    setBirthdayReminder(item.reminder_enabled);
+    setBirthdayReminderTime(item.reminder_time || "10:00");
+    setBirthdayNotes(item.notes);
+  };
+
+  const saveBirthday = async () => {
+    const name = birthdayName.trim();
+    if (!name) {
+      showMessage("请填写朋友姓名");
+      return;
+    }
+    const reminderTime = birthdayReminderTime.trim() || "10:00";
+    if (!reminderTime.match(/^(?:[01]\d|2[0-3]):[0-5]\d$/)) {
+      showMessage("提醒时间格式应为 HH:MM");
+      return;
+    }
+    const payload = {
+      name,
+      calendar_type: birthdayCalendar,
+      birth_month: birthdayMonth,
+      birth_day: birthdayDay,
+      birth_year: birthdayYear ? Number(birthdayYear) : null,
+      is_leap_month: birthdayCalendar === "lunar" && birthdayLeapMonth,
+      reminder_enabled: birthdayReminder,
+      reminder_time: reminderTime,
+      notes: birthdayNotes.trim(),
+    };
+    setBirthdaySaving(true);
+    try {
+      const saved = birthdayEditingId
+        ? await api.updateBirthday(birthdayEditingId, payload)
+        : await api.createBirthday(payload);
+      const next = birthdayEditingId
+        ? birthdays.map((item) => item.id === saved.id ? saved : item)
+        : [...birthdays, saved];
+      setBirthdays(next);
+      onBirthdaysChanged?.(next);
+      resetBirthdayForm();
+      showMessage(birthdayEditingId ? "生日记录已更新" : "生日记录已添加");
+    } catch (error) {
+      showMessage(error instanceof Error ? error.message : "保存生日记录失败");
+    } finally {
+      setBirthdaySaving(false);
+    }
+  };
+
+  const removeBirthday = async (item: BirthdayItem) => {
+    setDialog({
+      title: "删除生日记录",
+      message: `确认删除 ${item.name} 的生日记录吗？`,
+      confirmLabel: "删除",
+      tone: "danger",
+      onConfirm: async () => {
+        await api.deleteBirthday(item.id);
+        const next = birthdays.filter((birthday) => birthday.id !== item.id);
+        setBirthdays(next);
+        onBirthdaysChanged?.(next);
+        if (birthdayEditingId === item.id) resetBirthdayForm();
+        showMessage("生日记录已删除");
+      },
+    });
+  };
+
   const applyNoteToEditor = (note: NoteItem | null) => {
     setSelectedId(note?.id ?? null);
     setTitle(note?.title ?? "");
     setContentHtml(note?.content_html ?? "");
-    setTagsText(note?.tags.join("，") ?? "");
+    setTagsText(note?.tags?.join("，") ?? "");
     setPinned(Boolean(note?.pinned));
     setKnowledgeEnabled(note?.knowledge_enabled ?? true);
     setDirty(false);
     setEditorRevision((value) => value + 1);
     if (editorRef.current) {
       editorRef.current.innerHTML = toDisplayAssetUrls(note?.content_html ?? "");
+    }
+  };
+
+  const applyNotesFromLocal = (localNotes: NoteItem[], preferredId?: string | null) => {
+    setNotes(localNotes);
+    const wanted = preferredId || initialNoteId || activeRef.current.id;
+    const next = localNotes.find((note) => note.id === wanted) ?? localNotes[0] ?? null;
+    if (!dirtyRef.current || activeRef.current.id !== next?.id) {
+      applyNoteToEditor(next);
     }
   };
 
@@ -259,12 +411,10 @@ export function NotesModule({
     if (!background) setLoading(true);
     try {
       const result = await api.notes();
-      setNotes(result);
-      const wanted = preferredId || initialNoteId || activeRef.current.id;
-      const next = result.find((note) => note.id === wanted) ?? result[0] ?? null;
-      if (!dirtyRef.current || activeRef.current.id !== next?.id) {
-        applyNoteToEditor(next);
-      }
+      await api.mergeNotesToLocal(result);
+      const localResult = getCachedLocalWorkspace(accountId)?.notes ?? result;
+      onNotesSynced?.(localResult);
+      applyNotesFromLocal(localResult, preferredId);
     } catch (error) {
       if (background && cacheRef.current) {
         showMessage("网络不可用，已显示本地缓存");
@@ -290,7 +440,11 @@ export function NotesModule({
 
   const refreshListOnly = async () => {
     try {
-      setNotes(await api.notes());
+      const result = await api.notes();
+      await api.mergeNotesToLocal(result);
+      const localResult = getCachedLocalWorkspace(accountId)?.notes ?? result;
+      onNotesSynced?.(localResult);
+      applyNotesFromLocal(localResult);
     } catch {
       // Keep the current list if a background refresh is temporarily unavailable.
     }
@@ -306,6 +460,8 @@ export function NotesModule({
       cacheReadyRef.current = true;
       if (cached) {
         setNotes(cached.notes);
+        setBirthdays(cached.birthdays);
+        onBirthdaysChanged?.(cached.birthdays);
         setMode(cached.mode);
         setKnowledgeOverview(cached.knowledgeOverview);
         setKnowledgeQuery(cached.knowledgeQuery);
@@ -332,6 +488,11 @@ export function NotesModule({
 
   useEffect(() => {
     if (!cacheReady) return;
+    persistCache({ birthdays });
+  }, [birthdays, cacheReady, persistCache]);
+
+  useEffect(() => {
+    if (!cacheReady) return;
     persistCache({ selectedNoteId: selectedId, mode });
   }, [cacheReady, mode, persistCache, selectedId]);
 
@@ -339,6 +500,28 @@ export function NotesModule({
     if (!cacheReady) return;
     persistCache({ knowledgeOverview });
   }, [cacheReady, knowledgeOverview, persistCache]);
+
+  useEffect(() => {
+    if (!cacheReady) return undefined;
+    const syncNotes = () => {
+      const localNotes = getCachedLocalWorkspace(accountId)?.notes;
+      if (!localNotes) return;
+      applyNotesFromLocal(localNotes, activeRef.current.id);
+    };
+    const syncBirthdays = () => {
+      const localBirthdays = getCachedLocalWorkspace(accountId)?.birthdays;
+      if (!localBirthdays) return;
+      setBirthdays(localBirthdays);
+      onBirthdaysChanged?.(localBirthdays);
+    };
+    const unsubscribe = subscribeLocalSync(() => {
+      syncNotes();
+      syncBirthdays();
+    });
+    return () => {
+      unsubscribe();
+    };
+  }, [accountId, cacheReady]);
 
   useEffect(() => {
     if (refreshToken > 0) {
@@ -383,6 +566,29 @@ export function NotesModule({
   }, [initialNoteId, notes]);
 
   useEffect(() => {
+    if (mode === "birthdays") {
+      void loadBirthdays();
+    }
+  }, [mode]);
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const result = await api.birthdays();
+        await api.mergeBirthdaysToLocal(result);
+        if (result.length) {
+          const localBirthdays = getCachedLocalWorkspace(accountId)?.birthdays ?? [];
+          const merged = [...result, ...localBirthdays.filter((item) => !result.some((entry) => entry.id === item.id))];
+          setBirthdays(merged);
+          onBirthdaysChanged?.(merged);
+        }
+      } catch {
+        // The calendar and reminder scheduler retain the last account-scoped list.
+      }
+    })();
+  }, [accountId]);
+
+  useEffect(() => {
     if (!dirty || !selectedId) return undefined;
     const timer = window.setTimeout(() => void saveCurrent(true), 1400);
     return () => window.clearTimeout(timer);
@@ -395,14 +601,26 @@ export function NotesModule({
 
   useEffect(() => {
     if (!selectedId) {
-      onActiveNoteChange?.(mode === "knowledge"
-        ? {
-            id: "",
-            title: "个人知识库",
-            plainText: "",
-            mode: "knowledge",
-          }
-        : null);
+      if (mode === "knowledge") {
+        onActiveNoteChange?.({
+          id: "",
+          title: "个人知识库",
+          plainText: "",
+          mode: "knowledge",
+        });
+      } else if (mode === "birthdays") {
+        onActiveNoteChange?.({
+          id: "",
+          title: "生日记录",
+          plainText: birthdays
+            .map((item) => `${item.name} ${birthdayDateLabel(item)}${item.notes ? ` ${item.notes}` : ""}`)
+            .join("\n")
+            .slice(0, 8000),
+          mode: "birthdays",
+        });
+      } else {
+        onActiveNoteChange?.(null);
+      }
       return;
     }
     onActiveNoteChange?.({
@@ -411,7 +629,7 @@ export function NotesModule({
       plainText: (editorRef.current?.innerText ?? selectedNote?.plain_text ?? "").slice(0, 8000),
       mode,
     });
-  }, [selectedId, title, contentHtml, mode]);
+  }, [selectedId, title, contentHtml, mode, birthdays]);
 
   useEffect(() => {
     if (!aiBridgeRef) return undefined;
@@ -464,17 +682,20 @@ export function NotesModule({
 
   const deleteSelected = async () => {
     if (!selectedId) return;
-    if (!window.confirm("确定删除这篇笔记吗？删除后知识库中的对应内容也会移除。")) return;
-    try {
-      await api.deleteNote(selectedId);
-      const remaining = notes.filter((note) => note.id !== selectedId);
-      setNotes(remaining);
-      applyNoteToEditor(remaining[0] ?? null);
-      onNotesChanged?.();
-      showMessage("笔记已删除");
-    } catch (error) {
-      showMessage(error instanceof Error ? error.message : "删除失败");
-    }
+    setDialog({
+      title: "删除笔记",
+      message: "确定删除这篇笔记吗？删除后知识库中的对应内容也会移除。",
+      confirmLabel: "删除",
+      tone: "danger",
+      onConfirm: async () => {
+        await api.deleteNote(selectedId);
+        const remaining = notes.filter((note) => note.id !== selectedId);
+        setNotes(remaining);
+        applyNoteToEditor(remaining[0] ?? null);
+        onNotesChanged?.();
+        showMessage("笔记已删除");
+      },
+    });
   };
 
   const syncEditorHtml = () => {
@@ -490,13 +711,24 @@ export function NotesModule({
   };
 
   const insertLink = () => {
-    const href = window.prompt("请输入链接地址（https://...）");
-    if (!href) return;
-    if (!/^https?:\/\//i.test(href.trim())) {
-      showMessage("仅支持 http 或 https 链接");
-      return;
-    }
-    runEditorCommand("createLink", href.trim());
+    setDialog({
+      title: "插入链接",
+      message: "仅支持 http 或 https 链接",
+      confirmLabel: "插入",
+      input: {
+        label: "链接地址",
+        placeholder: "https://example.com",
+      },
+      onConfirm: async (href) => {
+        const value = href.trim();
+        if (!value) return;
+        if (!/^https?:\/\//i.test(value)) {
+          showMessage("仅支持 http 或 https 链接");
+          return;
+        }
+        runEditorCommand("createLink", value);
+      },
+    });
   };
 
   const uploadImage = async (file: File | undefined) => {
@@ -541,6 +773,7 @@ export function NotesModule({
     if (!selectedId) return;
     try {
       const restored = await api.restoreNoteRevision(selectedId, revision.id);
+      await api.mergeNotesToLocal([restored]);
       setNotes((current) => current.map((note) => note.id === restored.id ? restored : note));
       applyNoteToEditor(restored);
       setRevisionsOpen(false);
@@ -618,22 +851,27 @@ export function NotesModule({
   return (
     <section className="notes-workspace">
       <div className="notes-topbar">
-        <div className="notes-mode-switch" role="tablist" aria-label="笔记与知识库">
+        <div className="notes-mode-switch" role="tablist" aria-label="笔记、知识库与生日">
           <button className={mode === "notes" ? "active" : ""} onClick={() => setMode("notes")}>
             <FileText size={16} /> 全部笔记
           </button>
           <button className={mode === "knowledge" ? "active" : ""} onClick={() => setMode("knowledge")}>
             <BookOpen size={16} /> 个人知识库
           </button>
+          <button className={mode === "birthdays" ? "active" : ""} onClick={() => setMode("birthdays")}>
+            <Cake size={16} /> 生日
+          </button>
         </div>
         <div className="notes-top-actions">
           {message && <span className="notes-message">{message}</span>}
-          <button className="notes-ai-button" onClick={() => askAi()}>
+          {mode !== "birthdays" && <button className="notes-ai-button" onClick={() => askAi()}>
             <Sparkles size={16} /> 问 AI
-          </button>
-          <button className="notes-new-button" onClick={() => void createNewNote()}>
-            <FilePlus2 size={16} /> 新建笔记
-          </button>
+          </button>}
+          {mode !== "birthdays" && (
+            <button className="notes-new-button" onClick={() => void createNewNote()}>
+              <FilePlus2 size={16} /> 新建笔记
+            </button>
+          )}
         </div>
       </div>
 
@@ -792,7 +1030,7 @@ export function NotesModule({
             )}
           </main>
         </div>
-      ) : (
+      ) : mode === "knowledge" ? (
         <div className="knowledge-panel">
           <div className="knowledge-stats">
             <div><strong>{knowledgeOverview?.note_count ?? 0}</strong><span>已收录笔记</span></div>
@@ -886,6 +1124,126 @@ export function NotesModule({
             ))}
           </div>
         </div>
+      ) : (
+        <div className="birthday-panel">
+          <div className="birthday-heading">
+            <div>
+              <span className="birthday-kicker"><Cake size={15} /> 朋友生日</span>
+              <h3>记住重要的人</h3>
+              <p>支持阳历和农历，生日当天会在日历中优先显示并提醒。</p>
+            </div>
+            <button className="notes-new-button" onClick={resetBirthdayForm}>
+              <FilePlus2 size={16} /> 新记录
+            </button>
+          </div>
+
+          <div className="birthday-layout">
+            <section className="birthday-form-card">
+              <div className="birthday-section-title">
+                <strong>{birthdayEditingId ? "编辑生日" : "添加生日"}</strong>
+                <span>提醒未设置具体时间时默认上午 10:00</span>
+              </div>
+              <label className="birthday-field">
+                <span>朋友姓名</span>
+                <input value={birthdayName} onChange={(event) => setBirthdayName(event.target.value)} placeholder="例如：小林" maxLength={80} />
+              </label>
+              <div className="birthday-form-row">
+                <label className="birthday-field">
+                  <span>历法</span>
+                  <select value={birthdayCalendar} onChange={(event) => {
+                    const next = event.target.value as BirthdayCalendarType;
+                    setBirthdayCalendar(next);
+                    setBirthdayLeapMonth(false);
+                    setBirthdayDay((day) => Math.min(day, next === "lunar" ? 30 : 31));
+                  }}>
+                    <option value="solar">阳历</option>
+                    <option value="lunar">农历</option>
+                  </select>
+                </label>
+                <label className="birthday-field">
+                  <span>{birthdayCalendar === "lunar" ? "农历月份" : "月份"}</span>
+                  <select value={birthdayMonth} onChange={(event) => setBirthdayMonth(Number(event.target.value))}>
+                    {Array.from({ length: 12 }, (_, index) => (
+                      <option key={index + 1} value={index + 1}>{index + 1} 月</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="birthday-field">
+                  <span>{birthdayCalendar === "lunar" ? "农历日期" : "日期"}</span>
+                  <select value={birthdayDay} onChange={(event) => setBirthdayDay(Number(event.target.value))}>
+                    {Array.from({ length: birthdayCalendar === "lunar" ? 30 : 31 }, (_, index) => (
+                      <option key={index + 1} value={index + 1}>{index + 1} 日</option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <div className="birthday-form-row">
+                <label className="birthday-field">
+                  <span>出生年份（可选）</span>
+                  <input value={birthdayYear} onChange={(event) => setBirthdayYear(event.target.value.replace(/\D/g, "").slice(0, 4))} placeholder="例如 1995" inputMode="numeric" />
+                </label>
+                <label className="birthday-field">
+                  <span>提醒时间（可选）</span>
+                  <input type="time" value={birthdayReminderTime} disabled={!birthdayReminder} onChange={(event) => setBirthdayReminderTime(event.target.value)} />
+                </label>
+              </div>
+              {birthdayCalendar === "lunar" && (
+                <label className="birthday-check">
+                  <input type="checkbox" checked={birthdayLeapMonth} onChange={(event) => setBirthdayLeapMonth(event.target.checked)} />
+                  <span>按闰月记录（没有闰月时按普通月份提醒）</span>
+                </label>
+              )}
+              <label className="birthday-check">
+                <input type="checkbox" checked={birthdayReminder} onChange={(event) => setBirthdayReminder(event.target.checked)} />
+                <span>生日当天提醒</span>
+              </label>
+              <label className="birthday-field">
+                <span>备注（可选）</span>
+                <textarea value={birthdayNotes} onChange={(event) => setBirthdayNotes(event.target.value)} placeholder="礼物想法、喜好或其他备注" rows={2} />
+              </label>
+              <div className="birthday-form-actions">
+                {birthdayEditingId && <button className="secondary-button" onClick={resetBirthdayForm}>取消编辑</button>}
+                <button className="notes-new-button" onClick={() => void saveBirthday()} disabled={birthdaySaving}>
+                  {birthdaySaving ? <Loader2 className="spin" size={15} /> : <Save size={15} />}
+                  {birthdayEditingId ? "保存修改" : "添加生日"}
+                </button>
+              </div>
+            </section>
+
+            <section className="birthday-list-card">
+              <div className="birthday-section-title">
+                <strong>生日记录 <em>{birthdays.length}</em></strong>
+                <button className="birthday-refresh" onClick={() => void loadBirthdays()} disabled={birthdaysLoading}>
+                  <RefreshCw className={birthdaysLoading ? "spin" : ""} size={14} /> 刷新
+                </button>
+              </div>
+              {birthdaysLoading && !sortedBirthdays.length ? (
+                <div className="birthday-empty"><Loader2 className="spin" size={18} /> 正在加载生日记录</div>
+              ) : !sortedBirthdays.length ? (
+                <div className="birthday-empty"><Cake size={28} /><span>还没有生日记录</span><small>添加后会显示在事件日历的对应日期。</small></div>
+              ) : sortedBirthdays.map((item) => {
+                const days = daysUntilBirthday(item);
+                return (
+                  <article className="birthday-item" key={item.id}>
+                    <div className="birthday-item-date"><strong>{item.birth_month}</strong><span>月</span></div>
+                    <div className="birthday-item-main">
+                      <div className="birthday-item-head">
+                        <strong>{item.name}</strong>
+                        <span>{birthdayDateLabel(item)}</span>
+                      </div>
+                      <p>{days === 0 ? "今天生日" : days === 1 ? "明天生日" : days !== null ? `${days} 天后` : "日期待确认"}{item.birth_year ? ` · ${new Date().getFullYear() - item.birth_year} 岁` : ""}{item.notes ? ` · ${item.notes}` : ""}</p>
+                      <small>{item.reminder_enabled ? `每年提醒 · ${item.reminder_time}` : "不提醒"}</small>
+                    </div>
+                    <div className="birthday-item-actions">
+                      <button title="编辑生日" onClick={() => editBirthday(item)}><Edit3 size={15} /></button>
+                      <button className="danger" title="删除生日" onClick={() => void removeBirthday(item)}><Trash2 size={15} /></button>
+                    </div>
+                  </article>
+                );
+              })}
+            </section>
+          </div>
+        </div>
       )}
 
       {revisionsOpen && (
@@ -917,6 +1275,7 @@ export function NotesModule({
           </aside>
         </div>
       )}
+      <AppDialog request={dialog} onClose={() => setDialog(null)} />
     </section>
   );
 }

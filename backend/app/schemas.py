@@ -152,6 +152,7 @@ class AppUpdateRead(BaseModel):
 
 
 class TagCreate(BaseModel):
+    id: Optional[str] = Field(default=None, max_length=64)
     name: str
     color: str = "#4A90E2"
     parent_id: Optional[str] = None
@@ -186,6 +187,7 @@ class SourceRead(BaseModel):
 
 
 class EventCreate(BaseModel):
+    id: Optional[str] = Field(default=None, max_length=64)
     title: str
     issued_at: Optional[datetime] = None
     deadline_at: datetime
@@ -254,6 +256,7 @@ class EventRead(BaseModel):
 
 
 class ModelProfileCreate(BaseModel):
+    id: Optional[str] = Field(default=None, max_length=64)
     name: str
     provider: str = "deepseek"
     base_url: str = "https://api.deepseek.com"
@@ -310,6 +313,7 @@ class ModelProfileRead(BaseModel):
 
 
 class NoteCreate(BaseModel):
+    id: Optional[str] = Field(default=None, max_length=64)
     title: str = Field(default="未命名笔记", max_length=200)
     content_html: str = Field(default="", max_length=2_000_000)
     plain_text: str = Field(default="", max_length=1_000_000)
@@ -349,6 +353,46 @@ class NoteRead(BaseModel):
     knowledge_enabled: bool = True
     knowledge_status: str = "pending"
     knowledge_summary: str = ""
+    created_at: datetime
+    updated_at: datetime
+
+
+class BirthdayCreate(BaseModel):
+    id: Optional[str] = Field(default=None, max_length=64)
+    name: str = Field(min_length=1, max_length=80)
+    calendar_type: Literal["solar", "lunar"] = "solar"
+    birth_month: int = Field(ge=1, le=12)
+    birth_day: int = Field(ge=1, le=31)
+    birth_year: Optional[int] = Field(default=None, ge=1900, le=2200)
+    is_leap_month: bool = False
+    reminder_enabled: bool = True
+    reminder_time: str = Field(default="10:00", max_length=5)
+    notes: str = Field(default="", max_length=2000)
+
+
+class BirthdayUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    calendar_type: Optional[Literal["solar", "lunar"]] = None
+    birth_month: Optional[int] = Field(default=None, ge=1, le=12)
+    birth_day: Optional[int] = Field(default=None, ge=1, le=31)
+    birth_year: Optional[int] = Field(default=None, ge=1900, le=2200)
+    is_leap_month: Optional[bool] = None
+    reminder_enabled: Optional[bool] = None
+    reminder_time: Optional[str] = Field(default=None, max_length=5)
+    notes: Optional[str] = Field(default=None, max_length=2000)
+
+
+class BirthdayRead(BaseModel):
+    id: str
+    name: str
+    calendar_type: Literal["solar", "lunar"]
+    birth_month: int
+    birth_day: int
+    birth_year: Optional[int]
+    is_leap_month: bool
+    reminder_enabled: bool
+    reminder_time: str
+    notes: str
     created_at: datetime
     updated_at: datetime
 
@@ -596,7 +640,24 @@ class BootstrapRead(BaseModel):
     events: list[EventRead] = Field(default_factory=list)
     tags: list[TagRead] = Field(default_factory=list)
     models: list[ModelProfileRead] = Field(default_factory=list)
+    birthdays: list[BirthdayRead] = Field(default_factory=list)
     stats: StatsRead
+
+
+class SyncSnapshotRead(BaseModel):
+    events: list[dict[str, Any]] = Field(default_factory=list)
+    tags: list[dict[str, Any]] = Field(default_factory=list)
+    birthdays: list[dict[str, Any]] = Field(default_factory=list)
+    notes: list[dict[str, Any]] = Field(default_factory=list)
+    preferences: dict[str, Any] = Field(default_factory=dict)
+
+
+class SyncSnapshotWrite(BaseModel):
+    events: list[dict[str, Any]] = Field(default_factory=list)
+    tags: list[dict[str, Any]] = Field(default_factory=list)
+    birthdays: list[dict[str, Any]] = Field(default_factory=list)
+    notes: list[dict[str, Any]] = Field(default_factory=list)
+    preferences: dict[str, Any] = Field(default_factory=dict)
 
 
 class AIUsageTotalsRead(BaseModel):

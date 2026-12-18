@@ -32,6 +32,7 @@ import { createPortal } from "react-dom";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { API_BASE, api, getApiToken } from "../api";
+import { AppDialog, type AppDialogRequest } from "./AppDialog";
 import { cacheSourceImageFile } from "../sourceImageCache";
 import type {
   AuthUser,
@@ -276,6 +277,7 @@ export function ButlerModule({
   const [openingFileId, setOpeningFileId] = useState<string | null>(null);
   const [deletingFileId, setDeletingFileId] = useState<string | null>(null);
   const [previewFile, setPreviewFile] = useState<{ file: CachedButlerFile; content: string } | null>(null);
+  const [dialog, setDialog] = useState<AppDialogRequest | null>(null);
   const [message, setMessage] = useState<string | null>(null);
 
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
@@ -592,6 +594,12 @@ export function ButlerModule({
         );
         if (createdEvents.length > 0) {
           onEventsCreated(createdEvents);
+        }
+        const changedNotes = newlyReceivedAssistantMessages.flatMap(
+          (message) => [...(message.created_notes ?? []), ...(message.updated_notes ?? [])],
+        );
+        if (changedNotes.length > 0) {
+          void api.mergeNotesToLocal(changedNotes);
         }
         if (
           newlyReceivedAssistantMessages.some(
@@ -1078,6 +1086,15 @@ export function ButlerModule({
       if (created.length > 0) {
         onEventsCreated(created);
       }
+      const changedNotes = [
+        ...(result.created_notes ?? []),
+        ...(result.updated_notes ?? []),
+        ...(result.assistant_message?.created_notes ?? []),
+        ...(result.assistant_message?.updated_notes ?? []),
+      ];
+      if (changedNotes.length > 0) {
+        void api.mergeNotesToLocal(changedNotes);
+      }
       if (result.created_notes?.length || result.updated_notes?.length) {
         onNotesChanged?.();
       }
@@ -1197,26 +1214,35 @@ export function ButlerModule({
   };
 
   const deleteCachedFile = async (file: CachedButlerFile) => {
-    if (!isNativeApp || deletingFileId || !window.confirm(`确认删除本地文件「${file.name}」？`)) return;
-    setDeletingFileId(file.id);
-    setMessage(null);
-    try {
-      await nativeBridge.deleteButlerFile({ userId: user.id, fileId: file.id });
-      setCachedFiles((current) => current.filter((item) => item.id !== file.id));
-      if (previewFile?.file.id === file.id) setPreviewFile(null);
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "本地文件删除失败");
-    } finally {
-      setDeletingFileId(null);
-    }
+    if (!isNativeApp || deletingFileId) return;
+    setDialog({
+      title: "删除本地文件",
+      message: `确认删除本地文件「${file.name}」？`,
+      confirmLabel: "删除",
+      tone: "danger",
+      onConfirm: async () => {
+        setDeletingFileId(file.id);
+        setMessage(null);
+        try {
+          await nativeBridge.deleteButlerFile({ userId: user.id, fileId: file.id });
+          setCachedFiles((current) => current.filter((item) => item.id !== file.id));
+          if (previewFile?.file.id === file.id) setPreviewFile(null);
+        } catch (error) {
+          setMessage(error instanceof Error ? error.message : "删除本地文件失败");
+          throw error;
+        } finally {
+          setDeletingFileId(null);
+        }
+      },
+    });
   };
 
   const deleteConversation = async (conversation: ButlerConversation) => {
-    if (deletingId || !window.confirm(`确认删除对话「${conversation.title}」？`)) return;
-    setDeletingId(conversation.id);
-    setMessage(null);
-    syncEpochRef.current += 1;
-    try {
+    if (deletingId) return;
+    const removeConversation = async () => {
+      setDeletingId(conversation.id);
+      setMessage(null);
+      syncEpochRef.current += 1;
       await api.deleteButlerConversation(conversation.id);
       const remaining = conversationsRef.current.filter((item) => item.id !== conversation.id);
       const nextTurns = { ...turnsByConversationRef.current };
@@ -1258,11 +1284,15 @@ export function ButlerModule({
       } else {
         persistLocalCache({ conversations: remaining });
       }
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "删除对话失败");
-    } finally {
       setDeletingId(null);
-    }
+    };
+    setDialog({
+      title: "删除对话",
+      message: `确认删除对话「${conversation.title}」？`,
+      confirmLabel: "删除",
+      tone: "danger",
+      onConfirm: removeConversation,
+    });
   };
 
   const triggerCameraCapture = (autoSend = false) => {
@@ -1982,6 +2012,7 @@ export function ButlerModule({
           </div>,
           document.body,
         )}
+      <AppDialog request={dialog} onClose={() => setDialog(null)} />
     </section>
   );
 }
