@@ -1,5 +1,6 @@
 import asyncio
 import json
+import json as json_lib
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -283,7 +284,7 @@ def test_missing_deepagents_falls_back_to_openai_compatible_tool_loop(monkeypatc
     assert json.loads(tool_message["content"])["count"] == 1
 
 
-def test_tool_loop_keeps_every_tool_response_after_truncating_to_six(monkeypatch):
+def test_tool_loop_executes_all_reported_tool_calls(monkeypatch):
     captured_payloads: list[dict] = []
 
     class FakeResponse:
@@ -344,13 +345,85 @@ def test_tool_loop_keeps_every_tool_response_after_truncating_to_six(monkeypatch
         for message in captured_payloads[1]["messages"]
         if message.get("role") == "assistant"
     )
-    assert len(assistant["tool_calls"]) == 6
+    assert len(assistant["tool_calls"]) == 8
     tool_ids = [
         message["tool_call_id"]
         for message in captured_payloads[1]["messages"]
         if message.get("role") == "tool"
     ]
     assert tool_ids == [call["id"] for call in assistant["tool_calls"]]
+
+
+def test_tool_loop_keeps_all_birthdays_from_one_model_round(monkeypatch):
+    captured_payloads: list[dict] = []
+
+    class FakeResponse:
+        def __init__(self, data):
+            self._data = data
+
+        def json(self):
+            return self._data
+
+    class FakeClient:
+        async def post(self, url, headers, json, timeout):
+            del url, headers, timeout
+            captured_payloads.append(json)
+            if len(captured_payloads) == 1:
+                return FakeResponse(
+                    {
+                        "choices": [
+                            {
+                                "message": {
+                                    "content": "",
+                                    "tool_calls": [
+                                        {
+                                            "id": f"birthday-call-{index}",
+                                            "type": "function",
+                                            "function": {
+                                                "name": "create_birthday",
+                                                "arguments": json_lib.dumps(
+                                                    {
+                                                        "name": f"朋友{index}",
+                                                        "birth_month": index + 1,
+                                                        "birth_day": 10,
+                                                    },
+                                                    ensure_ascii=False,
+                                                ),
+                                            },
+                                        }
+                                        for index in range(8)
+                                    ],
+                                }
+                            }
+                        ]
+                    }
+                )
+            return FakeResponse(
+                {"choices": [{"message": {"content": "已记录 8 条生日。"}}]}
+            )
+
+    monkeypatch.setattr(event_butler, "get_http_client", lambda: FakeClient())
+    reply = asyncio.run(
+        EventButlerService(
+            _profile(),
+            deep_agent_factory=lambda profile, toolkit: None,
+        ).chat(
+            user_id="user-a",
+            question="把图片里的 8 个生日全部录入",
+            events=[_event("one")],
+            tags=_tags(),
+            now=NOW,
+        )
+    )
+
+    assert reply.content == "已记录 8 条生日。"
+    assert len(reply.created_birthdays) == 8
+    assistant = next(
+        message
+        for message in captured_payloads[1]["messages"]
+        if message.get("role") == "assistant"
+    )
+    assert len(assistant["tool_calls"]) == 8
 
 
 def test_birthday_tool_collects_solar_and_lunar_records():

@@ -8,8 +8,8 @@ from fastapi.testclient import TestClient
 from sqlmodel import Session, SQLModel, create_engine, select
 
 from app import main
-from app.models import ButlerMessage, ButlerTurn, ModelProfile
-from app.services.event_butler import EventButlerModelError, EventButlerReply
+from app.models import Birthday, ButlerMessage, ButlerTurn, ModelProfile
+from app.services.event_butler import CreatedBirthdaySpec, EventButlerModelError, EventButlerReply
 
 
 def _wait_for(predicate, timeout=4.0):
@@ -60,6 +60,8 @@ def _register_user(client: TestClient, engine):
             model_id="test-model",
             api_key="test-key",
             supports_text=True,
+            supports_vision=True,
+            use_ocr=False,
             is_default=True,
         )
         session.add(profile)
@@ -325,6 +327,122 @@ def test_upload_persists_message_before_extraction_and_ai_finish(monkeypatch, tm
                 for message in visible.json()["messages"]
             )
             release.set()
+    finally:
+        main.app.dependency_overrides.pop(main.get_session, None)
+
+
+def test_upload_birthdays_are_persisted_for_the_uploading_user(monkeypatch, tmp_path):
+    engine = _setup_client(monkeypatch, tmp_path)
+
+    class BirthdayButler:
+        def __init__(self, _profile):
+            pass
+
+        async def chat(self, **kwargs):
+            assert kwargs["image_data_urls"]
+            return EventButlerReply(
+                content="已记录图片里的生日。",
+                engine="test",
+                created_birthdays=(
+                    CreatedBirthdaySpec(
+                        name="小林",
+                        calendar_type="lunar",
+                        birth_month=8,
+                        birth_day=15,
+                    ),
+                ),
+            )
+
+    monkeypatch.setattr(main, "EventButlerService", BirthdayButler)
+    try:
+        with TestClient(main.app) as client:
+            _, _, token = _register_user(client, engine)
+            headers = {"Authorization": f"Bearer {token}"}
+            conversation_id = _create_conversation(client, headers, "图片生日")
+            uploaded = client.post(
+                f"/event-butler/conversations/{conversation_id}/messages/upload",
+                headers=headers,
+                data={
+                    "content": "根据这张图片创建生日",
+                    "client_turn_id": "birthday-upload-turn",
+                },
+                files=[
+                    (
+                        "files",
+                        ("birthday.png", b"\x89PNG\r\n\x1a\nbirthday", "image/png"),
+                    )
+                ],
+            )
+            assert uploaded.status_code == 200, uploaded.text
+            def birthday_persisted():
+                with Session(engine) as session:
+                    return bool(session.exec(select(Birthday)).all())
+
+            assert _wait_for(birthday_persisted)
+            with Session(engine) as session:
+                items = session.exec(select(Birthday)).all()
+                assert [(item.name, item.calendar_type) for item in items] == [
+                    ("小林", "lunar")
+                ]
+    finally:
+        main.app.dependency_overrides.pop(main.get_session, None)
+
+
+def test_legacy_deepseek_flash_profile_is_upgraded_before_image_upload(monkeypatch, tmp_path):
+    engine = _setup_client(monkeypatch, tmp_path)
+
+    class VisionButler:
+        def __init__(self, _profile):
+            pass
+
+        async def chat(self, **kwargs):
+            assert kwargs["image_data_urls"]
+            return EventButlerReply(content="视觉图片处理完成", engine="test")
+
+    monkeypatch.setattr(main, "EventButlerService", VisionButler)
+    try:
+        with TestClient(main.app) as client:
+            _, _, token = _register_user(client, engine)
+            headers = {"Authorization": f"Bearer {token}"}
+            with Session(engine) as session:
+                profile = session.exec(
+                    select(ModelProfile).where(ModelProfile.is_default == True)  # noqa: E712
+                ).first()
+                assert profile is not None
+                profile.provider = "deepseek"
+                profile.model_id = "deepseek-v4.1-flash"
+                profile.supports_vision = False
+                profile.use_ocr = True
+                session.add(profile)
+                session.commit()
+            conversation_id = _create_conversation(client, headers, "旧配置图片生日")
+            uploaded = client.post(
+                f"/event-butler/conversations/{conversation_id}/messages/upload",
+                headers=headers,
+                data={
+                    "content": "识别图片中的生日",
+                    "client_turn_id": "legacy-vision-upload",
+                },
+                files=[
+                    (
+                        "files",
+                        ("birthday.png", b"\x89PNG\r\n\x1a\nbirthday", "image/png"),
+                    )
+                ],
+            )
+            assert uploaded.status_code == 200, uploaded.text
+            assert _wait_for(
+                lambda: bool(
+                    client.get("/event-butler/sync?cursor=0", headers=headers).json()["messages"]
+                )
+            )
+            with Session(engine) as session:
+                profile = session.exec(
+                    select(ModelProfile).where(ModelProfile.is_default == True)  # noqa: E712
+                ).first()
+                assert profile is not None
+                assert profile.supports_vision is True
+                assert profile.use_ocr is False
     finally:
         main.app.dependency_overrides.pop(main.get_session, None)
 

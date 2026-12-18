@@ -27,6 +27,7 @@ from app.db import (
     init_db,
     run_in_session_thread,
 )
+from app.model_capabilities import normalize_model_capabilities, supports_native_vision
 from app.models import AIQuotaPeriod, AIQuotaReservation, AIUsageLog, AdminSession, AuthSession, Birthday, ButlerChange, ButlerConversation, ButlerGeneratedFile, ButlerMessage, ButlerTurn, Event, EventStatus, ExtractionJob, ExtractionMethod, FreeModelConfig, KnowledgeCard, KnowledgeChunk, ModelProfile, Note, NoteAsset, NoteRevision, Priority, Source, SourceType, Tag, User, new_id, utc_now
 from app.schemas import (
     AIUsageClearRead,
@@ -93,7 +94,7 @@ from app.schemas import (
 )
 from app.seed import normalize_free_model_defaults, seed_defaults, seed_user_workspace, sync_free_models_for_all_users
 from app.serializers import read_event, read_free_model, read_profile, read_source, read_tag
-from app.services.ai import extract_events_from_image_with_profile, extract_events_with_profile, get_default_profile, rule_based_extract, transcribe_audio_with_llm
+from app.services.ai import extract_events_from_image_with_profile, extract_events_with_profile, get_default_profile, get_vision_profile, rule_based_extract, transcribe_audio_with_llm
 from app.services.ai_usage import clear_ai_usage_logs, get_ai_usage_summary
 from app.services.asr import transcribe_audio
 from app.services.backup import run_backup_once, start_backup_scheduler
@@ -153,7 +154,7 @@ def _optional_regex(value: str) -> str | None:
     stripped = value.strip()
     return stripped or None
 
-app = FastAPI(title="事件管家 API", version="0.0.24")
+app = FastAPI(title="事件管家 API", version="0.0.25")
 
 app.add_middleware(
     CORSMiddleware,
@@ -520,6 +521,9 @@ def admin_create_free_model(
 ) -> AdminFreeModelRead:
     data = payload.model_dump()
     _validate_free_model_fields(data)
+    if supports_native_vision(data["provider"], data["model_id"]):
+        data["supports_vision"] = True
+        data["use_ocr"] = False
     if data["is_default"]:
         data["is_enabled"] = True
     if not data["supports_vision"]:
@@ -527,6 +531,7 @@ def admin_create_free_model(
     if not data["supports_audio"]:
         data["use_asr"] = True
     model = FreeModelConfig(**data)
+    normalize_model_capabilities(model)
     session.add(model)
     session.flush()
     preferred = model.id if model.is_default else None
@@ -567,6 +572,7 @@ def admin_update_free_model(
         data["use_asr"] = True
     for key, value in data.items():
         setattr(model, key, value)
+    normalize_model_capabilities(model)
     model.updated_at = utc_now()
     session.add(model)
     session.flush()
@@ -878,7 +884,7 @@ async def send_page_assistant_message_upload(
 
     profile = await run_in_session_thread(
         session,
-        get_default_profile,
+        get_vision_profile,
         session,
         user.id,
         model_profile_id,
@@ -1720,7 +1726,11 @@ async def _prepare_butler_upload_inputs(
     extracted_sections: list[str] = []
     warnings: list[str] = []
     primary_source_id: str | None = None
-    use_native_vision = bool(profile.supports_vision and not profile.use_ocr)
+    # When a vision-capable model is selected for an image request, always
+    # send the original image. OCR is only a fallback for text-only models:
+    # screenshot OCR can garble names and dates, and a vision model must be
+    # able to inspect layout, handwriting, and ambiguous calendar markers.
+    use_native_vision = bool(profile.supports_vision)
     for attachment in attachments:
         if not attachment.source_id:
             continue
@@ -2458,9 +2468,14 @@ def _prepare_butler_upload_request(
     conversation_id: str,
     model_profile_id: str | None,
     client_turn_id: str | None,
+    prefer_vision: bool = False,
 ) -> tuple[ButlerConversation, ModelProfile, ButlerChatResponse | None]:
     conversation = _require_butler_conversation(session, user.id, conversation_id)
-    profile = get_default_profile(session, user.id, model_profile_id or None)
+    profile = (
+        get_vision_profile(session, user.id, model_profile_id or None)
+        if prefer_vision
+        else get_default_profile(session, user.id, model_profile_id or None)
+    )
     if not profile:
         raise HTTPException(status_code=400, detail="没有可用的对话模型")
     if client_turn_id:
@@ -2533,6 +2548,18 @@ async def send_event_butler_message_upload(
     files: list[UploadFile] = File(default=[]),
 ) -> ButlerChatResponse:
     _enforce_ai_rate_limit(user.id)
+    has_image_uploads = any(
+        (upload.content_type or "").lower().startswith("image/")
+        or Path(upload.filename or "").suffix.lower() in {
+            ".png",
+            ".jpg",
+            ".jpeg",
+            ".webp",
+            ".gif",
+            ".bmp",
+        }
+        for upload in files
+    )
     conversation, profile, existing_response = await run_in_session_thread(
         session,
         _prepare_butler_upload_request,
@@ -2541,6 +2568,7 @@ async def send_event_butler_message_upload(
         conversation_id,
         model_profile_id,
         client_turn_id,
+        has_image_uploads,
     )
     if existing_response is not None:
         return existing_response
@@ -3883,6 +3911,11 @@ def _build_stats(events: list[Event]) -> StatsRead:
 @app.get("/models", response_model=list[ModelProfileRead])
 def list_models(session: SessionDep, user: CurrentUser) -> list[ModelProfileRead]:
     profiles = session.exec(select(ModelProfile).where(ModelProfile.user_id == user.id).order_by(ModelProfile.created_at)).all()
+    changed = False
+    for profile in profiles:
+        changed = normalize_model_capabilities(profile) or changed
+    if changed:
+        session.commit()
     return [read_profile(profile) for profile in profiles]
 
 
@@ -3891,6 +3924,9 @@ def create_model(payload: ModelProfileCreate, session: SessionDep, user: Current
     if payload.is_default:
         _clear_default_models(session, user.id)
     data = payload.model_dump()
+    if supports_native_vision(data["provider"], data["model_id"]):
+        data["supports_vision"] = True
+        data["use_ocr"] = False
     if not data["supports_vision"]:
         data["use_ocr"] = True
     if not data["supports_audio"]:
@@ -3918,6 +3954,11 @@ def update_model(profile_id: str, payload: ModelProfileUpdate, session: SessionD
         disallowed = set(data) - {"is_default"}
         if disallowed:
             raise HTTPException(status_code=403, detail="限时免费模型由系统提供，不能编辑配置")
+    provider = data.get("provider", profile.provider)
+    model_id = data.get("model_id", profile.model_id)
+    if supports_native_vision(provider, model_id):
+        data["supports_vision"] = True
+        data["use_ocr"] = False
     if data.get("is_default"):
         _clear_default_models(session, user.id)
     supports_vision = data.get("supports_vision", profile.supports_vision)
@@ -4273,7 +4314,7 @@ async def extract_image(
     _enforce_ai_rate_limit(user.id)
     profile = await run_in_session_thread(
         session,
-        _resolve_extraction_profile,
+        get_vision_profile,
         session,
         user.id,
         model_profile_id,
@@ -4286,7 +4327,7 @@ async def extract_image(
         label="图片",
     )
     source_time = datetime.now(timezone.utc)
-    use_native_vision = bool(profile and profile.supports_vision and not profile.use_ocr)
+    use_native_vision = bool(profile and profile.supports_vision)
     ocr_text = ""
     if use_native_vision:
         method = ExtractionMethod.vision_llm

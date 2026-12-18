@@ -41,6 +41,7 @@ EVENT_BUTLER_SYSTEM_PROMPT = """你是“事件管家”，一个兼顾日程管
 11. 回答涉及用户个人知识、历史笔记或跨笔记总结时，先调用 `search_knowledge_base`，并以检索到的笔记为依据。不要编造笔记中没有的事实。
 12. 用户要求记录朋友生日，或发送的图片/文字中包含姓名和生日日期时，调用 `create_birthday` 直接创建生日记录。必须区分阳历和农历，保留闰月信息；日期或姓名不清晰时先追问，不要猜测。未指定提醒时间时默认 10:00，创建后用简洁中文说明结果。
 13. 用户发送图片时，先仔细观察图片中的姓名、日期、历法、闰月及备注。不要仅复述图片，应按用户目标调用相应工具；图片无法辨认时明确说明无法确认的字段。
+14. 图片中若包含多位朋友的生日，或用户要求批量记录，可在一轮内多次调用 `create_birthday`；不要因为工具调用较多而漏掉任何一位。若一次最多只能执行部分调用，先完成已返回的调用，再继续处理剩余记录。
 """
 
 
@@ -1456,25 +1457,32 @@ class EventButlerService:
 
             if round_index >= self.max_tool_rounds:
                 raise EventButlerModelError("事件管家工具调用轮次超过限制。")
-            tool_calls = list(tool_calls[:6])
+            all_tool_calls = list(tool_calls)
+            tool_calls = all_tool_calls[:32]
             conversation.append(
                 {
                     "role": "assistant",
                     "content": message.get("content") or "",
-                    "tool_calls": tool_calls,
+                    "tool_calls": all_tool_calls,
                 }
             )
-            for call in tool_calls:
+            for call_index, call in enumerate(all_tool_calls):
                 function = call.get("function") if isinstance(call, Mapping) else None
                 name = str((function or {}).get("name") or "")
                 call_id = str(call.get("id") or f"tool-{round_index}-{len(called_tools)}")
-                try:
-                    arguments = json.loads((function or {}).get("arguments") or "{}")
-                    if not isinstance(arguments, dict):
-                        raise ValueError("arguments must be an object")
-                    result = toolkit.execute(name, arguments)
-                except Exception as exc:
-                    result = {"error": str(exc)}
+                if call_index >= len(tool_calls):
+                    result = {
+                        "error": "单次模型回复的工具调用过多，本条未执行。请根据已完成的记录继续处理剩余项目。",
+                        "deferred": True,
+                    }
+                else:
+                    try:
+                        arguments = json.loads((function or {}).get("arguments") or "{}")
+                        if not isinstance(arguments, dict):
+                            raise ValueError("arguments must be an object")
+                        result = toolkit.execute(name, arguments)
+                    except Exception as exc:
+                        result = {"error": str(exc)}
                 called_tools.append(name or "unknown")
                 serialized_result = json.dumps(
                     result,

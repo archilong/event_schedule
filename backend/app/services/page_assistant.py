@@ -1988,7 +1988,9 @@ async def _prepare_page_attachment_inputs(
     sections: list[str] = []
     warnings: list[str] = []
     used_chars = 0
-    use_native_vision = bool(profile.supports_vision and not profile.use_ocr)
+    # A selected vision model must receive the original image, even when the
+    # account also has OCR enabled. Screenshot OCR often garbles names/dates.
+    use_native_vision = bool(profile.supports_vision)
 
     def append_section(label: str, body: str) -> None:
         nonlocal used_chars
@@ -2285,39 +2287,46 @@ class PageAssistantRunner:
 
                 if round_index >= PAGE_TASK_MAX_TOOL_ROUNDS:
                     raise PageAssistantModelError("页面助手操作步骤超过限制，已停止。")
-                tool_calls = list(tool_calls[:6])
+                all_tool_calls = list(tool_calls)
+                tool_calls = all_tool_calls[:32]
                 messages.append(
                     {
                         "role": "assistant",
                         "content": message.get("content") or "",
-                        "tool_calls": tool_calls,
+                        "tool_calls": all_tool_calls,
                     }
                 )
-                for call in tool_calls:
+                for call_index, call in enumerate(all_tool_calls):
                     if is_disconnected is not None and await is_disconnected():
                         return
                     function = call.get("function") if isinstance(call, Mapping) else None
                     name = str((function or {}).get("name") or "")
                     call_id = str(call.get("id") or f"page-tool-{round_index}-{len(called_tools)}")
-                    if name:
-                        yield {
-                            "type": "status",
-                            "tool": name,
-                            "message": TOOL_STATUS_TEXT.get(name, "正在执行页面操作"),
+                    if call_index >= len(tool_calls):
+                        result = {
+                            "error": "单次模型回复的工具调用过多，本条未执行。请根据已完成的记录继续处理剩余项目。",
+                            "deferred": True,
                         }
-                    try:
-                        arguments = json.loads((function or {}).get("arguments") or "{}")
-                        if not isinstance(arguments, dict):
-                            raise ValueError("arguments must be an object")
-                        result = await toolbox.execute(name, arguments)
-                    except Exception as exc:
-                        result = {"error": str(exc)}
-                        yield {
-                            "type": "status",
-                            "tool": name,
-                            "level": "error",
-                            "message": str(exc),
-                        }
+                    else:
+                        if name:
+                            yield {
+                                "type": "status",
+                                "tool": name,
+                                "message": TOOL_STATUS_TEXT.get(name, "正在执行页面操作"),
+                            }
+                        try:
+                            arguments = json.loads((function or {}).get("arguments") or "{}")
+                            if not isinstance(arguments, dict):
+                                raise ValueError("arguments must be an object")
+                            result = await toolbox.execute(name, arguments)
+                        except Exception as exc:
+                            result = {"error": str(exc)}
+                            yield {
+                                "type": "status",
+                                "tool": name,
+                                "level": "error",
+                                "message": str(exc),
+                            }
                     called_tools.append(name or "unknown")
                     for event in toolbox.drain_events():
                         yield event

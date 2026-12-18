@@ -325,7 +325,7 @@ def test_birthday_image_ocr_can_create_birthday_record(monkeypatch, tmp_path):
         )
 
 
-def test_page_vision_falls_back_when_ocr_finds_no_text(monkeypatch, tmp_path):
+def test_page_vision_sends_original_image_even_when_ocr_enabled(monkeypatch, tmp_path):
     engine = _engine()
     with Session(engine) as session:
         user = _user(session, "page-vision-fallback-user")
@@ -361,8 +361,7 @@ def test_page_vision_falls_back_when_ocr_finds_no_text(monkeypatch, tmp_path):
         )
 
         async def fake_ocr(path):
-            assert path == image_path
-            return ("", ["未识别到文字"])
+            raise AssertionError("vision models must not fall back to OCR when an image is available")
 
         captured: list[dict[str, object]] = []
 

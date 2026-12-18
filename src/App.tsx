@@ -3864,7 +3864,7 @@ type ModelDraft = {
 };
 
 const MODEL_PRESETS = [
-  { name: "DeepSeek", provider: "deepseek", baseUrl: "https://api.deepseek.com", modelId: "deepseek-v4-flash", supportsVision: false, supportsAudio: false },
+  { name: "DeepSeek", provider: "deepseek", baseUrl: "https://api.deepseek.com", modelId: "deepseek-v4-flash", supportsVision: true, supportsAudio: false },
   { name: "Kimi", provider: "moonshot", baseUrl: "https://api.moonshot.cn/v1", modelId: "kimi-k2.6", supportsVision: false, supportsAudio: false },
   { name: "自定义", provider: "custom", baseUrl: "https://example.com/v1", modelId: "your-model-id", supportsVision: false, supportsAudio: false },
 ] as const;
@@ -3879,7 +3879,7 @@ function modelDraftFromPreset(preset: (typeof MODEL_PRESETS)[number]): ModelDraf
     supportsVision: preset.supportsVision,
     supportsAudio: preset.supportsAudio,
     supportsJson: true,
-    useOcr: true,
+    useOcr: !preset.supportsVision,
     useAsr: true,
     isDefault: true,
     timeoutSeconds: 60,

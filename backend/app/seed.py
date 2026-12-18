@@ -1,6 +1,7 @@
 from sqlmodel import Session, select
 
 from app.config import get_settings
+from app.model_capabilities import normalize_model_capabilities
 from app.models import Event, FreeModelConfig, ModelProfile, Source, Tag, User
 from app.utils import hash_password
 
@@ -49,24 +50,32 @@ def seed_user_workspace(session: Session, user: User) -> None:
     sync_free_models_for_user(session, user)
     default_profile = session.exec(select(ModelProfile).where(ModelProfile.user_id == user.id, ModelProfile.provider == "deepseek")).first()
     if not default_profile:
-        session.add(
-            ModelProfile(
-                user_id=user.id,
-                name="DeepSeek",
-                provider="deepseek",
-                base_url=settings.deepseek_base_url,
-                model_id=settings.deepseek_model,
-                api_key=settings.deepseek_api_key,
-                supports_text=True,
-                supports_vision=False,
-                supports_audio=False,
-                supports_json=True,
-                is_default=False,
-            )
+        default_profile = ModelProfile(
+            user_id=user.id,
+            name="DeepSeek",
+            provider="deepseek",
+            base_url=settings.deepseek_base_url,
+            model_id=settings.deepseek_model,
+            api_key=settings.deepseek_api_key,
+            supports_text=True,
+            supports_vision=False,
+            supports_audio=False,
+            supports_json=True,
+            is_default=False,
         )
+        normalize_model_capabilities(default_profile)
+        session.add(default_profile)
     elif default_profile.model_id == "deepseek-chat":
         default_profile.model_id = settings.deepseek_model
+        normalize_model_capabilities(default_profile)
         session.add(default_profile)
+    else:
+        if normalize_model_capabilities(default_profile):
+            session.add(default_profile)
+    all_profiles = session.exec(select(ModelProfile).where(ModelProfile.user_id == user.id)).all()
+    for profile in all_profiles:
+        if normalize_model_capabilities(profile):
+            session.add(profile)
     kimi_profile = session.exec(select(ModelProfile).where(ModelProfile.user_id == user.id, ModelProfile.provider == "moonshot")).first()
     if not kimi_profile:
         session.add(
@@ -128,6 +137,7 @@ def ensure_free_model_catalog(session: Session) -> list[FreeModelConfig]:
         timeout_seconds=60,
         temperature=0.1,
     )
+    normalize_model_capabilities(model)
     session.add(model)
     session.flush()
     session.refresh(model)
@@ -136,6 +146,9 @@ def ensure_free_model_catalog(session: Session) -> list[FreeModelConfig]:
 
 def normalize_free_model_defaults(session: Session, preferred_model_id: str | None = None) -> FreeModelConfig | None:
     models = list(session.exec(select(FreeModelConfig).order_by(FreeModelConfig.created_at)).all())
+    for model in models:
+        if normalize_model_capabilities(model):
+            session.add(model)
     enabled = [model for model in models if model.is_enabled]
     target = next((model for model in enabled if model.id == preferred_model_id), None)
     if target is None:
@@ -250,4 +263,5 @@ def _apply_free_model_config(profile: ModelProfile, config: FreeModelConfig) -> 
     profile.use_asr = config.use_asr or not config.supports_audio
     profile.timeout_seconds = config.timeout_seconds
     profile.temperature = config.temperature
+    normalize_model_capabilities(profile)
     profile.updated_at = config.updated_at

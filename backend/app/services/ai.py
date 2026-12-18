@@ -9,6 +9,7 @@ import httpx
 from sqlmodel import Session, select
 
 from app.config import get_settings
+from app.model_capabilities import normalize_model_capabilities
 from app.models import ModelProfile, Priority
 from app.schemas import ExtractedEventDraft
 from app.services.ai_usage import post_chat_completion
@@ -60,6 +61,58 @@ def get_default_profile(session: Session, user_id: str, profile_id: str | None =
     if profile:
         return profile
     return session.exec(select(ModelProfile).where(ModelProfile.user_id == user_id)).first()
+
+
+def get_vision_profile(
+    session: Session,
+    user_id: str,
+    preferred_profile_id: str | None = None,
+) -> ModelProfile | None:
+    """Choose a usable vision profile for image uploads.
+
+    Image uploads must not be trapped on a text-only default model when the
+    same account already has a configured vision-capable model. An explicitly
+    requested vision profile wins; otherwise prefer the default profile and
+    then any configured vision profile.
+    """
+    preferred = get_default_profile(session, user_id, preferred_profile_id)
+    profiles = list(
+        session.exec(
+            select(ModelProfile).where(ModelProfile.user_id == user_id)
+        ).all()
+    )
+    for profile in profiles:
+        normalize_model_capabilities(profile)
+    if preferred is not None:
+        normalize_model_capabilities(preferred)
+    if session.dirty:
+        session.commit()
+    if (
+        preferred
+        and preferred.supports_vision
+        and preferred.supports_text
+        and preferred.api_key
+    ):
+        return preferred
+
+    candidates = [
+        profile
+        for profile in profiles
+        if profile.supports_vision
+        and profile.supports_text
+        and profile.api_key
+    ]
+    candidates.sort(
+        key=lambda profile: (
+            bool(profile.is_default),
+            bool(profile.system_model_id),
+            profile.created_at,
+        ),
+        reverse=True,
+    )
+    if candidates:
+        return candidates[0]
+    return preferred
 
 
 async def extract_events_with_llm(
