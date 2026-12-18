@@ -89,6 +89,28 @@
   background: var(--blue-soft);
 }
 
+.notes-new-button,
+.notes-ai-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 13px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  color: #fff;
+  background: var(--blue);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.notes-ai-button {
+  color: var(--blue);
+  background: var(--blue-soft);
+}
+
 .notes-layout {
   display: grid;
   grid-template-columns: minmax(220px, 280px) minmax(0, 1fr);
@@ -1051,19 +1073,24 @@
 }
 
 .birthday-agenda-event {
+  grid-template-columns: auto minmax(0, 1fr);
   border-color: rgba(59, 130, 246, 0.24);
   background: rgba(59, 130, 246, 0.06);
 }
 
-.birthday-agenda-icon {
+.agenda-event .birthday-agenda-icon {
   display: grid;
   place-items: center;
   flex: 0 0 auto;
   width: 32px;
   height: 32px;
+  overflow: visible;
   border-radius: 10px;
   color: #3b82f6;
   background: rgba(59, 130, 246, 0.13);
+  font-size: inherit;
+  text-overflow: clip;
+  white-space: normal;
 }
 
 .birthday-detail-layer {

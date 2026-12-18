@@ -136,6 +136,7 @@ export function NotesModule({
   const [birthdayReminderTime, setBirthdayReminderTime] = useState("");
   const [birthdayNotes, setBirthdayNotes] = useState("");
   const [birthdaySaving, setBirthdaySaving] = useState(false);
+  const birthdayNameInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [title, setTitle] = useState("");
   const [contentHtml, setContentHtml] = useState("");
@@ -864,14 +865,25 @@ export function NotesModule({
         </div>
         <div className="notes-top-actions">
           {message && <span className="notes-message">{message}</span>}
-          {mode !== "birthdays" && <button className="notes-ai-button" onClick={() => askAi()}>
+          <button className="notes-ai-button" onClick={() => askAi()}>
             <Sparkles size={16} /> 问 AI
-          </button>}
-          {mode !== "birthdays" && (
-            <button className="notes-new-button" onClick={() => void createNewNote()}>
-              <FilePlus2 size={16} /> 新建笔记
-            </button>
-          )}
+          </button>
+          <button
+            className="notes-new-button"
+            onClick={() => {
+              if (mode === "birthdays") {
+                resetBirthdayForm();
+                window.setTimeout(() => {
+                  birthdayNameInputRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+                  birthdayNameInputRef.current?.focus();
+                }, 0);
+              } else {
+                void createNewNote();
+              }
+            }}
+          >
+            <FilePlus2 size={16} /> {mode === "birthdays" ? "新建生日" : "新建笔记"}
+          </button>
         </div>
       </div>
 
@@ -1132,9 +1144,6 @@ export function NotesModule({
               <h3>记住重要的人</h3>
               <p>支持阳历和农历，生日当天会在日历中优先显示并提醒。</p>
             </div>
-            <button className="notes-new-button" onClick={resetBirthdayForm}>
-              <FilePlus2 size={16} /> 新记录
-            </button>
           </div>
 
           <div className="birthday-layout">
@@ -1145,7 +1154,7 @@ export function NotesModule({
               </div>
               <label className="birthday-field">
                 <span>朋友姓名</span>
-                <input value={birthdayName} onChange={(event) => setBirthdayName(event.target.value)} placeholder="例如：小林" maxLength={80} />
+                <input ref={birthdayNameInputRef} value={birthdayName} onChange={(event) => setBirthdayName(event.target.value)} placeholder="例如：小林" maxLength={80} />
               </label>
               <div className="birthday-form-row">
                 <label className="birthday-field">

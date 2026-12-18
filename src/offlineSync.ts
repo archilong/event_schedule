@@ -543,13 +543,16 @@ function comparableDate(value: unknown) {
 }
 
 function comparableEvent(event: EventItem) {
+  const reminderEnabled = Boolean(event.reminder_enabled);
+  const issuedAt = comparableDate(event.issued_at);
+  const startAt = comparableDate(event.start_at);
   return {
     id: event.id,
     title: event.title,
     deadline_at: comparableDate(event.deadline_at),
-    start_at: comparableDate(event.start_at),
-    reminder_enabled: Boolean(event.reminder_enabled),
-    reminder_at: comparableDate(event.reminder_at),
+    start_at: startAt === issuedAt ? null : startAt,
+    reminder_enabled: reminderEnabled,
+    reminder_at: reminderEnabled ? comparableDate(event.reminder_at) : null,
     status: event.status,
     priority: event.priority,
     tag_id: event.tag_id ?? null,
@@ -571,7 +574,7 @@ function comparableTag(tag: Tag) {
     name: tag.name,
     color: tag.color,
     parent_id: tag.parent_id ?? null,
-    deleted_at: comparableDate(tag.deleted_at),
+    deleted: Boolean(tag.deleted_at),
   };
 }
 
@@ -688,26 +691,121 @@ export function workspacesEqual(workspace: LocalWorkspace, remote: SyncSnapshot)
     === JSON.stringify(comparableSnapshot(remote));
 }
 
-export function workspaceChangeSummary(workspace: LocalWorkspace, remote: SyncSnapshot) {
-  const local = toSyncSnapshot(workspace);
-  const localComparable = comparableSnapshot(local) as {
+export interface WorkspaceDiffBucket {
+  local: number;
+  remote: number;
+  changed: number;
+  localOnly: number;
+  remoteOnly: number;
+}
+
+export interface WorkspaceDiffSummary {
+  events: WorkspaceDiffBucket;
+  tags: WorkspaceDiffBucket;
+  birthdays: WorkspaceDiffBucket;
+  notes: WorkspaceDiffBucket;
+}
+
+export function workspaceDiffSummary(workspace: LocalWorkspace, remote: SyncSnapshot): WorkspaceDiffSummary {
+  const localComparable = comparableSnapshot(toSyncSnapshot(workspace)) as unknown as {
     events: Array<{ id: string }>;
     tags: Array<{ id: string }>;
     birthdays: Array<{ id: string }>;
     notes: Array<{ id: string }>;
   };
-  const remoteComparable = comparableSnapshot(remote) as typeof localComparable;
-  const countChanges = <T extends { id: string }>(left: T[], right: T[]) => {
+  const remoteComparable = comparableSnapshot(remote) as unknown as typeof localComparable;
+  const compareBucket = (left: Array<{ id: string }>, right: Array<{ id: string }>): WorkspaceDiffBucket => {
+    const leftById = new Map(left.map((item) => [item.id, JSON.stringify(item)]));
     const rightById = new Map(right.map((item) => [item.id, JSON.stringify(item)]));
-    return left.filter((item) => rightById.get(item.id) !== JSON.stringify(item)).length
-      + right.filter((item) => !left.some((entry) => entry.id === item.id)).length;
+    let changed = 0;
+    let localOnly = 0;
+    let remoteOnly = 0;
+    for (const [id, leftJson] of leftById) {
+      const rightJson = rightById.get(id);
+      if (rightJson === undefined) localOnly += 1;
+      else if (rightJson !== leftJson) changed += 1;
+    }
+    for (const id of rightById.keys()) {
+      if (!leftById.has(id)) remoteOnly += 1;
+    }
+    return {
+      local: left.length,
+      remote: right.length,
+      changed,
+      localOnly,
+      remoteOnly,
+    };
   };
   return {
-    events: countChanges(localComparable.events, remoteComparable.events),
-    tags: countChanges(localComparable.tags, remoteComparable.tags),
-    birthdays: countChanges(localComparable.birthdays, remoteComparable.birthdays),
-    notes: countChanges(localComparable.notes, remoteComparable.notes),
+    events: compareBucket(localComparable.events, remoteComparable.events),
+    tags: compareBucket(localComparable.tags, remoteComparable.tags),
+    birthdays: compareBucket(localComparable.birthdays, remoteComparable.birthdays),
+    notes: compareBucket(localComparable.notes, remoteComparable.notes),
   };
+}
+
+function pendingIdsFor(meta: LocalSyncMeta, kinds: LocalMutation["kind"][]) {
+  const kindSet = new Set(kinds);
+  const ids = new Set<string>();
+  for (const entry of meta.queue) {
+    const mutation = entry.mutation;
+    if (!kindSet.has(mutation.kind)) continue;
+    if ("id" in mutation) {
+      ids.add(mutation.id);
+    } else if ("entity" in mutation) {
+      ids.add(mutation.entity.id);
+    }
+  }
+  return ids;
+}
+
+export async function restoreFromRemoteSnapshot(
+  userId: string,
+  remote: SyncSnapshot,
+): Promise<LocalWorkspace> {
+  return serializeLocalMutation(async () => {
+    const current = await loadLocalWorkspace(userId) ?? createEmptyWorkspace();
+    const meta = await loadLocalSyncMeta(userId);
+    const pendingEventIds = pendingIdsFor(meta, [
+      "event.create",
+      "event.update",
+      "event.delete",
+      "event.restore",
+      "event.permanentDelete",
+    ]);
+    const pendingNoteIds = pendingIdsFor(meta, ["note.create", "note.update", "note.delete"]);
+    const pendingTagIds = pendingIdsFor(meta, ["tag.create", "tag.update", "tag.delete"]);
+    const pendingBirthdayIds = pendingIdsFor(meta, ["birthday.create", "birthday.update", "birthday.delete"]);
+    const pendingPreference = meta.queue.some((entry) => entry.mutation.kind === "preference.update");
+    const next: LocalWorkspace = {
+      ...current,
+      version: 1,
+      updatedAt: Date.now(),
+      events: [
+        ...current.events.filter((item) => pendingEventIds.has(item.id)),
+        ...remote.events.filter((item) => !pendingEventIds.has(item.id)),
+      ],
+      tags: [
+        ...current.tags.filter((item) => pendingTagIds.has(item.id)),
+        ...remote.tags.filter((item) => !pendingTagIds.has(item.id)),
+      ],
+      birthdays: [
+        ...current.birthdays.filter((item) => pendingBirthdayIds.has(item.id)),
+        ...remote.birthdays.filter((item) => !pendingBirthdayIds.has(item.id)),
+      ],
+      notes: [
+        ...current.notes.filter((item) => pendingNoteIds.has(item.id)),
+        ...remote.notes.filter((item) => !pendingNoteIds.has(item.id)),
+      ],
+      notesLoaded: true,
+      preferences: pendingPreference
+        ? current.preferences
+        : { ...(current.preferences ?? {}), ...(remote.preferences ?? {}) },
+    };
+    next.stats = calculateStats(next.events);
+    await saveLocalWorkspace(userId, next);
+    return next;
+  });
 }
 
 export function makeLocalId() {

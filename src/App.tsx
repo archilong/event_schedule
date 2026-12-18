@@ -31,7 +31,7 @@ import { Capacitor, registerPlugin } from "@capacitor/core";
 import type { ComponentType, PointerEvent as ReactPointerEvent } from "react";
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { createPortal } from "react-dom";
-import { API_REQUEST_ACTIVITY_EVENT, api, getStoredAuthUser, hasApiToken, isAuthError, setApiToken } from "./api";
+import { API_REQUEST_ACTIVITY_EVENT, api, getStoredAuthUser, hasApiToken, isAuthError, setApiToken, SYNC_FAILURE_EVENT } from "./api";
 import { fetchRemoteSnapshot, flushOfflineMutations, mergeRemoteRecordsIntoLocal, setActiveSyncUser } from "./api";
 import {
   createEmptyWorkspace,
@@ -39,6 +39,7 @@ import {
   isSnapshotEmpty,
   isWorkspaceEmpty,
   loadLocalWorkspace,
+  loadLocalSyncMeta,
   localSnapshotFingerprint,
   mergeServerWorkspaceData,
   replaceLocalWorkspace,
@@ -46,9 +47,10 @@ import {
   toSyncSnapshot,
   subscribeLocalSync,
   updateLocalSyncMeta,
-  workspaceChangeSummary,
+  workspaceDiffSummary,
   workspaceFromRemote,
   workspacesEqual,
+  type WorkspaceDiffBucket,
 } from "./offlineSync";
 import { AppleSegmentSelect, AppleSelect, type ApplePickerOption } from "./components/ApplePicker";
 import { ButlerIcon } from "./components/ButlerIcon";
@@ -374,6 +376,15 @@ const appVersion = __APP_VERSION__;
 const appVersionCode = __APP_VERSION_CODE__;
 const isAndroidBuild = import.meta.env.MODE === "android";
 
+function formatWorkspaceDiffLine(label: string, unit: string, bucket: WorkspaceDiffBucket) {
+  const details: string[] = [];
+  if (bucket.localOnly > 0) details.push(`仅本地 ${bucket.localOnly} ${unit}`);
+  if (bucket.remoteOnly > 0) details.push(`仅云端 ${bucket.remoteOnly} ${unit}`);
+  if (bucket.changed > 0) details.push(`内容不同 ${bucket.changed} ${unit}`);
+  const detailText = details.length > 0 ? `（${details.join("、")}）` : "（一致）";
+  return `${label}：本地 ${bucket.local} ${unit}，云端 ${bucket.remote} ${unit}${detailText}`;
+}
+
 function CloudRefreshButton({ refresh, className = "" }: { refresh: () => Promise<void>; className?: string }) {
   const [refreshing, setRefreshing] = useState(false);
   const runRefresh = async () => {
@@ -617,7 +628,13 @@ function App() {
 
   const resolveLoginConflict = useCallback(async (userId: string, local: Awaited<ReturnType<typeof loadLocalWorkspace>>, remote: SyncSnapshot) => {
     const localWorkspace = local ?? createEmptyWorkspace();
-    const changes = workspaceChangeSummary(localWorkspace, remote);
+    const changes = workspaceDiffSummary(localWorkspace, remote);
+    const diffLines = [
+      formatWorkspaceDiffLine("事件", "条", changes.events),
+      formatWorkspaceDiffLine("笔记", "篇", changes.notes),
+      formatWorkspaceDiffLine("标签", "个", changes.tags),
+      formatWorkspaceDiffLine("生日", "条", changes.birthdays),
+    ].join("\n");
     const remotePreference = remote.preferences?.knowledge_auto_refine !== false;
     const localPreference = localWorkspace.preferences?.knowledge_auto_refine !== false;
     const preferenceNote = localPreference === remotePreference
@@ -626,7 +643,7 @@ function App() {
     syncDialogOpenRef.current = true;
     setSyncDialog({
       title: "发现本地与云端数据不一致",
-      message: `检测到事件 ${changes.events} 项、笔记 ${changes.notes} 项、标签 ${changes.tags} 项、生日 ${changes.birthdays} 项存在差异。请选择要保留的数据来源，选择后另一侧将被覆盖。${preferenceNote}`,
+      message: `本地与云端的数据存在差异：\n${diffLines}${preferenceNote}\n\n请选择要保留的数据来源，选择后另一侧将被覆盖。`,
       requireChoice: true,
       hideCancel: true,
       confirmLabel: "上传本地数据",
@@ -816,7 +833,7 @@ function App() {
     if (loadedLocalUserIdRef.current !== userId) {
       loadedLocalUserIdRef.current = userId;
       void (async () => {
-        const local = await loadLocalWorkspace(userId);
+        let local = await loadLocalWorkspace(userId);
         if (cancelled) return;
         if (local) {
           setEvents(hydrateEventsReminders(local.events));
@@ -826,6 +843,19 @@ function App() {
           setStats(local.stats);
         }
         try {
+          const pendingMeta = await loadLocalSyncMeta(userId);
+          if (pendingMeta.queue.length > 0) {
+            await flushOfflineMutations(userId).catch(() => undefined);
+            local = await loadLocalWorkspace(userId);
+            if (cancelled) return;
+            if (local) applyWorkspaceToUi(local);
+          }
+          const metaAfterFlush = await loadLocalSyncMeta(userId);
+          if (metaAfterFlush.queue.length > 0) {
+            // Still offline or retrying: keep local data and let background sync finish later.
+            if (!cancelled) setSyncReady(true);
+            return;
+          }
           const remote = await fetchRemoteSnapshot();
           if (cancelled) return;
           const current = local ?? createEmptyWorkspace();
@@ -886,6 +916,8 @@ function App() {
       void (async () => {
         try {
           await flushOfflineMutations(authUser.id);
+          const meta = await loadLocalSyncMeta(authUser.id);
+          if (meta.queue.length > 0) return;
           const local = await loadLocalWorkspace(authUser.id);
           if (!local) return;
           const remote = await fetchRemoteSnapshot();
@@ -931,7 +963,23 @@ function App() {
   }, [applyWorkspaceToUi, authUser?.id, syncReady]);
 
   useEffect(() => {
-    if (!authUser || !syncReady) return undefined;
+    const onSyncFailure = (event: Event) => {
+      const detail = (event as CustomEvent<{ message?: string }>).detail ?? {};
+      const reason = detail.message || "云端拒绝了这次修改";
+      setAppDialog({
+        title: "有本地修改未同步",
+        message: `一项本地修改未能同步到云端，已恢复为云端数据。\n原因：${reason}`,
+        confirmLabel: "知道了",
+        tone: "warning",
+        onConfirm: () => undefined,
+      });
+    };
+    window.addEventListener(SYNC_FAILURE_EVENT, onSyncFailure);
+    return () => window.removeEventListener(SYNC_FAILURE_EVENT, onSyncFailure);
+  }, []);
+
+  useEffect(() => {
+    if (!authUser || !syncReady || syncDialog) return undefined;
     void refresh();
     const timer = window.setInterval(() => void refresh(), 180_000);
     const refreshWhenVisible = () => {
@@ -953,7 +1001,7 @@ function App() {
       visibleRefreshTimerRef.current = null;
       clearRefreshRetry();
     };
-  }, [authUser, syncReady]);
+  }, [authUser, syncDialog, syncReady]);
 
   useEffect(() => {
     if (!authUser) {
@@ -1088,8 +1136,9 @@ function App() {
     let active = true;
     let removeListener: (() => void) | undefined;
     void CapacitorApp.addListener("backButton", () => {
-      const handled = window.dispatchEvent(new CustomEvent(appBackEventName, { cancelable: true }));
-      if (handled || syncDialogOpenRef.current || appDialog) return;
+      const notPrevented = window.dispatchEvent(new CustomEvent(appBackEventName, { cancelable: true }));
+      if (!notPrevented) return;
+      if (syncDialogOpenRef.current || appDialog) return;
       if (confirmAction) {
         setConfirmAction(null);
         return;
@@ -1270,6 +1319,8 @@ function App() {
         ? `事件：${selectedEvent.title}`
         : view === "notes" && activeNoteContext?.mode === "knowledge"
           ? "个人知识库"
+          : view === "notes" && activeNoteContext?.mode === "birthdays"
+            ? "生日"
           : labels[view],
       note: view === "notes" && activeNoteContext?.mode === "notes"
         ? activeNoteContext
@@ -1322,6 +1373,15 @@ function App() {
         visible_event_ids: [] as string[],
       };
     }
+    if (view === "notes" && activeNoteContext?.mode === "birthdays") {
+      return {
+        view,
+        page_kind: "birthdays",
+        resource_id: null,
+        page_label: "生日",
+        visible_event_ids: [] as string[],
+      };
+    }
     if (view === "events" || view === "calendar" || view === "gantt") {
       const visibleEventIds = view === "events"
         ? eventsAiBridgeRef.current?.getVisibleEventIds() ?? events
@@ -1366,6 +1426,17 @@ function App() {
       void mergeRemoteRecordsIntoLocal(authUser.id, { notes: [note] });
     }
     setNotesRefreshToken((token) => token + 1);
+  }, [authUser?.id]);
+
+  const handleAssistantBirthdayUpdated = useCallback((birthday: BirthdayItem) => {
+    if (authUser?.id) {
+      void mergeRemoteRecordsIntoLocal(authUser.id, { birthdays: [birthday] });
+    }
+    setBirthdays((current) => (
+      current.some((item) => item.id === birthday.id)
+        ? current.map((item) => item.id === birthday.id ? birthday : item)
+        : [birthday, ...current]
+    ));
   }, [authUser?.id]);
 
   const handleAssistantTaskBusyChange = useCallback((contextKey: string, busy: boolean) => {
@@ -1770,6 +1841,7 @@ function App() {
         onNoteUpdated={handleAssistantNoteUpdated}
         onNoteCreated={handleAssistantNoteCreated}
         onEventUpdated={upsertEvent}
+        onBirthdayUpdated={handleAssistantBirthdayUpdated}
         onTaskBusyChange={handleAssistantTaskBusyChange}
       />
       <AppDialog

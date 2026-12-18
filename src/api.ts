@@ -7,18 +7,20 @@ import {
   loadLocalSyncMeta,
   localSnapshotFingerprint,
   mergeServerWorkspaceData,
+  restoreFromRemoteSnapshot,
   setActiveSyncUser as setActiveSyncUserInternal,
   updateLocalSyncMeta,
   type LocalMutation,
   type LocalWorkspace,
 } from "./offlineSync";
-import { createLocalBirthday, createLocalEvent, createLocalNote, hydrateLocalEvent } from "./utils/appHelpers";
+import { createLocalBirthday, createLocalEvent, createLocalNote, hydrateEventReminder, hydrateLocalEvent } from "./utils/appHelpers";
 
 const rawApiBase = import.meta.env.VITE_API_BASE || (import.meta.env.DEV ? "http://127.0.0.1:8000" : window.location.origin);
 export const API_BASE = rawApiBase.replace(/\/+$/, "");
 const DEFAULT_TIMEOUT_MS = 12_000;
 const UPLOAD_TIMEOUT_MS = 120_000;
 export const API_REQUEST_ACTIVITY_EVENT = "event-schedule-api-request-activity";
+export const SYNC_FAILURE_EVENT = "event-schedule-sync-failure";
 
 let requestSequence = 0;
 
@@ -225,13 +227,32 @@ async function syncQueuedMutations(userId: string) {
     const entry = meta.queue[0];
     if (!entry) return;
     try {
-      await pushMutation(entry.mutation);
+      const response = await pushMutation(entry.mutation);
       const latest = await loadLocalSyncMeta(userId);
       await updateLocalSyncMeta(userId, {
         queue: latest.queue.filter((item) => item.id !== entry.id),
       });
+      const patch = mutationResultPatch(entry.mutation, response);
+      if (patch) await mergeServerWorkspaceData(userId, patch);
     } catch (error) {
       const latest = await loadLocalSyncMeta(userId);
+      if (isPermanentSyncError(error)) {
+        await updateLocalSyncMeta(userId, {
+          queue: latest.queue.filter((item) => item.id !== entry.id),
+        });
+        try {
+          const remote = await fetchRemoteSnapshot();
+          await restoreFromRemoteSnapshot(userId, remote);
+        } catch {
+          // Keep local data if the snapshot cannot be fetched right now.
+        }
+        window.dispatchEvent(new CustomEvent(SYNC_FAILURE_EVENT, {
+          detail: {
+            message: error instanceof Error ? error.message : "本地修改未能同步到云端",
+          },
+        }));
+        continue;
+      }
       const nextQueue = latest.queue.map((item) => item.id === entry.id
         ? {
             ...item,
@@ -245,31 +266,62 @@ async function syncQueuedMutations(userId: string) {
   }
 }
 
-async function pushMutation(mutation: LocalMutation) {
+function isPermanentSyncError(error: unknown) {
+  return error instanceof ApiError
+    && error.status >= 400
+    && error.status < 500
+    && ![401, 403, 408, 429].includes(error.status);
+}
+
+function mutationResultPatch(
+  mutation: LocalMutation,
+  response: unknown,
+): Parameters<typeof mergeServerWorkspaceData>[1] | null {
+  if (!response || typeof response !== "object") return null;
   switch (mutation.kind) {
     case "event.create":
-      await request<EventItem>("/events", {
+    case "event.update":
+    case "event.restore":
+      return { events: [hydrateEventReminder(response as EventItem)] };
+    case "note.create":
+    case "note.update":
+      return { notes: [response as NoteItem] };
+    case "birthday.create":
+    case "birthday.update":
+      return { birthdays: [response as BirthdayItem] };
+    case "tag.create":
+    case "tag.update":
+      return { tags: [response as Tag] };
+    case "model.create":
+    case "model.update":
+      return { models: [response as ModelProfile] };
+    case "preference.update":
+      return { preferences: response as Record<string, unknown> };
+    default:
+      return null;
+  }
+}
+
+async function pushMutation(mutation: LocalMutation): Promise<unknown> {
+  switch (mutation.kind) {
+    case "event.create":
+      return request<EventItem>("/events", {
         method: "POST",
         body: JSON.stringify({ ...mutation.entity, id: mutation.entity.id }),
       });
-      return;
     case "event.update":
-      await request<EventItem>(`/events/${encodeURIComponent(mutation.id)}`, {
+      return request<EventItem>(`/events/${encodeURIComponent(mutation.id)}`, {
         method: "PATCH",
         body: JSON.stringify(mutation.patch),
       });
-      return;
     case "event.delete":
-      await request(`/events/${encodeURIComponent(mutation.id)}`, { method: "DELETE" });
-      return;
+      return request(`/events/${encodeURIComponent(mutation.id)}`, { method: "DELETE" });
     case "event.permanentDelete":
-      await request(`/events/${encodeURIComponent(mutation.id)}/permanent`, { method: "DELETE" });
-      return;
+      return request(`/events/${encodeURIComponent(mutation.id)}/permanent`, { method: "DELETE" });
     case "event.restore":
-      await request(`/events/${encodeURIComponent(mutation.id)}/restore`, { method: "POST" });
-      return;
+      return request(`/events/${encodeURIComponent(mutation.id)}/restore`, { method: "POST" });
     case "note.create":
-      await request<NoteItem>("/notes", {
+      return request<NoteItem>("/notes", {
         method: "POST",
         body: JSON.stringify({
           id: mutation.entity.id,
@@ -281,70 +333,58 @@ async function pushMutation(mutation: LocalMutation) {
           knowledge_enabled: mutation.entity.knowledge_enabled,
         }),
       });
-      return;
     case "note.update":
-      await request<NoteItem>(`/notes/${encodeURIComponent(mutation.id)}`, {
+      return request<NoteItem>(`/notes/${encodeURIComponent(mutation.id)}`, {
         method: "PATCH",
         body: JSON.stringify(mutation.patch),
         timeoutMs: 30_000,
       });
-      return;
     case "note.delete":
-      await request(`/notes/${encodeURIComponent(mutation.id)}`, { method: "DELETE" });
-      return;
+      return request(`/notes/${encodeURIComponent(mutation.id)}`, { method: "DELETE" });
     case "birthday.create":
-      await request<BirthdayItem>("/birthdays", {
+      return request<BirthdayItem>("/birthdays", {
         method: "POST",
         body: JSON.stringify({ ...mutation.entity, id: mutation.entity.id }),
       });
-      return;
     case "birthday.update":
-      await request<BirthdayItem>(`/birthdays/${encodeURIComponent(mutation.id)}`, {
+      return request<BirthdayItem>(`/birthdays/${encodeURIComponent(mutation.id)}`, {
         method: "PATCH",
         body: JSON.stringify(mutation.patch),
       });
-      return;
     case "birthday.delete":
-      await request(`/birthdays/${encodeURIComponent(mutation.id)}`, { method: "DELETE" });
-      return;
+      return request(`/birthdays/${encodeURIComponent(mutation.id)}`, { method: "DELETE" });
     case "tag.create":
-      await request<Tag>("/tags", {
+      return request<Tag>("/tags", {
         method: "POST",
         body: JSON.stringify({ ...mutation.entity, id: mutation.entity.id }),
       });
-      return;
     case "tag.update":
-      await request<Tag>(`/tags/${encodeURIComponent(mutation.id)}`, {
+      return request<Tag>(`/tags/${encodeURIComponent(mutation.id)}`, {
         method: "PATCH",
         body: JSON.stringify(mutation.patch),
       });
-      return;
     case "tag.delete":
-      await request(`/tags/${encodeURIComponent(mutation.id)}`, { method: "DELETE" });
-      return;
+      return request(`/tags/${encodeURIComponent(mutation.id)}`, { method: "DELETE" });
     case "model.create": {
       const payload = { ...mutation.entity, ...(mutation.apiKey ? { api_key: mutation.apiKey } : {}) };
       delete (payload as Partial<ModelProfile>).api_key_configured;
-      await request<ModelProfile>("/models", {
+      return request<ModelProfile>("/models", {
         method: "POST",
         body: JSON.stringify(payload),
       });
-      return;
     }
     case "model.update": {
       const payload = { ...mutation.patch, ...(mutation.apiKey ? { api_key: mutation.apiKey } : {}) };
-      await request<ModelProfile>(`/models/${encodeURIComponent(mutation.id)}`, {
+      return request<ModelProfile>(`/models/${encodeURIComponent(mutation.id)}`, {
         method: "PATCH",
         body: JSON.stringify(payload),
       });
-      return;
     }
     case "preference.update":
-      await request("/settings/preferences", {
+      return request("/settings/preferences", {
         method: "PATCH",
         body: JSON.stringify(mutation.patch),
       });
-      return;
   }
 }
 

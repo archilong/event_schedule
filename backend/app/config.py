@@ -54,10 +54,10 @@ class Settings(BaseSettings):
     ai_tokens_per_point: int = 10_000
     ai_usage_retention_days: int = 90
     ai_quota_reservation_seconds: int = 600
-    app_update_version: str = "0.0.17"
-    app_update_version_code: int = 24
+    app_update_version: str = "0.0.18"
+    app_update_version_code: int = 25
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.17：App 端事件、笔记、生日、标签、偏好和模型配置改为本地优先写入并后台静默同步；登录与恢复网络时检测本地和云端差异并必须选择保留来源；新增阳历/农历生日记录、日历标记与默认上午十点提醒；所有弹窗统一为应用内底部样式；Android 打开应用时提示新版本更新。"
+    app_update_notes: str = "事件管家 0.0.18：修复关闭重开后误报本地与云端数据不一致，冲突提示展示本地和云端数量及差异明细；修复 Android 原生手势返回；修复日历生日卡片图标；生日页右上角新增问 AI 与新建生日，AI 支持查询、添加和修改生日记录；统一生日页按钮样式。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

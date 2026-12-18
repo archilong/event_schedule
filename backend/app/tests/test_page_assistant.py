@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from sqlmodel import Session, SQLModel, create_engine, select
 
 from app import main
-from app.models import ButlerConversation, Event, ModelProfile, Note, User
+from app.models import Birthday, ButlerConversation, Event, ModelProfile, Note, User
 from app.services import page_assistant
 from app.services.notes import refresh_note_knowledge_index
 from app.services.page_assistant import (
@@ -56,10 +56,72 @@ def _note(session: Session, user: User, html: str = "<p>旧内容</p>") -> Note:
 def test_page_skills_are_scoped_and_butler_has_no_floating_skill():
     assert page_assistant.resolve_page_skill("notes").id == "note.editor.v1"
     assert page_assistant.resolve_page_skill("notes", "knowledge").id == "knowledge.personal.v1"
+    assert page_assistant.resolve_page_skill("notes", "birthdays").id == "birthday.records.v1"
     assert page_assistant.resolve_page_skill("calendar").id == "calendar.agenda.v1"
     with pytest.raises(page_assistant.PageAssistantError):
         page_assistant.resolve_page_skill("butler")
     assert "delete_event" not in PAGE_SKILLS["events.overview.v1"].tools
+
+
+def test_birthday_page_skill_lists_creates_and_updates_birthdays():
+    engine = _engine()
+    with Session(engine) as session:
+        user = _user(session, "birthday-user")
+        other = _user(session, "birthday-other")
+        session.add(Birthday(user_id=other.id, name="别人的生日", birth_month=5, birth_day=6))
+        session.commit()
+        task = create_ephemeral_page_task(
+            EphemeralPageTaskStore(),
+            session,
+            user_id=user.id,
+            view="notes",
+            page_kind="birthdays",
+            page_label="生日",
+        )
+        assert task.skill_id == "birthday.records.v1"
+        toolbox = PageToolbox(
+            session=session,
+            task=task,
+            skill=PAGE_SKILLS[task.skill_id],
+        )
+        created = asyncio.run(
+            toolbox.execute(
+                "create_birthday",
+                {
+                    "name": "小林",
+                    "calendar_type": "lunar",
+                    "birth_month": 8,
+                    "birth_day": 15,
+                    "reminder_time": "",
+                },
+            )
+        )
+        assert created["status"] == "created"
+        assert created["birthday"]["reminder_time"] == "10:00"
+        birthday_id = created["birthday"]["id"]
+        events = toolbox.drain_events()
+        assert events[-1]["resource_type"] == "birthday"
+        assert events[-1]["action"] == "created"
+
+        listed = asyncio.run(toolbox.execute("list_birthdays", {"query": "小林"}))
+        assert [item["name"] for item in listed["birthdays"]] == ["小林"]
+        assert all(item["name"] != "别人的生日" for item in listed["birthdays"])
+
+        updated = asyncio.run(
+            toolbox.execute(
+                "update_birthday",
+                {
+                    "birthday_id": birthday_id,
+                    "reminder_time": "09:30",
+                    "notes": "喜欢蛋糕",
+                },
+            )
+        )
+        assert updated["status"] == "applied"
+        assert updated["birthday"]["reminder_time"] == "09:30"
+        events = toolbox.drain_events()
+        assert events[-1]["resource_type"] == "birthday"
+        assert events[-1]["action"] == "updated"
 
 
 def test_knowledge_tools_list_and_read_only_enabled_notes_for_current_user():

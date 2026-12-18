@@ -11,6 +11,7 @@ import type {
   PageAssistantTurn,
 } from "../types";
 import { resolveDefaultModel } from "../utils/appHelpers";
+import type { BirthdayItem } from "../utils/birthdays";
 import { ButlerAvatarOrb } from "./ButlerIcon";
 import type { ActiveNoteContext } from "./NotesModule";
 
@@ -49,6 +50,7 @@ interface FloatingAssistantProps {
   onNoteUpdated: (note: NoteItem) => void;
   onNoteCreated: (note: NoteItem) => void;
   onEventUpdated: (event: EventItem) => void;
+  onBirthdayUpdated: (birthday: BirthdayItem) => void;
   onTaskBusyChange: (contextKey: string, busy: boolean) => void;
 }
 
@@ -103,6 +105,9 @@ function orbInitialPosition() {
 function suggestionsFor(context: AssistantContext) {
   if (context.view === "notes" && context.pageKind === "knowledge") {
     return ["总结知识库中的关键主题", "检索与当前主题相关的笔记"];
+  }
+  if (context.view === "notes" && context.pageKind === "birthdays") {
+    return ["这个月有谁过生日？", "帮我添加一条生日记录"];
   }
   if (context.view === "notes") {
     if (!context.note) return [];
@@ -176,6 +181,7 @@ export function FloatingAssistant({
   onNoteUpdated,
   onNoteCreated,
   onEventUpdated,
+  onBirthdayUpdated,
   onTaskBusyChange,
 }: FloatingAssistantProps) {
   const [open, setOpen] = useState(false);
@@ -241,6 +247,8 @@ export function FloatingAssistant({
           void mergeRemoteRecordsIntoLocal(accountId, { notes: [note] });
           if (resourceEvent.action === "created") onNoteCreated(note);
           else onNoteUpdated(note);
+        } else if (resourceEvent.resource_type === "birthday") {
+          onBirthdayUpdated(resourceEvent.resource as BirthdayItem);
         } else {
           const event = resourceEvent.resource as EventItem;
           void api.mergeEventsToLocal([event]);
@@ -265,7 +273,7 @@ export function FloatingAssistant({
       loading: false,
       error: null,
     }));
-  }, [accountId, onEventUpdated, onNoteCreated, onNoteUpdated, updateSession]);
+  }, [accountId, onBirthdayUpdated, onEventUpdated, onNoteCreated, onNoteUpdated, updateSession]);
 
   const fetchTask = useCallback(async (key: string, taskId: string, quiet = false) => {
     const guardKey = `${key}:${taskId}`;

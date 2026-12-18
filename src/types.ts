@@ -1,3 +1,5 @@
+import type { BirthdayItem } from "./utils/birthdays";
+
 export type EventStatus = "pending" | "in_progress" | "done" | "archived" | "trashed";
 export type Priority = "low" | "normal" | "high" | "urgent";
 
@@ -170,10 +172,10 @@ export interface PageAssistantStep {
 export interface PageAssistantResourceUpdate {
   event_id: string;
   type: "resource.updated";
-  resource_type: "note" | "event";
+  resource_type: "note" | "event" | "birthday";
   action: "created" | "updated";
   summary: string;
-  resource: NoteItem | EventItem;
+  resource: NoteItem | EventItem | BirthdayItem;
 }
 
 export interface PageAssistantTurn {
