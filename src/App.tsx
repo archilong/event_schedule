@@ -456,7 +456,7 @@ function useAsyncButtonFeedback() {
       if (!(button instanceof HTMLButtonElement) || button.disabled) return;
       if (
         button.matches(".nav-item, [role='tab'], [data-no-async-feedback]")
-        || button.closest(".sidebar, .notes-mode-switch, .floating-ai-header-actions")
+        || button.closest(".sidebar, .notes-mode-switch, .floating-ai-header-actions, .calendar-panel")
       ) {
         candidate = null;
         return;

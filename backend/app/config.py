@@ -54,10 +54,10 @@ class Settings(BaseSettings):
     ai_tokens_per_point: int = 10_000
     ai_usage_retention_days: int = 90
     ai_quota_reservation_seconds: int = 600
-    app_update_version: str = "0.0.21"
-    app_update_version_code: int = 28
+    app_update_version: str = "0.0.22"
+    app_update_version_code: int = 29
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.21：删除确认弹窗统一改为正常的应用内弹窗样式，保留取消和确认操作。"
+    app_update_notes: str = "事件管家 0.0.22：修复日历刷新时日期按钮误显示旋转加载状态的问题；日历面板按钮不再被全局请求反馈误标记。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
