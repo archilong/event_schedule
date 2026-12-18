@@ -3649,6 +3649,63 @@ button.async-button-pending::after {
   line-height: 1.5;
 }
 
+.app-dialog-progress {
+  display: grid;
+  gap: 8px;
+  margin-top: 14px;
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: var(--surface-subtle);
+}
+
+.app-dialog-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.app-dialog-progress-head strong {
+  color: var(--blue);
+  font-size: 13px;
+}
+
+.app-dialog-progress progress {
+  width: 100%;
+  height: 8px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 999px;
+  background: var(--line);
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.app-dialog-progress progress::-webkit-progress-bar {
+  border-radius: 999px;
+  background: var(--line);
+}
+
+.app-dialog-progress progress::-webkit-progress-value {
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--blue), #7c9dff);
+}
+
+.app-dialog-progress progress::-moz-progress-bar {
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--blue), #7c9dff);
+}
+
+.app-dialog-progress small {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
 .app-dialog-actions {
   display: flex;
   gap: 9px;

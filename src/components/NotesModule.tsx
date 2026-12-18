@@ -28,6 +28,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
+import { createPortal } from "react-dom";
 import { API_BASE, api } from "../api";
 import { AppDialog, type AppDialogRequest } from "./AppDialog";
 import { getCachedLocalWorkspace, subscribeLocalSync } from "../offlineSync";
@@ -67,6 +68,7 @@ export interface NotesPageAiBridge {
 interface NotesModuleProps {
   accountId: string;
   refreshToken: number;
+  backEventName?: string;
   initialNoteId?: string | null;
   aiBridgeRef?: MutableRefObject<NotesPageAiBridge | null>;
   aiBusy?: boolean;
@@ -112,6 +114,7 @@ function toStoredAssetUrls(html: string) {
 export function NotesModule({
   accountId,
   refreshToken,
+  backEventName,
   initialNoteId = null,
   aiBridgeRef,
   aiBusy = false,
@@ -125,6 +128,7 @@ export function NotesModule({
   const [notes, setNotes] = useState<NoteItem[]>([]);
   const [birthdays, setBirthdays] = useState<BirthdayItem[]>([]);
   const [birthdaysLoading, setBirthdaysLoading] = useState(false);
+  const [birthdayEditorOpen, setBirthdayEditorOpen] = useState(false);
   const [birthdayEditingId, setBirthdayEditingId] = useState<string | null>(null);
   const [birthdayName, setBirthdayName] = useState("");
   const [birthdayCalendar, setBirthdayCalendar] = useState<BirthdayCalendarType>("solar");
@@ -257,6 +261,18 @@ export function NotesModule({
     setBirthdayNotes("");
   };
 
+  const openCreateBirthday = () => {
+    resetBirthdayForm();
+    setBirthdayEditorOpen(true);
+    window.setTimeout(() => birthdayNameInputRef.current?.focus(), 50);
+  };
+
+  const closeBirthdayEditor = () => {
+    if (birthdaySaving) return;
+    setBirthdayEditorOpen(false);
+    resetBirthdayForm();
+  };
+
   const editBirthday = (item: BirthdayItem) => {
     setBirthdayEditingId(item.id);
     setBirthdayName(item.name);
@@ -268,6 +284,8 @@ export function NotesModule({
     setBirthdayReminder(item.reminder_enabled);
     setBirthdayReminderTime(item.reminder_time || "10:00");
     setBirthdayNotes(item.notes);
+    setBirthdayEditorOpen(true);
+    window.setTimeout(() => birthdayNameInputRef.current?.focus(), 50);
   };
 
   const saveBirthday = async () => {
@@ -293,6 +311,7 @@ export function NotesModule({
       notes: birthdayNotes.trim(),
     };
     setBirthdaySaving(true);
+    const editing = Boolean(birthdayEditingId);
     try {
       const saved = birthdayEditingId
         ? await api.updateBirthday(birthdayEditingId, payload)
@@ -302,8 +321,9 @@ export function NotesModule({
         : [...birthdays, saved];
       setBirthdays(next);
       onBirthdaysChanged?.(next);
+      setBirthdayEditorOpen(false);
       resetBirthdayForm();
-      showMessage(birthdayEditingId ? "生日记录已更新" : "生日记录已添加");
+      showMessage(editing ? "生日记录已更新" : "生日记录已添加");
     } catch (error) {
       showMessage(error instanceof Error ? error.message : "保存生日记录失败");
     } finally {
@@ -322,11 +342,32 @@ export function NotesModule({
         const next = birthdays.filter((birthday) => birthday.id !== item.id);
         setBirthdays(next);
         onBirthdaysChanged?.(next);
-        if (birthdayEditingId === item.id) resetBirthdayForm();
+        if (birthdayEditingId === item.id) {
+          setBirthdayEditorOpen(false);
+          resetBirthdayForm();
+        }
         showMessage("生日记录已删除");
       },
     });
   };
+
+  useEffect(() => {
+    if (!birthdayEditorOpen) return undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !birthdaySaving) closeBirthdayEditor();
+    };
+    const onBack = (event: Event) => {
+      if (birthdaySaving) return;
+      event.preventDefault();
+      closeBirthdayEditor();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    if (backEventName) window.addEventListener(backEventName, onBack, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      if (backEventName) window.removeEventListener(backEventName, onBack, true);
+    };
+  }, [backEventName, birthdayEditorOpen, birthdaySaving]);
 
   const applyNoteToEditor = (note: NoteItem | null) => {
     setSelectedId(note?.id ?? null);
@@ -872,11 +913,7 @@ export function NotesModule({
             className="notes-new-button"
             onClick={() => {
               if (mode === "birthdays") {
-                resetBirthdayForm();
-                window.setTimeout(() => {
-                  birthdayNameInputRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
-                  birthdayNameInputRef.current?.focus();
-                }, 0);
+                openCreateBirthday();
               } else {
                 void createNewNote();
               }
@@ -1146,113 +1183,146 @@ export function NotesModule({
             </div>
           </div>
 
-          <div className="birthday-layout">
-            <section className="birthday-form-card">
-              <div className="birthday-section-title">
-                <strong>{birthdayEditingId ? "编辑生日" : "添加生日"}</strong>
-                <span>提醒未设置具体时间时默认上午 10:00</span>
+          <section className="birthday-list-card birthday-list-card-full">
+            <div className="birthday-section-title">
+              <strong>生日记录 <em>{birthdays.length}</em></strong>
+              <button className="birthday-refresh" onClick={() => void loadBirthdays()} disabled={birthdaysLoading}>
+                <RefreshCw className={birthdaysLoading ? "spin" : ""} size={14} /> 刷新
+              </button>
+            </div>
+            {birthdaysLoading && !sortedBirthdays.length ? (
+              <div className="birthday-empty"><Loader2 className="spin" size={18} /> 正在加载生日记录</div>
+            ) : !sortedBirthdays.length ? (
+              <div className="birthday-empty"><Cake size={28} /><span>还没有生日记录</span><small>点击右上角“新建生日”添加后会显示在事件日历的对应日期。</small></div>
+            ) : sortedBirthdays.map((item) => {
+              const days = daysUntilBirthday(item);
+              return (
+                <article className="birthday-item" key={item.id}>
+                  <div className="birthday-item-date"><strong>{item.birth_month}</strong><span>月</span></div>
+                  <div className="birthday-item-main">
+                    <div className="birthday-item-head">
+                      <strong>{item.name}</strong>
+                      <span>{birthdayDateLabel(item)}</span>
+                    </div>
+                    <p>{days === 0 ? "今天生日" : days === 1 ? "明天生日" : days !== null ? `${days} 天后` : "日期待确认"}{item.birth_year ? ` · ${new Date().getFullYear() - item.birth_year} 岁` : ""}{item.notes ? ` · ${item.notes}` : ""}</p>
+                    <small>{item.reminder_enabled ? `每年提醒 · ${item.reminder_time}` : "不提醒"}</small>
+                  </div>
+                  <div className="birthday-item-actions">
+                    <button title="编辑生日" onClick={() => editBirthday(item)}><Edit3 size={15} /></button>
+                    <button className="danger" title="删除生日" onClick={() => void removeBirthday(item)}><Trash2 size={15} /></button>
+                  </div>
+                </article>
+              );
+            })}
+          </section>
+        </div>
+      )}
+
+      {birthdayEditorOpen && createPortal(
+        <div className="app-dialog-layer birthday-editor-layer" role="presentation" onClick={closeBirthdayEditor}>
+          <section
+            className="birthday-editor-sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-label={birthdayEditingId ? "编辑生日" : "新建生日"}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="birthday-editor-head">
+              <div>
+                <span className="birthday-kicker"><Cake size={15} /> 朋友生日</span>
+                <h2>{birthdayEditingId ? "编辑生日" : "新建生日"}</h2>
+                <p>提醒未设置具体时间时默认上午 10:00</p>
               </div>
-              <label className="birthday-field">
-                <span>朋友姓名</span>
-                <input ref={birthdayNameInputRef} value={birthdayName} onChange={(event) => setBirthdayName(event.target.value)} placeholder="例如：小林" maxLength={80} />
-              </label>
-              <div className="birthday-form-row">
+              <button
+                type="button"
+                className="app-dialog-close"
+                aria-label="关闭"
+                disabled={birthdaySaving}
+                onClick={closeBirthdayEditor}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <form
+              className="birthday-editor-form"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void saveBirthday();
+              }}
+            >
+              <div className="birthday-editor-body">
                 <label className="birthday-field">
-                  <span>历法</span>
-                  <select value={birthdayCalendar} onChange={(event) => {
-                    const next = event.target.value as BirthdayCalendarType;
-                    setBirthdayCalendar(next);
-                    setBirthdayLeapMonth(false);
-                    setBirthdayDay((day) => Math.min(day, next === "lunar" ? 30 : 31));
-                  }}>
-                    <option value="solar">阳历</option>
-                    <option value="lunar">农历</option>
-                  </select>
+                  <span>朋友姓名</span>
+                  <input ref={birthdayNameInputRef} value={birthdayName} onChange={(event) => setBirthdayName(event.target.value)} placeholder="例如：小林" maxLength={80} />
                 </label>
-                <label className="birthday-field">
-                  <span>{birthdayCalendar === "lunar" ? "农历月份" : "月份"}</span>
-                  <select value={birthdayMonth} onChange={(event) => setBirthdayMonth(Number(event.target.value))}>
-                    {Array.from({ length: 12 }, (_, index) => (
-                      <option key={index + 1} value={index + 1}>{index + 1} 月</option>
-                    ))}
-                  </select>
-                </label>
-                <label className="birthday-field">
-                  <span>{birthdayCalendar === "lunar" ? "农历日期" : "日期"}</span>
-                  <select value={birthdayDay} onChange={(event) => setBirthdayDay(Number(event.target.value))}>
-                    {Array.from({ length: birthdayCalendar === "lunar" ? 30 : 31 }, (_, index) => (
-                      <option key={index + 1} value={index + 1}>{index + 1} 日</option>
-                    ))}
-                  </select>
-                </label>
-              </div>
-              <div className="birthday-form-row">
-                <label className="birthday-field">
-                  <span>出生年份（可选）</span>
-                  <input value={birthdayYear} onChange={(event) => setBirthdayYear(event.target.value.replace(/\D/g, "").slice(0, 4))} placeholder="例如 1995" inputMode="numeric" />
-                </label>
-                <label className="birthday-field">
-                  <span>提醒时间（可选）</span>
-                  <input type="time" value={birthdayReminderTime} disabled={!birthdayReminder} onChange={(event) => setBirthdayReminderTime(event.target.value)} />
-                </label>
-              </div>
-              {birthdayCalendar === "lunar" && (
+                <div className="birthday-form-row">
+                  <label className="birthday-field">
+                    <span>历法</span>
+                    <select value={birthdayCalendar} onChange={(event) => {
+                      const next = event.target.value as BirthdayCalendarType;
+                      setBirthdayCalendar(next);
+                      setBirthdayLeapMonth(false);
+                      setBirthdayDay((day) => Math.min(day, next === "lunar" ? 30 : 31));
+                    }}>
+                      <option value="solar">阳历</option>
+                      <option value="lunar">农历</option>
+                    </select>
+                  </label>
+                  <label className="birthday-field">
+                    <span>{birthdayCalendar === "lunar" ? "农历月份" : "月份"}</span>
+                    <select value={birthdayMonth} onChange={(event) => setBirthdayMonth(Number(event.target.value))}>
+                      {Array.from({ length: 12 }, (_, index) => (
+                        <option key={index + 1} value={index + 1}>{index + 1} 月</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="birthday-field">
+                    <span>{birthdayCalendar === "lunar" ? "农历日期" : "日期"}</span>
+                    <select value={birthdayDay} onChange={(event) => setBirthdayDay(Number(event.target.value))}>
+                      {Array.from({ length: birthdayCalendar === "lunar" ? 30 : 31 }, (_, index) => (
+                        <option key={index + 1} value={index + 1}>{index + 1} 日</option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+                <div className="birthday-form-row">
+                  <label className="birthday-field">
+                    <span>出生年份（可选）</span>
+                    <input value={birthdayYear} onChange={(event) => setBirthdayYear(event.target.value.replace(/\D/g, "").slice(0, 4))} placeholder="例如 1995" inputMode="numeric" />
+                  </label>
+                  <label className="birthday-field">
+                    <span>提醒时间（可选）</span>
+                    <input type="time" value={birthdayReminderTime} disabled={!birthdayReminder} onChange={(event) => setBirthdayReminderTime(event.target.value)} />
+                  </label>
+                </div>
+                {birthdayCalendar === "lunar" && (
+                  <label className="birthday-check">
+                    <input type="checkbox" checked={birthdayLeapMonth} onChange={(event) => setBirthdayLeapMonth(event.target.checked)} />
+                    <span>按闰月记录（没有闰月时按普通月份提醒）</span>
+                  </label>
+                )}
                 <label className="birthday-check">
-                  <input type="checkbox" checked={birthdayLeapMonth} onChange={(event) => setBirthdayLeapMonth(event.target.checked)} />
-                  <span>按闰月记录（没有闰月时按普通月份提醒）</span>
+                  <input type="checkbox" checked={birthdayReminder} onChange={(event) => setBirthdayReminder(event.target.checked)} />
+                  <span>生日当天提醒</span>
                 </label>
-              )}
-              <label className="birthday-check">
-                <input type="checkbox" checked={birthdayReminder} onChange={(event) => setBirthdayReminder(event.target.checked)} />
-                <span>生日当天提醒</span>
-              </label>
-              <label className="birthday-field">
-                <span>备注（可选）</span>
-                <textarea value={birthdayNotes} onChange={(event) => setBirthdayNotes(event.target.value)} placeholder="礼物想法、喜好或其他备注" rows={2} />
-              </label>
-              <div className="birthday-form-actions">
-                {birthdayEditingId && <button className="secondary-button" onClick={resetBirthdayForm}>取消编辑</button>}
-                <button className="notes-new-button" onClick={() => void saveBirthday()} disabled={birthdaySaving}>
+                <label className="birthday-field">
+                  <span>备注（可选）</span>
+                  <textarea value={birthdayNotes} onChange={(event) => setBirthdayNotes(event.target.value)} placeholder="礼物想法、喜好或其他备注" rows={2} />
+                </label>
+              </div>
+              <div className="app-dialog-actions birthday-editor-actions">
+                <button type="button" className="app-dialog-secondary" disabled={birthdaySaving} onClick={closeBirthdayEditor}>
+                  取消
+                </button>
+                <button type="submit" className="app-dialog-primary" disabled={birthdaySaving}>
                   {birthdaySaving ? <Loader2 className="spin" size={15} /> : <Save size={15} />}
                   {birthdayEditingId ? "保存修改" : "添加生日"}
                 </button>
               </div>
-            </section>
-
-            <section className="birthday-list-card">
-              <div className="birthday-section-title">
-                <strong>生日记录 <em>{birthdays.length}</em></strong>
-                <button className="birthday-refresh" onClick={() => void loadBirthdays()} disabled={birthdaysLoading}>
-                  <RefreshCw className={birthdaysLoading ? "spin" : ""} size={14} /> 刷新
-                </button>
-              </div>
-              {birthdaysLoading && !sortedBirthdays.length ? (
-                <div className="birthday-empty"><Loader2 className="spin" size={18} /> 正在加载生日记录</div>
-              ) : !sortedBirthdays.length ? (
-                <div className="birthday-empty"><Cake size={28} /><span>还没有生日记录</span><small>添加后会显示在事件日历的对应日期。</small></div>
-              ) : sortedBirthdays.map((item) => {
-                const days = daysUntilBirthday(item);
-                return (
-                  <article className="birthday-item" key={item.id}>
-                    <div className="birthday-item-date"><strong>{item.birth_month}</strong><span>月</span></div>
-                    <div className="birthday-item-main">
-                      <div className="birthday-item-head">
-                        <strong>{item.name}</strong>
-                        <span>{birthdayDateLabel(item)}</span>
-                      </div>
-                      <p>{days === 0 ? "今天生日" : days === 1 ? "明天生日" : days !== null ? `${days} 天后` : "日期待确认"}{item.birth_year ? ` · ${new Date().getFullYear() - item.birth_year} 岁` : ""}{item.notes ? ` · ${item.notes}` : ""}</p>
-                      <small>{item.reminder_enabled ? `每年提醒 · ${item.reminder_time}` : "不提醒"}</small>
-                    </div>
-                    <div className="birthday-item-actions">
-                      <button title="编辑生日" onClick={() => editBirthday(item)}><Edit3 size={15} /></button>
-                      <button className="danger" title="删除生日" onClick={() => void removeBirthday(item)}><Trash2 size={15} /></button>
-                    </div>
-                  </article>
-                );
-              })}
-            </section>
-          </div>
-        </div>
+            </form>
+          </section>
+        </div>,
+        document.body,
       )}
 
       {revisionsOpen && (

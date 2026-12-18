@@ -37,9 +37,13 @@ import {
   createEmptyWorkspace,
   getCachedLocalWorkspaceForInitial,
   isSnapshotEmpty,
+  isRemoteSubsetOfWorkspace,
+  isLegacySnapshotFingerprint,
   isWorkspaceEmpty,
+  isWorkspaceSubsetOfRemote,
   loadLocalWorkspace,
   loadLocalSyncMeta,
+  localSnapshotContentFingerprint,
   localSnapshotFingerprint,
   mergeServerWorkspaceData,
   replaceLocalWorkspace,
@@ -359,6 +363,11 @@ type ApkDownloadProgress = {
   percent: number;
 };
 
+type UpdateDownloadState = ApkDownloadProgress & {
+  status: "downloading" | "installing" | "error";
+  error?: string;
+};
+
 type SystemAlarmPayload = {
   id: number;
   title: string;
@@ -383,6 +392,13 @@ function formatWorkspaceDiffLine(label: string, unit: string, bucket: WorkspaceD
   if (bucket.changed > 0) details.push(`内容不同 ${bucket.changed} ${unit}`);
   const detailText = details.length > 0 ? `（${details.join("、")}）` : "（一致）";
   return `${label}：本地 ${bucket.local} ${unit}，云端 ${bucket.remote} ${unit}${detailText}`;
+}
+
+function formatDownloadBytes(bytes: number) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 function CloudRefreshButton({ refresh, className = "" }: { refresh: () => Promise<void>; className?: string }) {
@@ -526,6 +542,7 @@ function App() {
   const [assistantRequest, setAssistantRequest] = useState<AssistantOpenRequest | null>(null);
   const [assistantBusyKeys, setAssistantBusyKeys] = useState<Set<string>>(() => new Set());
   const [updatePrompt, setUpdatePrompt] = useState<AppUpdateInfo | null>(null);
+  const [updateDownload, setUpdateDownload] = useState<UpdateDownloadState | null>(null);
   const [syncDialog, setSyncDialog] = useState<AppDialogRequest | null>(null);
   const [syncReady, setSyncReady] = useState(false);
   const syncDialogOpenRef = useRef(false);
@@ -554,6 +571,10 @@ function App() {
   statsRef.current = stats;
 
   const activeUpdatePrompt = updatePrompt ?? launchUpdatePrompt;
+
+  useEffect(() => {
+    setUpdateDownload(null);
+  }, [activeUpdatePrompt?.latest_version_code]);
 
   useEffect(() => {
     if (!isAndroidBuild || !Capacitor.isNativePlatform()) return undefined;
@@ -639,6 +660,23 @@ function App() {
     });
     applyWorkspaceToUi(next);
     setKnowledgeAutoRefine(remote.preferences?.knowledge_auto_refine !== false);
+  }, [applyWorkspaceToUi]);
+
+  const applyLocalSnapshotInBackground = useCallback(async (
+    userId: string,
+    local: NonNullable<Awaited<ReturnType<typeof loadLocalWorkspace>>>,
+  ) => {
+    await api.putSyncSnapshot(toSyncSnapshot(local));
+    const syncedRemote = await fetchRemoteSnapshot();
+    const syncedLocal = workspaceFromRemote(syncedRemote, local);
+    await replaceLocalWorkspace(userId, syncedLocal);
+    await updateLocalSyncMeta(userId, {
+      lastSyncedAt: Date.now(),
+      serverFingerprint: localSnapshotFingerprint(syncedRemote),
+      queue: [],
+    });
+    applyWorkspaceToUi(syncedLocal);
+    setKnowledgeAutoRefine(syncedRemote.preferences?.knowledge_auto_refine !== false);
   }, [applyWorkspaceToUi]);
 
   const resolveLoginConflict = useCallback(async (userId: string, local: Awaited<ReturnType<typeof loadLocalWorkspace>>, remote: SyncSnapshot) => {
@@ -902,16 +940,31 @@ function App() {
             });
             setKnowledgeAutoRefine(remote.preferences?.knowledge_auto_refine !== false);
           } else if (isSnapshotEmpty(remote) || !workspacesEqual(current, remote)) {
-            const remoteFingerprint = localSnapshotFingerprint(remote);
-            const localFingerprint = localSnapshotFingerprint(toSyncSnapshot(current));
             const baseline = metaAfterFlush.serverFingerprint;
-            const remoteIsNewer = !isSnapshotEmpty(remote)
-              && Boolean(baseline)
-              && localFingerprint === baseline
-              && remoteFingerprint !== baseline;
-            if (remoteIsNewer) {
-              // 本地自上次同步后没有改动，云端有更新（AI / 网页 / 其他设备）：后台自动拉取。
+            const legacyBaseline = isLegacySnapshotFingerprint(baseline);
+            const remoteFingerprint = legacyBaseline
+              ? localSnapshotContentFingerprint(remote)
+              : localSnapshotFingerprint(remote);
+            const localFingerprint = legacyBaseline
+              ? localSnapshotContentFingerprint(toSyncSnapshot(current))
+              : localSnapshotFingerprint(toSyncSnapshot(current));
+            const localMatchesBaseline = Boolean(baseline) && localFingerprint === baseline;
+            const remoteMatchesBaseline = Boolean(baseline) && remoteFingerprint === baseline;
+            const remoteHasData = !isSnapshotEmpty(remote);
+            const remoteOnlyChanged = remoteHasData && localMatchesBaseline && !remoteMatchesBaseline;
+            const localOnlyChanged = remoteHasData && remoteMatchesBaseline && !localMatchesBaseline;
+            const hasBaseline = Boolean(baseline);
+            const localIsSubset = hasBaseline && remoteHasData && isWorkspaceSubsetOfRemote(current, remote);
+            const remoteIsSubset = hasBaseline && remoteHasData && isRemoteSubsetOfWorkspace(current, remote);
+            if (legacyBaseline && localMatchesBaseline && remoteMatchesBaseline) {
+              // 0.0.19 及更早版本的指纹不包含设置项；升级后先以云端设置补齐，避免误报冲突。
               await applyRemoteSnapshotInBackground(userId, current, remote);
+            } else if (remoteOnlyChanged || (!localOnlyChanged && localIsSubset)) {
+              // 本地没有未同步改动，云端已更新（AI / 网页 / 其他设备）：后台自动拉取。
+              await applyRemoteSnapshotInBackground(userId, current, remote);
+            } else if (localOnlyChanged || (!remoteOnlyChanged && remoteIsSubset)) {
+              // 云端自上次同步后没有变化，本地领先：后台补传，避免无意义的冲突提示。
+              await applyLocalSnapshotInBackground(userId, current);
             } else {
               await resolveLoginConflict(userId, local, remote);
             }
@@ -933,7 +986,7 @@ function App() {
     return () => {
       cancelled = true;
     };
-  }, [applyRemoteSnapshotInBackground, applyWorkspaceToUi, authUser?.id, resolveLoginConflict]);
+  }, [applyLocalSnapshotInBackground, applyRemoteSnapshotInBackground, applyWorkspaceToUi, authUser?.id, resolveLoginConflict]);
 
   useEffect(() => {
     if (!authUser || !syncReady) return undefined;
@@ -1519,6 +1572,42 @@ function App() {
     setSelectedEvent(null);
   };
 
+  const downloadUpdateInApp = async (url: string) => {
+    setUpdateDownload({
+      downloadedBytes: 0,
+      totalBytes: -1,
+      percent: 0,
+      status: "downloading",
+    });
+    const handle = await EventScheduleNative.addListener("apkDownloadProgress", (progress) => {
+      setUpdateDownload({
+        downloadedBytes: progress.downloadedBytes,
+        totalBytes: progress.totalBytes,
+        percent: progress.percent,
+        status: progress.percent >= 100 ? "installing" : "downloading",
+      });
+    });
+    try {
+      const result = await EventScheduleNative.downloadAndInstallApk({ url });
+      setUpdateDownload((current) => current ? {
+        ...current,
+        percent: 100,
+        status: "installing",
+      } : current);
+      return result;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "下载更新失败";
+      setUpdateDownload((current) => current ? {
+        ...current,
+        status: "error",
+        error: message,
+      } : current);
+      throw error;
+    } finally {
+      await handle.remove().catch(() => undefined);
+    }
+  };
+
   const updateDialog = activeUpdatePrompt ? (
     <AppDialog
       request={{
@@ -1527,6 +1616,19 @@ function App() {
         confirmLabel: "立即更新",
         cancelLabel: "取消",
         tone: "normal",
+        progress: updateDownload ? {
+          label: updateDownload.status === "error"
+            ? "下载失败"
+            : updateDownload.status === "installing"
+              ? "下载完成，正在打开安装界面"
+              : "正在下载安装包",
+          percent: updateDownload.percent,
+          detail: updateDownload.status === "error"
+            ? updateDownload.error
+            : `${formatDownloadBytes(updateDownload.downloadedBytes)}${updateDownload.totalBytes > 0
+              ? ` / ${formatDownloadBytes(updateDownload.totalBytes)}`
+              : ""}`,
+        } : undefined,
         onConfirm: async () => {
           if (!activeUpdatePrompt.apk_url) {
             setView("settings");
@@ -1547,19 +1649,20 @@ function App() {
             setUpdatePrompt(null);
             return;
           }
-          await EventScheduleNative.downloadAndInstallApk({ url: activeUpdatePrompt.apk_url }).catch(() => undefined);
-          setUpdatePrompt(null);
+          await downloadUpdateInApp(activeUpdatePrompt.apk_url);
         },
         onCancel: () => {
           window.localStorage.setItem(
             "event_schedule_update_dismissed_version",
             String(activeUpdatePrompt.latest_version_code),
           );
+          setUpdateDownload(null);
           setUpdatePrompt(null);
           setLaunchUpdatePrompt(null);
         },
       }}
       onClose={() => {
+        setUpdateDownload(null);
         setUpdatePrompt(null);
         setLaunchUpdatePrompt(null);
       }}
@@ -1661,6 +1764,7 @@ function App() {
             <NotesModule
               accountId={authUser.id}
               refreshToken={notesRefreshToken}
+              backEventName={appBackEventName}
               initialNoteId={initialNoteId}
               aiBridgeRef={notesAiBridgeRef}
               aiBusy={view === "notes" && assistantBusyKeys.has(assistantContextKey)}

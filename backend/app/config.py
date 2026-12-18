@@ -54,10 +54,10 @@ class Settings(BaseSettings):
     ai_tokens_per_point: int = 10_000
     ai_usage_retention_days: int = 90
     ai_quota_reservation_seconds: int = 600
-    app_update_version: str = "0.0.19"
-    app_update_version_code: int = 26
+    app_update_version: str = "0.0.20"
+    app_update_version_code: int = 27
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.19：AI 操作产生的数据改为后台自动同步到本地，不再弹出本地与云端不一致的同步弹窗；启动时若本地自上次同步后没有改动而云端有更新，会自动拉取云端数据；保留真正的本地与云端冲突选择提示。"
+    app_update_notes: str = "事件管家 0.0.20：修复无本地修改时启动仍提示数据不一致；同步判断覆盖全部设置并支持单边变更后台自动同步；生日页仅展示记录，新建和编辑改为应用内弹窗；更新提示点击后直接显示下载进度并自动打开安装界面。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

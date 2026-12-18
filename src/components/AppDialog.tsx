@@ -19,6 +19,11 @@ export interface AppDialogRequest {
     initialValue?: string;
     placeholder?: string;
   };
+  progress?: {
+    label: string;
+    percent: number;
+    detail?: string;
+  };
   onConfirm: (inputValue: string) => void | Promise<void>;
   onCancel?: () => void;
 }
@@ -37,11 +42,18 @@ export function AppDialog({
   const [error, setError] = useState<string | null>(null);
   const confirmRef = useRef<HTMLButtonElement | null>(null);
   const requestRef = useRef(request);
+  const onCloseRef = useRef(onClose);
+  const busyRef = useRef(busy);
   requestRef.current = request;
+  onCloseRef.current = onClose;
+  busyRef.current = busy;
+  const requestKey = request
+    ? `${request.title}\u0000${request.message ?? ""}\u0000${request.input?.label ?? ""}`
+    : "";
   const dismiss = useCallback(() => {
     requestRef.current?.onCancel?.();
-    onClose();
-  }, [onClose]);
+    onCloseRef.current();
+  }, []);
   const locked = Boolean(request?.hideCancel || request?.requireChoice);
   useEffect(() => {
     if (!request) return undefined;
@@ -50,12 +62,12 @@ export function AppDialog({
     setInputValue(request.input?.initialValue ?? "");
     window.setTimeout(() => confirmRef.current?.focus(), 0);
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !request.hideCancel && !request.requireChoice && !busy) {
+      if (event.key === "Escape" && !request.hideCancel && !request.requireChoice && !busyRef.current) {
         dismiss();
       }
     };
     const onBack = (event: Event) => {
-      if (request.hideCancel || request.requireChoice || busy) return;
+      if (request.hideCancel || request.requireChoice || busyRef.current) return;
       event.preventDefault();
       dismiss();
     };
@@ -65,14 +77,18 @@ export function AppDialog({
       window.removeEventListener("keydown", onKeyDown);
       if (backEventName) window.removeEventListener(backEventName, onBack, true);
     };
-  }, [backEventName, busy, dismiss, request]);
+  }, [backEventName, dismiss, requestKey]);
 
   if (!request) return null;
   const hasFooterActions = !request.hideCancel || Boolean(request.secondaryLabel && request.onSecondary);
+  const progressPercent = request.progress
+    ? Math.max(0, Math.min(100, Number.isFinite(request.progress.percent) ? request.progress.percent : 0))
+    : 0;
+  const hasProgressPercent = Boolean(request.progress && request.progress.percent >= 0);
 
   return createPortal(
     <div className={`app-dialog-layer${locked ? " is-locked" : ""}`} role="presentation" onClick={() => {
-      if (!request.hideCancel && !request.requireChoice && !busy) {
+      if (!request.hideCancel && !request.requireChoice && !busyRef.current) {
         dismiss();
       }
     }}>
@@ -100,6 +116,16 @@ export function AppDialog({
               autoFocus
             />
           </label>
+        )}
+        {request.progress && (
+          <div className="app-dialog-progress" aria-live="polite">
+            <div className="app-dialog-progress-head">
+              <span>{request.progress.label}</span>
+              <strong>{hasProgressPercent ? `${progressPercent}%` : "准备中"}</strong>
+            </div>
+            <progress max={100} value={hasProgressPercent ? progressPercent : undefined} />
+            {request.progress.detail && <small>{request.progress.detail}</small>}
+          </div>
         )}
         {error && <p className="app-dialog-error" role="alert">{error}</p>}
         {hasFooterActions && (

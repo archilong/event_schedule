@@ -629,26 +629,6 @@ function comparableSnapshot(snapshot: SyncSnapshot) {
   });
 }
 
-function comparableSyncFingerprint(snapshot: SyncSnapshot) {
-  const sortById = <T extends { id: string }>(items: T[]) =>
-    items.map(stableValue).sort((left, right) =>
-      String((left as { id: string }).id).localeCompare(String((right as { id: string }).id)));
-  const eventIds = new Set(snapshot.events.map((event) => event.id));
-  const tagIds = new Set(snapshot.tags.map((tag) => tag.id));
-  return stableValue({
-    events: sortById(snapshot.events.map((event) => comparableEvent({
-      ...event,
-      tag_id: event.tag_id && tagIds.has(event.tag_id) ? event.tag_id : null,
-    }))),
-    tags: sortById(snapshot.tags.map(comparableTag)),
-    birthdays: sortById(snapshot.birthdays.map(comparableBirthday)),
-    notes: sortById(snapshot.notes.map((note) => comparableNote({
-      ...note,
-      linked_event_id: note.linked_event_id && eventIds.has(note.linked_event_id) ? note.linked_event_id : null,
-    }))),
-  });
-}
-
 export function toSyncSnapshot(workspace: LocalWorkspace): SyncSnapshot {
   return {
     events: workspace.events,
@@ -662,7 +642,22 @@ export function toSyncSnapshot(workspace: LocalWorkspace): SyncSnapshot {
 }
 
 export function localSnapshotFingerprint(snapshot: SyncSnapshot) {
-  return JSON.stringify(comparableSyncFingerprint(snapshot));
+  return JSON.stringify(comparableSnapshot(snapshot));
+}
+
+export function localSnapshotContentFingerprint(snapshot: SyncSnapshot) {
+  const { preferences: _preferences, ...content } = comparableSnapshot(snapshot) as Record<string, unknown>;
+  return JSON.stringify(content);
+}
+
+export function isLegacySnapshotFingerprint(value: string) {
+  if (!value) return false;
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    return Boolean(parsed && typeof parsed === "object" && !("preferences" in parsed));
+  } catch {
+    return false;
+  }
 }
 
 export function workspaceFromRemote(
@@ -687,8 +682,41 @@ export function workspaceFromRemote(
 }
 
 export function workspacesEqual(workspace: LocalWorkspace, remote: SyncSnapshot) {
-  return JSON.stringify(comparableSnapshot(toSyncSnapshot(workspace)))
-    === JSON.stringify(comparableSnapshot(remote));
+  return localSnapshotFingerprint(toSyncSnapshot(workspace)) === localSnapshotFingerprint(remote);
+}
+
+function comparableSnapshotParts(snapshot: SyncSnapshot) {
+  return comparableSnapshot(snapshot) as unknown as {
+    events: Array<{ id: string }>;
+    tags: Array<{ id: string }>;
+    birthdays: Array<{ id: string }>;
+    notes: Array<{ id: string }>;
+    preferences: { knowledge_auto_refine: boolean };
+  };
+}
+
+function snapshotIsSubset(left: SyncSnapshot, right: SyncSnapshot) {
+  const leftParts = comparableSnapshotParts(left);
+  const rightParts = comparableSnapshotParts(right);
+  if (JSON.stringify(leftParts.preferences) !== JSON.stringify(rightParts.preferences)) {
+    return false;
+  }
+  const containsAll = (leftItems: Array<{ id: string }>, rightItems: Array<{ id: string }>) => {
+    const rightById = new Map(rightItems.map((item) => [item.id, JSON.stringify(item)]));
+    return leftItems.every((item) => rightById.get(item.id) === JSON.stringify(item));
+  };
+  return containsAll(leftParts.events, rightParts.events)
+    && containsAll(leftParts.tags, rightParts.tags)
+    && containsAll(leftParts.birthdays, rightParts.birthdays)
+    && containsAll(leftParts.notes, rightParts.notes);
+}
+
+export function isWorkspaceSubsetOfRemote(workspace: LocalWorkspace, remote: SyncSnapshot) {
+  return snapshotIsSubset(toSyncSnapshot(workspace), remote);
+}
+
+export function isRemoteSubsetOfWorkspace(workspace: LocalWorkspace, remote: SyncSnapshot) {
+  return snapshotIsSubset(remote, toSyncSnapshot(workspace));
 }
 
 export interface WorkspaceDiffBucket {
