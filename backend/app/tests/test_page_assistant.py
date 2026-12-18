@@ -718,3 +718,93 @@ def test_page_assistant_api_returns_immediately_and_polling_returns_background_r
     finally:
         main.app.dependency_overrides.pop(main.get_session, None)
         main.PAGE_TASK_STORE.clear()
+
+
+def test_page_task_manager_enforces_global_concurrency_and_queue_limits(monkeypatch, tmp_path):
+    engine = create_engine(
+        f"sqlite:///{tmp_path / 'page-assistant-concurrency.db'}",
+        connect_args={"check_same_thread": False},
+    )
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        user = _user(session, "page-concurrency-user")
+        note = _note(session, user)
+        profile = ModelProfile(
+            user_id=user.id,
+            name="test",
+            provider="openai",
+            base_url="https://example.com/v1",
+            model_id="test-model",
+            api_key="test-key",
+        )
+        session.add(profile)
+        session.commit()
+        session.refresh(profile)
+        store = EphemeralPageTaskStore()
+        task_ids = [
+            create_ephemeral_page_task(
+                store,
+                session,
+                user_id=user.id,
+                view="notes",
+                resource_id=note.id,
+            ).id
+            for _ in range(3)
+        ]
+        user_id = user.id
+        profile_id = profile.id
+
+    monkeypatch.setattr(page_assistant, "engine", engine)
+    monkeypatch.setattr(page_assistant.get_settings(), "page_assistant_max_concurrency", 2)
+    monkeypatch.setattr(page_assistant.get_settings(), "page_assistant_max_queue", 0)
+    gate = asyncio.Event()
+    active = 0
+    max_active = 0
+
+    async def fake_call(profile_arg, messages, tools):
+        nonlocal active, max_active
+        del profile_arg, messages, tools
+        active += 1
+        max_active = max(max_active, active)
+        await gate.wait()
+        active -= 1
+        return {"content": "并发完成。"}
+
+    monkeypatch.setattr(page_assistant, "_call_chat_model", fake_call)
+    manager = PageAssistantTaskManager(store)
+
+    async def scenario():
+        for index, task_id in enumerate(task_ids[:2]):
+            manager.start_turn(
+                user_id=user_id,
+                task_id=task_id,
+                content=f"任务 {index}",
+                model_profile_id=profile_id,
+                client_turn_id=f"concurrency-turn-{index}",
+            )
+        await asyncio.sleep(0.05)
+        assert max_active == 2
+        with pytest.raises(page_assistant.PageAssistantTaskBusy):
+            manager.start_turn(
+                user_id=user_id,
+                task_id=task_ids[2],
+                content="超出上限",
+                model_profile_id=profile_id,
+                client_turn_id="concurrency-turn-2",
+            )
+        gate.set()
+        for _ in range(40):
+            if all(
+                store.snapshot(user_id, task_id)["status"] == "completed"
+                for task_id in task_ids[:2]
+            ):
+                break
+            await asyncio.sleep(0.02)
+        assert all(
+            store.snapshot(user_id, task_id)["status"] == "completed"
+            for task_id in task_ids[:2]
+        )
+        assert max_active == 2
+        await manager.shutdown()
+
+    asyncio.run(scenario())

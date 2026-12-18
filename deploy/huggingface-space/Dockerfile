@@ -23,12 +23,13 @@ ENV BACKUP_GIT_REPO=https://github.com/archilong/event_schedule_basement.git
 ENV BACKUP_GIT_BRANCH=data-backup
 ENV BACKUP_GIT_WORK_DIR=/tmp/event-schedule-backup-git
 ENV ASR_MODEL_PATH=/app/models/vosk-model-small-cn-0.22
-ENV APP_UPDATE_VERSION=0.0.15
-ENV APP_UPDATE_VERSION_CODE=22
+ENV APP_UPDATE_VERSION=0.0.16
+ENV APP_UPDATE_VERSION_CODE=23
 ENV APP_UPDATE_APK_URL=https://yulongcao1616-event-schedule-api.hf.space/app/apk
-ENV APP_UPDATE_NOTES="事件管家 0.0.15：笔记与个人知识库新增 APP 端账户隔离缓存，断网或弱网时可快速查看已缓存笔记正文、知识库概览和上次检索结果；知识库检索离线时自动使用本地缓存笔记进行匹配，联网后自动刷新。"
+ENV APP_UPDATE_NOTES="事件管家 0.0.16：优化后端性能与并发能力：降低 SQLite 快照写盘频率并避免阻塞写请求；数据库与检索任务移出事件循环；新增登录、AI 接口限流与页面助手并发/排队上限；上传改为流式写盘，知识库检索与笔记列表按需查询。"
 ENV APP_UPDATE_REQUIRED=false
 ENV SQLITE_BUSY_TIMEOUT_SECONDS=15
+ENV SQLITE_SNAPSHOT_INTERVAL_SECONDS=30
 ENV WEB_CONCURRENCY=1
 
 WORKDIR /app

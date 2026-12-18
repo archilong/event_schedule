@@ -3,8 +3,11 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 
 from sqlmodel import Session, SQLModel, create_engine
+from sqlmodel import select
 
-from app.models import KnowledgeCard, Note, User
+from app import db
+from app.models import KnowledgeCard, ModelProfile, Note, User, utc_now
+from app.services import notes
 from app.services.event_butler import EventAnalysisToolkit, NoteOperationCollector, build_event_context
 from app.services.notes import (
     knowledge_overview,
@@ -70,6 +73,69 @@ def test_markdown_conversion_is_safe_and_chunking_builds_searchable_knowledge():
         assert refreshed is not None
         assert refreshed.status == "ready"
         assert refreshed.summary == "AI 生成的摘要"
+
+
+def test_refresh_note_knowledge_with_ai_generates_card(monkeypatch, tmp_path):
+    engine = create_engine(
+        f"sqlite:///{tmp_path / 'knowledge-refresh.db'}",
+        connect_args={"check_same_thread": False},
+    )
+    SQLModel.metadata.create_all(engine)
+    monkeypatch.setattr(db, "engine", engine)
+    with Session(engine) as session:
+        user = User(
+            username="knowledge-ai-user",
+            password_hash="test",
+            knowledge_auto_refine=True,
+        )
+        session.add(user)
+        session.commit()
+        session.refresh(user)
+        profile = ModelProfile(
+            user_id=user.id,
+            name="test",
+            provider="openai",
+            base_url="https://example.com/v1",
+            model_id="test-model",
+            api_key="test-key",
+            supports_text=True,
+        )
+        session.add(profile)
+        session.commit()
+        session.refresh(profile)
+        note = Note(
+            user_id=user.id,
+            title="项目复盘",
+            content_html="<p>关键结论</p>",
+            plain_text="关键结论",
+            tags_json="[]",
+        )
+        session.add(note)
+        session.commit()
+        session.refresh(note)
+        user_id = user.id
+        note_id = note.id
+
+    async def fake_generate(profile_arg, note_arg, card_arg, *, client=None):
+        del profile_arg, note_arg, client
+        card_arg.summary = "AI 摘要"
+        card_arg.topics_json = '["复盘"]'
+        card_arg.keywords_json = '["关键结论"]'
+        card_arg.source_hash = "hash"
+        card_arg.status = "ready"
+        card_arg.error_message = None
+        card_arg.updated_at = utc_now()
+
+    monkeypatch.setattr(notes, "_generate_card_with_model", fake_generate)
+    asyncio.run(notes.refresh_note_knowledge_with_ai(note_id, user_id))
+
+    with Session(engine) as session:
+        card = session.exec(
+            select(KnowledgeCard).where(KnowledgeCard.note_id == note_id)
+        ).first()
+        assert card is not None
+        assert card.status == "ready"
+        assert card.summary == "AI 摘要"
 
 
 def test_ai_note_tools_collect_create_and_update_operations():

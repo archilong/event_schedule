@@ -4,11 +4,13 @@ import asyncio
 import copy
 from contextvars import ContextVar
 import html as html_lib
+import inspect
 import json
 import re
 import secrets
 import threading
 import time
+import weakref
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Awaitable, Callable, Mapping
@@ -18,7 +20,7 @@ import httpx
 from sqlmodel import Session, col, select
 
 from app.config import get_settings
-from app.db import engine
+from app.db import engine, run_in_session_thread
 from app.models import (
     Event,
     EventStatus,
@@ -694,6 +696,25 @@ class PageAssistantTaskManager:
         self.store = store
         self._jobs: dict[str, asyncio.Task[None]] = {}
         self._job_lock = threading.Lock()
+        self._semaphores: weakref.WeakKeyDictionary[
+            asyncio.AbstractEventLoop,
+            asyncio.Semaphore,
+        ] = weakref.WeakKeyDictionary()
+
+    def _limits(self) -> tuple[int, int]:
+        settings = get_settings()
+        concurrency = max(1, int(settings.page_assistant_max_concurrency))
+        max_queue = max(0, int(settings.page_assistant_max_queue))
+        return concurrency, max_queue
+
+    def _semaphore(self) -> asyncio.Semaphore:
+        loop = asyncio.get_running_loop()
+        semaphore = self._semaphores.get(loop)
+        if semaphore is None:
+            concurrency, _ = self._limits()
+            semaphore = asyncio.Semaphore(concurrency)
+            self._semaphores[loop] = semaphore
+        return semaphore
 
     def start_turn(
         self,
@@ -704,6 +725,10 @@ class PageAssistantTaskManager:
         model_profile_id: str,
         client_turn_id: str | None = None,
     ) -> dict[str, Any]:
+        concurrency, max_queue = self._limits()
+        with self._job_lock:
+            if len(self._jobs) >= concurrency + max_queue:
+                raise PageAssistantTaskBusy("当前 AI 任务较多，请稍后再试。")
         task, turn, created = self.store.start_turn(
             user_id,
             task_id,
@@ -743,22 +768,28 @@ class PageAssistantTaskManager:
     ) -> None:
         terminal = False
         try:
-            with Session(engine) as session:
-                task = self.store.get(user_id, task_id)
-                profile_row = session.get(ModelProfile, model_profile_id)
-                if not profile_row or profile_row.user_id != user_id:
-                    raise PageAssistantModelError("当前模型配置不属于该任务账户。")
-                profile = ModelProfile.model_validate(profile_row.model_dump())
-                runner = PageAssistantRunner(profile)
-                async for event in runner.stream(
-                    session=session,
-                    task=task,
-                    question=content,
-                    operation_id=f"{task_id}:{turn_id}",
-                ):
-                    if event.get("type") in {"task.completed", "task.error"}:
-                        terminal = True
-                    self.store.apply_event(user_id, task_id, turn_id, event)
+            async with self._semaphore():
+                with Session(engine) as session:
+                    task = self.store.get(user_id, task_id)
+                    profile_row = await run_in_session_thread(
+                        session,
+                        session.get,
+                        ModelProfile,
+                        model_profile_id,
+                    )
+                    if not profile_row or profile_row.user_id != user_id:
+                        raise PageAssistantModelError("当前模型配置不属于该任务账户。")
+                    profile = ModelProfile.model_validate(profile_row.model_dump())
+                    runner = PageAssistantRunner(profile)
+                    async for event in runner.stream(
+                        session=session,
+                        task=task,
+                        question=content,
+                        operation_id=f"{task_id}:{turn_id}",
+                    ):
+                        if event.get("type") in {"task.completed", "task.error"}:
+                            terminal = True
+                        self.store.apply_event(user_id, task_id, turn_id, event)
         except asyncio.CancelledError:
             self.store.apply_event(
                 user_id,
@@ -1017,10 +1048,9 @@ class PageToolbox:
                 raise PageAssistantToolError("本次临时任务修改次数已达上限，请重新打开助手继续。")
             self.task.mutation_count += 1
         handler = getattr(self, f"_tool_{name}")
-        result = handler(args)
-        if hasattr(result, "__await__"):
-            return await result
-        return result
+        if inspect.iscoroutinefunction(handler):
+            return await handler(args)
+        return await run_in_session_thread(self.session, handler, args)
 
     def _require_current_note(self) -> Note:
         if not self.task.resource_id:
@@ -1658,13 +1688,24 @@ class PageAssistantRunner:
             raise PageAssistantTaskNotFound("临时任务已失效，请重新打开助手。")
 
         if skill.id == "note.editor.v1" and task.resource_id:
-            note = session.get(Note, task.resource_id)
+            note = await run_in_session_thread(
+                session,
+                session.get,
+                Note,
+                task.resource_id,
+            )
             if note and note.user_id == task.user_id and not note.deleted_at:
                 task.note_revision = _revision(note.updated_at)
 
         task.history.append({"role": "user", "content": clean_question})
         task.history = task.history[-PAGE_TASK_MAX_HISTORY_MESSAGES:]
-        context = _task_context_payload(session, task, skill)
+        context = await run_in_session_thread(
+            session,
+            _task_context_payload,
+            session,
+            task,
+            skill,
+        )
         context_json = json.dumps(context, ensure_ascii=False, separators=(",", ":"))
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": PAGE_ASSISTANT_SYSTEM_PROMPT},

@@ -37,7 +37,13 @@ class Settings(BaseSettings):
     backup_git_token: str = ""
     backup_git_work_dir: str = ""
     sqlite_busy_timeout_seconds: int = 15
-    sqlite_snapshot_interval_seconds: float = 1.0
+    sqlite_snapshot_interval_seconds: float = 30.0
+    login_rate_limit_per_minute: int = 20
+    login_user_rate_limit_per_minute: int = 10
+    register_rate_limit_per_minute: int = 5
+    ai_rate_limit_per_minute: int = 30
+    page_assistant_max_concurrency: int = 4
+    page_assistant_max_queue: int = 8
     asr_model_path: str = "models/vosk-model-small-cn-0.22"
     admin_username: str = "admin"
     admin_password: str = ""
@@ -48,10 +54,10 @@ class Settings(BaseSettings):
     ai_tokens_per_point: int = 10_000
     ai_usage_retention_days: int = 90
     ai_quota_reservation_seconds: int = 600
-    app_update_version: str = "0.0.15"
-    app_update_version_code: int = 22
+    app_update_version: str = "0.0.16"
+    app_update_version_code: int = 23
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.15：笔记与个人知识库新增 APP 端账户隔离缓存，断网或弱网时可快速查看已缓存笔记正文、知识库概览和上次检索结果；知识库检索离线时自动使用本地缓存笔记进行匹配，联网后自动刷新。"
+    app_update_notes: str = "事件管家 0.0.16：优化后端性能与并发能力：降低 SQLite 快照写盘频率并避免阻塞写请求；数据库与检索任务移出事件循环；新增登录、AI 接口限流与页面助手并发/排队上限；上传改为流式写盘，知识库检索与笔记列表按需查询。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

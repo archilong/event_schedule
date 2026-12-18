@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Generator
 from contextlib import contextmanager
 import logging
@@ -6,6 +7,7 @@ from pathlib import Path
 import shutil
 import sqlite3
 import threading
+from typing import Any, Callable, TypeVar
 
 from sqlalchemy import event
 from sqlalchemy import inspect, text
@@ -18,6 +20,7 @@ from app.config import get_settings
 settings = get_settings()
 is_sqlite = settings.database_url.startswith("sqlite")
 logger = logging.getLogger(__name__)
+_T = TypeVar("_T")
 
 
 def _sqlite_database_path(database_url: str) -> Path | None:
@@ -103,6 +106,7 @@ engine = create_engine(settings.database_url, echo=False, connect_args=connect_a
 _sqlite_write_lock = threading.Lock()
 _WRITE_LOCK_INFO_KEY = "event_schedule_sqlite_write_lock"
 _sqlite_snapshot_state_lock = threading.Lock()
+_sqlite_snapshot_copy_lock = threading.Lock()
 _sqlite_snapshot_timer: threading.Timer | None = None
 _sqlite_snapshot_dirty = False
 
@@ -203,13 +207,44 @@ def flush_runtime_sqlite_persistence(*, force: bool = False) -> bool:
             return False
         _sqlite_snapshot_dirty = False
     try:
-        with _sqlite_write_lock:
+        with _sqlite_snapshot_copy_lock:
             _persist_runtime_sqlite_database()
     except Exception:
         with _sqlite_snapshot_state_lock:
             _sqlite_snapshot_dirty = True
         raise
     return True
+
+
+def _is_in_memory_sqlite(session: OrmSession) -> bool:
+    bind = session.get_bind()
+    url = getattr(bind, "url", None)
+    return bool(
+        url is not None
+        and url.get_backend_name() == "sqlite"
+        and url.database in (None, "", ":memory:")
+    )
+
+
+async def run_in_session_thread(
+    session: OrmSession,
+    func: Callable[..., _T],
+    /,
+    *args: Any,
+    **kwargs: Any,
+) -> _T:
+    """把同步数据库/CPU 工作移出事件循环，并在取消时等待线程收尾。"""
+    if _is_in_memory_sqlite(session):
+        return func(*args, **kwargs)
+    task = asyncio.ensure_future(asyncio.to_thread(func, *args, **kwargs))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        try:
+            await task
+        except Exception:
+            pass
+        raise
 
 
 def configure_sqlite_database(target_engine=None) -> None:  # noqa: ANN001

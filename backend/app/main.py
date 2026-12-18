@@ -2,6 +2,7 @@ import base64
 from datetime import datetime, timezone
 import json
 import logging
+import math
 from pathlib import Path
 import re
 import secrets
@@ -13,12 +14,19 @@ from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPE
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import func, update
+from sqlalchemy import func, or_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
 from sqlmodel import Session, col, select
 
-from app.db import acquire_sqlite_write_lock, engine, flush_runtime_sqlite_persistence, get_session, init_db
+from app.db import (
+    acquire_sqlite_write_lock,
+    engine,
+    flush_runtime_sqlite_persistence,
+    get_session,
+    init_db,
+    run_in_session_thread,
+)
 from app.models import AIQuotaPeriod, AIQuotaReservation, AIUsageLog, AdminSession, AuthSession, ButlerChange, ButlerConversation, ButlerGeneratedFile, ButlerMessage, ButlerTurn, Event, EventStatus, ExtractionJob, ExtractionMethod, FreeModelConfig, KnowledgeCard, KnowledgeChunk, ModelProfile, Note, NoteAsset, NoteRevision, Priority, Source, SourceType, Tag, User, new_id, utc_now
 from app.schemas import (
     AIUsageClearRead,
@@ -80,7 +88,7 @@ from app.schemas import (
 )
 from app.seed import normalize_free_model_defaults, seed_defaults, seed_user_workspace, sync_free_models_for_all_users
 from app.serializers import read_event, read_free_model, read_profile, read_source, read_tag
-from app.services.ai import extract_events_from_image_with_llm, extract_events_with_llm, extract_events_with_profile, get_default_profile, transcribe_audio_with_llm
+from app.services.ai import extract_events_from_image_with_profile, extract_events_with_profile, get_default_profile, rule_based_extract, transcribe_audio_with_llm
 from app.services.ai_usage import clear_ai_usage_logs, get_ai_usage_summary
 from app.services.asr import transcribe_audio
 from app.services.backup import run_backup_once, start_backup_scheduler
@@ -110,6 +118,7 @@ from app.services.page_assistant import (
     create_ephemeral_page_task,
     page_task_snapshot,
 )
+from app.services.rate_limit import AI_RATE_LIMITER, LOGIN_RATE_LIMITER
 from app.utils import dumps_json, ensure_aware, loads_json, urgency_for, hash_password, verify_password
 from app.config import get_settings
 
@@ -138,7 +147,7 @@ def _optional_regex(value: str) -> str | None:
     stripped = value.strip()
     return stripped or None
 
-app = FastAPI(title="事件管家 API", version="0.0.15")
+app = FastAPI(title="事件管家 API", version="0.0.16")
 
 app.add_middleware(
     CORSMiddleware,
@@ -252,6 +261,39 @@ def admin_index() -> FileResponse:
     return FileResponse(index)
 
 
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "")
+    if forwarded:
+        candidate = forwarded.split(",", 1)[0].strip()
+        if candidate:
+            return candidate[:64]
+    return (request.client.host if request.client else "unknown")[:64]
+
+
+def _enforce_rate_limit(
+    limiter,
+    key: str,
+    *,
+    limit: int,
+    window_seconds: float = 60.0,
+) -> None:
+    allowed, retry_after = limiter.hit(key, limit=limit, window_seconds=window_seconds)
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="请求过于频繁，请稍后再试。",
+            headers={"Retry-After": str(max(1, math.ceil(retry_after)))},
+        )
+
+
+def _enforce_ai_rate_limit(user_id: str) -> None:
+    _enforce_rate_limit(
+        AI_RATE_LIMITER,
+        f"ai-user:{user_id}",
+        limit=settings.ai_rate_limit_per_minute,
+    )
+
+
 def get_current_user(session: SessionDep, authorization: str | None = Header(default=None)) -> User:
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="请先登录")
@@ -297,8 +339,19 @@ def create_auth_response(session: Session, user: User) -> AuthResponse:
 
 
 @app.post("/auth/login", response_model=AuthResponse)
-def login(payload: LoginRequest, session: SessionDep) -> AuthResponse:
-    user = session.exec(select(User).where(User.username == payload.username.strip())).first()
+def login(payload: LoginRequest, request: Request, session: SessionDep) -> AuthResponse:
+    username = payload.username.strip()
+    _enforce_rate_limit(
+        LOGIN_RATE_LIMITER,
+        f"login-ip:{_client_ip(request)}",
+        limit=settings.login_rate_limit_per_minute,
+    )
+    _enforce_rate_limit(
+        LOGIN_RATE_LIMITER,
+        f"login-user:{username.casefold()}",
+        limit=settings.login_user_rate_limit_per_minute,
+    )
+    user = session.exec(select(User).where(User.username == username)).first()
     if not user or not verify_password(payload.password, user.password_hash):
         raise HTTPException(status_code=401, detail="用户名或密码错误")
     seed_user_workspace(session, user)
@@ -306,8 +359,13 @@ def login(payload: LoginRequest, session: SessionDep) -> AuthResponse:
 
 
 @app.post("/auth/register", response_model=AuthResponse)
-def register(payload: LoginRequest, session: SessionDep) -> AuthResponse:
+def register(payload: LoginRequest, request: Request, session: SessionDep) -> AuthResponse:
     username = payload.username.strip()
+    _enforce_rate_limit(
+        LOGIN_RATE_LIMITER,
+        f"register-ip:{_client_ip(request)}",
+        limit=settings.register_rate_limit_per_minute,
+    )
     if len(username) < 3:
         raise HTTPException(status_code=400, detail="用户名至少需要 3 个字符")
     if len(payload.password) < 6:
@@ -394,7 +452,12 @@ def change_password(payload: ChangePasswordRequest, session: SessionDep, user: C
 
 
 @app.post("/admin/api/login", response_model=AdminLoginResponse)
-def admin_login(payload: LoginRequest, session: SessionDep) -> AdminLoginResponse:
+def admin_login(payload: LoginRequest, request: Request, session: SessionDep) -> AdminLoginResponse:
+    _enforce_rate_limit(
+        LOGIN_RATE_LIMITER,
+        f"admin-login-ip:{_client_ip(request)}",
+        limit=settings.login_rate_limit_per_minute,
+    )
     username_ok = secrets.compare_digest(payload.username.strip(), settings.admin_username)
     password_ok = secrets.compare_digest(payload.password, _admin_password())
     if not username_ok or not password_ok:
@@ -532,8 +595,23 @@ def admin_delete_free_model(model_id: str, session: SessionDep, admin: CurrentAd
 
 
 @app.post("/admin/api/free-models/{model_id}/test")
-async def admin_test_free_model(model_id: str, session: SessionDep, admin: CurrentAdmin) -> dict[str, object]:
-    model = session.get(FreeModelConfig, model_id)
+async def admin_test_free_model(
+    model_id: str,
+    request: Request,
+    session: SessionDep,
+    admin: CurrentAdmin,
+) -> dict[str, object]:
+    _enforce_rate_limit(
+        AI_RATE_LIMITER,
+        f"admin-ai:{_client_ip(request)}",
+        limit=settings.ai_rate_limit_per_minute,
+    )
+    model = await run_in_session_thread(
+        session,
+        session.get,
+        FreeModelConfig,
+        model_id,
+    )
     if not model:
         raise HTTPException(status_code=404, detail="免费模型不存在")
     profile = ModelProfile(
@@ -731,11 +809,18 @@ async def send_page_assistant_message(
     session: SessionDep,
     user: CurrentUser,
 ) -> PageAssistantTaskStateRead:
+    _enforce_ai_rate_limit(user.id)
     try:
         PAGE_TASK_STORE.get(user.id, task_id)
     except PageAssistantTaskNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    profile = get_default_profile(session, user.id, payload.model_profile_id)
+    profile = await run_in_session_thread(
+        session,
+        get_default_profile,
+        session,
+        user.id,
+        payload.model_profile_id,
+    )
     if not profile:
         raise HTTPException(status_code=400, detail="没有可用的对话模型")
     if not profile.api_key or not profile.supports_text:
@@ -1185,34 +1270,55 @@ async def _wait_for_butler_turn_response(
 ) -> ButlerChatResponse:
     deadline = asyncio.get_running_loop().time() + timeout_seconds
     while asyncio.get_running_loop().time() < deadline:
-        with Session(engine) as session:
-            turn = session.get(ButlerTurn, turn_id)
-            if not turn or turn.user_id != user_id:
-                raise HTTPException(status_code=404, detail="对话回合不存在")
-            if turn.status == "failed":
-                raise HTTPException(
-                    status_code=502,
-                    detail=turn.error or "事件管家暂时无法完成本次回复",
-                )
-            if turn.status == "completed":
-                conversation, user_message = _load_butler_turn_bundle(
-                    session,
-                    user_id,
-                    turn,
-                )
-                assistant = (
-                    session.get(ButlerMessage, turn.assistant_message_id)
-                    if turn.assistant_message_id
-                    else None
-                )
-                return _butler_chat_response(
+        state, payload = await asyncio.to_thread(
+            _poll_butler_turn_response,
+            user_id,
+            turn_id,
+        )
+        if state == "missing":
+            raise HTTPException(status_code=404, detail="对话回合不存在")
+        if state == "failed":
+            raise HTTPException(
+                status_code=502,
+                detail=payload or "事件管家暂时无法完成本次回复",
+            )
+        if state == "completed":
+            return payload
+        await asyncio.sleep(0.05)
+    raise HTTPException(status_code=504, detail="事件管家处理超时，请稍后重试")
+
+
+def _poll_butler_turn_response(
+    user_id: str,
+    turn_id: str,
+) -> tuple[str, ButlerChatResponse | str | None]:
+    with Session(engine) as session:
+        turn = session.get(ButlerTurn, turn_id)
+        if not turn or turn.user_id != user_id:
+            return "missing", None
+        if turn.status == "failed":
+            return "failed", turn.error or "事件管家暂时无法完成本次回复"
+        if turn.status == "completed":
+            conversation, user_message = _load_butler_turn_bundle(
+                session,
+                user_id,
+                turn,
+            )
+            assistant = (
+                session.get(ButlerMessage, turn.assistant_message_id)
+                if turn.assistant_message_id
+                else None
+            )
+            return (
+                "completed",
+                _butler_chat_response(
                     conversation=conversation,
                     user_message=user_message,
                     turn=turn,
                     assistant_message=assistant,
-                )
-        await asyncio.sleep(0.05)
-    raise HTTPException(status_code=504, detail="事件管家处理超时，请稍后重试")
+                ),
+            )
+        return "pending", None
 
 
 def _enqueue_butler_turn(
@@ -1458,7 +1564,12 @@ async def _prepare_butler_upload_inputs(
     for attachment in attachments:
         if not attachment.source_id:
             continue
-        source = session.get(Source, attachment.source_id)
+        source = await run_in_session_thread(
+            session,
+            session.get,
+            Source,
+            attachment.source_id,
+        )
         if not source or source.user_id != user_id or not source.file_path:
             warnings.append(f"附件「{attachment.name}」已无法读取")
             continue
@@ -1507,7 +1618,7 @@ async def _prepare_butler_upload_inputs(
         except Exception as exc:
             warnings.append(f"文档「{attachment.name}」读取失败：{exc}")
     if session.dirty:
-        session.commit()
+        await run_in_session_thread(session, session.commit)
     default_attachment_prompt = (
         "请帮我分析这些附件内容；如果里面包含待办、截止日期或日程安排，"
         "请直接调用 create_event 帮我创建事件。"
@@ -1574,255 +1685,299 @@ async def _refresh_knowledge_for_turn_notes(note_ids: list[str], user_id: str) -
             logger.exception("Failed to refresh note knowledge after Event Butler turn")
 
 
-async def _execute_claimed_butler_turn(turn_id: str) -> None:
-    primary_source_id: str | None = None
-    tags_for_reply: list[Tag] = []
-    user_id = ""
-    try:
-        with Session(engine) as session:
-            turn = session.get(ButlerTurn, turn_id)
-            if not turn or turn.status != "running":
-                return
-            conversation = session.get(ButlerConversation, turn.conversation_id)
-            user = session.get(User, turn.user_id)
-            user_message = session.get(ButlerMessage, turn.user_message_id)
-            if (
-                not conversation
-                or not user
-                or not user_message
-                or conversation.user_id != user.id
-                or user_message.user_id != user.id
-            ):
-                raise RuntimeError("对话或用户信息已不存在")
-            user_id = user.id
-            profile = (
-                session.get(ModelProfile, turn.model_profile_id)
-                if turn.model_profile_id
-                else None
-            )
-            if not profile or profile.user_id != user.id:
-                profile = get_default_profile(session, user.id, None)
-            if not profile:
-                raise RuntimeError("没有可用的对话模型")
-            if not profile.api_key or not profile.supports_text:
-                raise RuntimeError("当前模型未配置可用的文本对话能力")
-            profile_snapshot = ModelProfile.model_validate(profile.model_dump())
-            payload = loads_json(turn.request_json, {})
-            if not isinstance(payload, dict):
-                payload = {}
-            attachments = _butler_attachment_reads(user_message)
-            extra_warnings = [
-                str(item) for item in payload.get("extra_warnings", []) if str(item).strip()
+def _load_butler_turn_context(turn_id: str) -> dict[str, Any] | None:
+    with Session(engine) as session:
+        turn = session.get(ButlerTurn, turn_id)
+        if not turn or turn.status != "running":
+            return None
+        conversation = session.get(ButlerConversation, turn.conversation_id)
+        user = session.get(User, turn.user_id)
+        user_message = session.get(ButlerMessage, turn.user_message_id)
+        if (
+            not conversation
+            or not user
+            or not user_message
+            or conversation.user_id != user.id
+            or user_message.user_id != user.id
+        ):
+            raise RuntimeError("对话或用户信息已不存在")
+        profile = (
+            session.get(ModelProfile, turn.model_profile_id)
+            if turn.model_profile_id
+            else None
+        )
+        if not profile or profile.user_id != user.id:
+            profile = get_default_profile(session, user.id, None)
+        if not profile:
+            raise RuntimeError("没有可用的对话模型")
+        if not profile.api_key or not profile.supports_text:
+            raise RuntimeError("当前模型未配置可用的文本对话能力")
+        profile_snapshot = ModelProfile.model_validate(profile.model_dump())
+        payload = loads_json(turn.request_json, {})
+        if not isinstance(payload, dict):
+            payload = {}
+        attachments = _butler_attachment_reads(user_message)
+        extra_warnings = [
+            str(item) for item in payload.get("extra_warnings", []) if str(item).strip()
+        ]
+        history = _butler_history_for_turn(session, user, conversation, turn)
+        events = list(
+            session.exec(
+                select(Event).where(
+                    Event.user_id == user.id,
+                    Event.status != EventStatus.trashed,
+                )
+            ).all()
+        )
+        tags = list(
+            session.exec(
+                select(Tag).where(
+                    Tag.user_id == user.id,
+                    Tag.deleted_at == None,  # noqa: E711
+                )
+            ).all()
+        )
+        notes = list(
+            session.exec(
+                select(Note).where(
+                    Note.user_id == user.id,
+                    Note.deleted_at == None,  # noqa: E711
+                )
+            ).all()
+        )
+        note_titles = {note.id: note.title for note in notes}
+        knowledge_chunks = [
+            {
+                "user_id": chunk.user_id,
+                "note_id": chunk.note_id,
+                "note_title": note_titles.get(chunk.note_id, ""),
+                "heading_path": chunk.heading_path,
+                "chunk_text": chunk.chunk_text,
+                "updated_at": chunk.updated_at,
+            }
+            for chunk in session.exec(
+                select(KnowledgeChunk)
+                .where(KnowledgeChunk.user_id == user.id)
+                .order_by(col(KnowledgeChunk.updated_at).desc())
+                .limit(1000)
+            ).all()
+            if chunk.note_id in note_titles
+        ]
+        page_context = payload.get("page_context")
+        if not isinstance(page_context, dict):
+            page_context = None
+        return {
+            "turn_id": turn.id,
+            "user_id": user.id,
+            "profile_snapshot": profile_snapshot,
+            "model_question": str(payload.get("model_question") or user_message.content),
+            "raw_user_text": str(payload.get("model_question") or ""),
+            "upload_mode": bool(payload.get("upload_mode")),
+            "attachments": attachments,
+            "extra_warnings": extra_warnings,
+            "history": history,
+            "events": events,
+            "tags": tags,
+            "notes": notes,
+            "knowledge": knowledge_chunks,
+            "page_context": page_context,
+        }
+
+
+def _persist_butler_turn_success(
+    *,
+    turn_id: str,
+    user_id: str,
+    profile_snapshot: ModelProfile,
+    reply: Any,
+    extra_warnings: list[str],
+    tags_for_reply: list[Tag],
+    primary_source_id: str | None,
+) -> list[str] | None:
+    with Session(engine) as session:
+        turn = session.get(ButlerTurn, turn_id)
+        conversation = (
+            session.get(ButlerConversation, turn.conversation_id)
+            if turn
+            else None
+        )
+        user = session.get(User, user_id) if turn else None
+        user_message = (
+            session.get(ButlerMessage, turn.user_message_id)
+            if turn
+            else None
+        )
+        if (
+            not turn
+            or turn.status != "running"
+            or not conversation
+            or not user
+            or not user_message
+        ):
+            return None
+        now = utc_now()
+        assistant_message = ButlerMessage(
+            id=new_id(),
+            conversation_id=conversation.id,
+            user_id=user.id,
+            role="assistant",
+            content=reply.content,
+            model_profile_id=profile_snapshot.id,
+            metadata_json=dumps_json(
+                {
+                    "turn_id": turn.id,
+                    "turn_created_at": turn.created_at.isoformat(),
+                }
+            ),
+            created_at=now,
+        )
+        generated_files = _store_butler_artifacts(
+            session=session,
+            user_id=user.id,
+            conversation_id=conversation.id,
+            message_id=assistant_message.id,
+            artifacts=reply.files,
+        )
+        primary_source = (
+            session.get(Source, primary_source_id)
+            if primary_source_id
+            else None
+        )
+        if primary_source and primary_source.user_id != user.id:
+            primary_source = None
+        created_events = _persist_butler_created_events(
+            session=session,
+            user_id=user.id,
+            specs=reply.created_events,
+            tags=tags_for_reply,
+            primary_source=primary_source,
+        )
+        created_notes = _persist_butler_note_operations(
+            session=session,
+            user_id=user.id,
+            specs=reply.created_notes,
+            updated=False,
+        )
+        updated_notes = _persist_butler_note_operations(
+            session=session,
+            user_id=user.id,
+            specs=reply.updated_notes,
+            updated=True,
+        )
+        combined_warnings = [*extra_warnings, *reply.warnings]
+        assistant_message.metadata_json = dumps_json(
+            {
+                "engine": reply.engine,
+                "tool_calls": reply.tool_calls,
+                "warnings": combined_warnings,
+                "files": [
+                    _read_butler_generated_file(item).model_dump(mode="json")
+                    for item in generated_files
+                ],
+                "created_events": [
+                    item.model_dump(mode="json") for item in created_events
+                ],
+                "created_notes": [
+                    item.model_dump(mode="json") for item in created_notes
+                ],
+                "updated_notes": [
+                    item.model_dump(mode="json") for item in updated_notes
+                ],
+                "turn_id": turn.id,
+                "turn_created_at": turn.created_at.isoformat(),
+            }
+        )
+        turn.assistant_message_id = assistant_message.id
+        turn.status = "completed"
+        turn.error = ""
+        turn.completed_at = now
+        turn.updated_at = now
+        turn.lease_owner = None
+        turn.lease_expires_at = None
+        conversation.updated_at = now
+        session.add(assistant_message)
+        session.add(turn)
+        session.add(conversation)
+        _record_butler_change(
+            session,
+            user_id=user.id,
+            conversation_id=conversation.id,
+            kind="message",
+            entity_id=assistant_message.id,
+        )
+        _record_butler_change(
+            session,
+            user_id=user.id,
+            conversation_id=conversation.id,
+            kind="turn",
+            entity_id=turn.id,
+        )
+        _record_butler_change(
+            session,
+            user_id=user.id,
+            conversation_id=conversation.id,
+            kind="conversation",
+            entity_id=conversation.id,
+        )
+        session.commit()
+        if user.knowledge_auto_refine:
+            return [
+                note.id
+                for note in [*created_notes, *updated_notes]
+                if note.knowledge_enabled
             ]
-            if payload.get("upload_mode"):
+        return []
+
+
+async def _execute_claimed_butler_turn(turn_id: str) -> None:
+    try:
+        context = await asyncio.to_thread(_load_butler_turn_context, turn_id)
+        if context is None:
+            return
+        user_id = str(context["user_id"])
+        profile_snapshot: ModelProfile = context["profile_snapshot"]
+        extra_warnings: list[str] = list(context["extra_warnings"])
+        primary_source_id: str | None = None
+        if context["upload_mode"]:
+            with Session(engine) as session:
                 model_question, image_data_urls, upload_warnings, primary_source_id = (
                     await _prepare_butler_upload_inputs(
                         session=session,
-                        user_id=user.id,
+                        user_id=user_id,
                         profile=profile_snapshot,
-                        attachments=attachments,
-                        raw_user_text=str(payload.get("model_question") or ""),
+                        attachments=context["attachments"],
+                        raw_user_text=str(context["raw_user_text"]),
                     )
                 )
-                extra_warnings.extend(upload_warnings)
-            else:
-                model_question = str(payload.get("model_question") or user_message.content)
-                image_data_urls = []
-            history = _butler_history_for_turn(session, user, conversation, turn)
-            events = list(
-                session.exec(
-                    select(Event).where(
-                        Event.user_id == user.id,
-                        Event.status != EventStatus.trashed,
-                    )
-                ).all()
-            )
-            tags = list(
-                session.exec(
-                    select(Tag).where(
-                        Tag.user_id == user.id,
-                        Tag.deleted_at == None,  # noqa: E711
-                    )
-                ).all()
-            )
-            tags_for_reply = tags
-            notes = list(
-                session.exec(
-                    select(Note).where(
-                        Note.user_id == user.id,
-                        Note.deleted_at == None,  # noqa: E711
-                    )
-                ).all()
-            )
-            note_titles = {note.id: note.title for note in notes}
-            knowledge_chunks = [
-                {
-                    "user_id": chunk.user_id,
-                    "note_id": chunk.note_id,
-                    "note_title": note_titles.get(chunk.note_id, ""),
-                    "heading_path": chunk.heading_path,
-                    "chunk_text": chunk.chunk_text,
-                    "updated_at": chunk.updated_at,
-                }
-                for chunk in session.exec(
-                    select(KnowledgeChunk)
-                    .where(KnowledgeChunk.user_id == user.id)
-                    .order_by(col(KnowledgeChunk.updated_at).desc())
-                    .limit(1000)
-                ).all()
-                if chunk.note_id in note_titles
-            ]
-            page_context = payload.get("page_context")
-            if not isinstance(page_context, dict):
-                page_context = None
+            extra_warnings.extend(upload_warnings)
+        else:
+            model_question = str(context["model_question"])
+            image_data_urls = []
 
         reply = await EventButlerService(profile_snapshot).chat(
             user_id=user_id,
             question=model_question,
-            events=events,
-            tags=tags,
-            history=history,
+            events=context["events"],
+            tags=context["tags"],
+            history=context["history"],
             timezone_name=settings.app_timezone,
             image_data_urls=image_data_urls,
-            notes=notes,
-            knowledge=knowledge_chunks,
-            page_context=page_context,
-            operation_id=turn.id,
+            notes=context["notes"],
+            knowledge=context["knowledge"],
+            page_context=context["page_context"],
+            operation_id=turn_id,
         )
 
-        knowledge_note_ids: list[str] = []
-        with Session(engine) as session:
-            turn = session.get(ButlerTurn, turn_id)
-            conversation = (
-                session.get(ButlerConversation, turn.conversation_id)
-                if turn
-                else None
-            )
-            user = session.get(User, user_id) if turn else None
-            user_message = (
-                session.get(ButlerMessage, turn.user_message_id)
-                if turn
-                else None
-            )
-            if (
-                not turn
-                or turn.status != "running"
-                or not conversation
-                or not user
-                or not user_message
-            ):
-                return
-            now = utc_now()
-            assistant_message = ButlerMessage(
-                id=new_id(),
-                conversation_id=conversation.id,
-                user_id=user.id,
-                role="assistant",
-                content=reply.content,
-                model_profile_id=profile_snapshot.id,
-                metadata_json=dumps_json(
-                    {
-                        "turn_id": turn.id,
-                        "turn_created_at": turn.created_at.isoformat(),
-                    }
-                ),
-                created_at=now,
-            )
-            generated_files = _store_butler_artifacts(
-                session=session,
-                user_id=user.id,
-                conversation_id=conversation.id,
-                message_id=assistant_message.id,
-                artifacts=reply.files,
-            )
-            primary_source = (
-                session.get(Source, primary_source_id)
-                if primary_source_id
-                else None
-            )
-            if primary_source and primary_source.user_id != user.id:
-                primary_source = None
-            created_events = _persist_butler_created_events(
-                session=session,
-                user_id=user.id,
-                specs=reply.created_events,
-                tags=tags_for_reply,
-                primary_source=primary_source,
-            )
-            created_notes = _persist_butler_note_operations(
-                session=session,
-                user_id=user.id,
-                specs=reply.created_notes,
-                updated=False,
-            )
-            updated_notes = _persist_butler_note_operations(
-                session=session,
-                user_id=user.id,
-                specs=reply.updated_notes,
-                updated=True,
-            )
-            combined_warnings = [*extra_warnings, *reply.warnings]
-            assistant_message.metadata_json = dumps_json(
-                {
-                    "engine": reply.engine,
-                    "tool_calls": reply.tool_calls,
-                    "warnings": combined_warnings,
-                    "files": [
-                        _read_butler_generated_file(item).model_dump(mode="json")
-                        for item in generated_files
-                    ],
-                    "created_events": [
-                        item.model_dump(mode="json") for item in created_events
-                    ],
-                    "created_notes": [
-                        item.model_dump(mode="json") for item in created_notes
-                    ],
-                    "updated_notes": [
-                        item.model_dump(mode="json") for item in updated_notes
-                    ],
-                    "turn_id": turn.id,
-                    "turn_created_at": turn.created_at.isoformat(),
-                }
-            )
-            turn.assistant_message_id = assistant_message.id
-            turn.status = "completed"
-            turn.error = ""
-            turn.completed_at = now
-            turn.updated_at = now
-            turn.lease_owner = None
-            turn.lease_expires_at = None
-            conversation.updated_at = now
-            session.add(assistant_message)
-            session.add(turn)
-            session.add(conversation)
-            _record_butler_change(
-                session,
-                user_id=user.id,
-                conversation_id=conversation.id,
-                kind="message",
-                entity_id=assistant_message.id,
-            )
-            _record_butler_change(
-                session,
-                user_id=user.id,
-                conversation_id=conversation.id,
-                kind="turn",
-                entity_id=turn.id,
-            )
-            _record_butler_change(
-                session,
-                user_id=user.id,
-                conversation_id=conversation.id,
-                kind="conversation",
-                entity_id=conversation.id,
-            )
-            session.commit()
-            if user.knowledge_auto_refine:
-                knowledge_note_ids = [
-                    note.id
-                    for note in [*created_notes, *updated_notes]
-                    if note.knowledge_enabled
-                ]
+        knowledge_note_ids = await asyncio.to_thread(
+            _persist_butler_turn_success,
+            turn_id=turn_id,
+            user_id=user_id,
+            profile_snapshot=profile_snapshot,
+            reply=reply,
+            extra_warnings=extra_warnings,
+            tags_for_reply=context["tags"],
+            primary_source_id=primary_source_id,
+        )
         if knowledge_note_ids:
             asyncio.create_task(
                 _refresh_knowledge_for_turn_notes(knowledge_note_ids, user_id)
@@ -2056,13 +2211,13 @@ async def stop_butler_turn_worker() -> None:
         await asyncio.gather(worker, return_exceptions=True)
 
 
-@app.post("/event-butler/conversations/{conversation_id}/messages", response_model=ButlerChatResponse)
-async def send_event_butler_message(
+def _enqueue_butler_message(
+    *,
+    session: Session,
+    user: User,
     conversation_id: str,
     payload: ButlerMessageCreate,
-    session: SessionDep,
-    user: CurrentUser,
-) -> ButlerChatResponse:
+) -> tuple[ButlerChatResponse, bool]:
     conversation = _require_butler_conversation(session, user.id, conversation_id)
     question = payload.content.strip()
     if not question:
@@ -2073,7 +2228,7 @@ async def send_event_butler_message(
     page_context = dict(payload.page_context or {})
     if payload.active_note_id:
         page_context["active_note_id"] = payload.active_note_id
-    response, created = _enqueue_butler_turn(
+    return _enqueue_butler_turn(
         session=session,
         user=user,
         conversation=conversation,
@@ -2083,156 +2238,13 @@ async def send_event_butler_message(
         client_turn_id=payload.client_turn_id,
         page_context=page_context or None,
     )
-    if created:
-        wake_butler_turn_worker()
-    if created and payload.client_turn_id is None:
-        return await _wait_for_butler_turn_response(
-            user_id=user.id,
-            turn_id=response.turn.id,
-        )
-    return response
 
 
-@app.post("/event-butler/conversations/{conversation_id}/messages/upload", response_model=ButlerChatResponse)
-async def send_event_butler_message_upload(
-    conversation_id: str,
-    session: SessionDep,
-    user: CurrentUser,
-    content: str = Form(default=""),
-    model_profile_id: Optional[str] = Form(default=None),
-    page_context: Optional[str] = Form(default=None),
-    client_turn_id: Optional[str] = Form(default=None),
-    files: list[UploadFile] = File(default=[]),
-) -> ButlerChatResponse:
-    conversation = _require_butler_conversation(session, user.id, conversation_id)
-    profile = get_default_profile(session, user.id, model_profile_id or None)
-    if not profile:
-        raise HTTPException(status_code=400, detail="没有可用的对话模型")
-    if client_turn_id:
-        normalized_client_turn_id = _normalize_butler_client_turn_id(client_turn_id)
-        existing = _find_existing_butler_turn(
-            session,
-            user_id=user.id,
-            conversation_id=conversation.id,
-            client_turn_id=normalized_client_turn_id,
-        )
-        if existing:
-            existing_conversation, existing_user_message = _load_butler_turn_bundle(
-                session,
-                user.id,
-                existing,
-            )
-            assistant = (
-                session.get(ButlerMessage, existing.assistant_message_id)
-                if existing.assistant_message_id
-                else None
-            )
-            return _butler_chat_response(
-                conversation=existing_conversation,
-                user_message=existing_user_message,
-                turn=existing,
-                assistant_message=assistant,
-            )
-
-    user_text = content.strip()
-    if not user_text and not files:
-        raise HTTPException(status_code=400, detail="请输入文字或上传图片/文档")
-    if len(files) > MAX_UPLOAD_FILES:
-        raise HTTPException(status_code=400, detail=f"最多上传 {MAX_UPLOAD_FILES} 个附件")
-
-    attachments: list[ButlerAttachmentRead] = []
-    total_upload_bytes = 0
-    written_paths: list[Path] = []
-    for upload in files:
-        filename = upload.filename or "attachment"
-        mime = (upload.content_type or "").lower()
-        is_image = mime.startswith("image/") or Path(filename).suffix.lower() in {
-            ".png",
-            ".jpg",
-            ".jpeg",
-            ".webp",
-            ".gif",
-            ".bmp",
-        }
-        remaining_bytes = MAX_BUTLER_UPLOAD_TOTAL_BYTES - total_upload_bytes
-        raw_bytes = await _read_upload_limited(
-            upload,
-            max_bytes=min(MAX_UPLOAD_FILE_BYTES, remaining_bytes),
-            label=f"附件「{filename}」",
-        )
-        total_upload_bytes += len(raw_bytes)
-        if not raw_bytes:
-            continue
-        destination = _upload_destination(filename, "butler-image.png" if is_image else "butler-doc")
-        await asyncio.to_thread(destination.write_bytes, raw_bytes)
-        written_paths.append(destination)
-        source = Source(
-            user_id=user.id,
-            type=SourceType.image if is_image else SourceType.document,
-            original_name=filename,
-            content_text="",
-            file_path=str(destination),
-            imported_at=utc_now(),
-            model_profile_id=profile.id,
-        )
-        session.add(source)
-        session.flush()
-        attachments.append(
-            ButlerAttachmentRead(
-                name=filename,
-                kind="image" if is_image else "document",
-                source_id=source.id,
-            )
-        )
-    if not user_text and not attachments:
-        for path in written_paths:
-            path.unlink(missing_ok=True)
-        raise HTTPException(status_code=400, detail="上传的附件为空")
-
-    display_question = user_text or (
-        f"发送了 {len(attachments)} 个附件，请帮我识别并创建相关待办事件"
-        if len(attachments) > 1
-        else f"发送了附件「{attachments[0].name}」，请帮我识别并创建相关待办事件"
-    )
-    parsed_page_context: dict[str, object] | None = None
-    if page_context:
-        try:
-            candidate = loads_json(page_context, {})
-            if isinstance(candidate, dict):
-                parsed_page_context = candidate
-        except Exception:
-            parsed_page_context = None
-    response, created = _enqueue_butler_turn(
-        session=session,
-        user=user,
-        conversation=conversation,
-        profile=profile,
-        display_question=display_question,
-        model_question=user_text,
-        client_turn_id=client_turn_id,
-        attachments=attachments,
-        page_context=parsed_page_context,
-        upload_mode=True,
-    )
-    if created:
-        wake_butler_turn_worker()
-    if created and not (client_turn_id or "").strip():
-        return await _wait_for_butler_turn_response(
-            user_id=user.id,
-            turn_id=response.turn.id,
-        )
-    return response
-
-
-@app.post(
-    "/event-butler/conversations/{conversation_id}/turns/{turn_id}/retry",
-    response_model=ButlerChatResponse,
-)
-async def retry_event_butler_turn(
+def _retry_butler_turn(
+    session: Session,
+    user: User,
     conversation_id: str,
     turn_id: str,
-    session: SessionDep,
-    user: CurrentUser,
 ) -> ButlerChatResponse:
     conversation = _require_butler_conversation(session, user.id, conversation_id)
     turn = session.get(ButlerTurn, turn_id)
@@ -2265,12 +2277,224 @@ async def retry_event_butler_turn(
     user_message = session.get(ButlerMessage, turn.user_message_id)
     if not user_message:
         raise HTTPException(status_code=404, detail="原始问题不存在")
-    wake_butler_turn_worker()
     return _butler_chat_response(
         conversation=conversation,
         user_message=user_message,
         turn=turn,
     )
+
+
+def _prepare_butler_upload_request(
+    session: Session,
+    user: User,
+    conversation_id: str,
+    model_profile_id: str | None,
+    client_turn_id: str | None,
+) -> tuple[ButlerConversation, ModelProfile, ButlerChatResponse | None]:
+    conversation = _require_butler_conversation(session, user.id, conversation_id)
+    profile = get_default_profile(session, user.id, model_profile_id or None)
+    if not profile:
+        raise HTTPException(status_code=400, detail="没有可用的对话模型")
+    if client_turn_id:
+        normalized_client_turn_id = _normalize_butler_client_turn_id(client_turn_id)
+        existing = _find_existing_butler_turn(
+            session,
+            user_id=user.id,
+            conversation_id=conversation.id,
+            client_turn_id=normalized_client_turn_id,
+        )
+        if existing:
+            existing_conversation, existing_user_message = _load_butler_turn_bundle(
+                session,
+                user.id,
+                existing,
+            )
+            assistant = (
+                session.get(ButlerMessage, existing.assistant_message_id)
+                if existing.assistant_message_id
+                else None
+            )
+            return (
+                conversation,
+                profile,
+                _butler_chat_response(
+                    conversation=existing_conversation,
+                    user_message=existing_user_message,
+                    turn=existing,
+                    assistant_message=assistant,
+                ),
+            )
+    return conversation, profile, None
+
+
+@app.post("/event-butler/conversations/{conversation_id}/messages", response_model=ButlerChatResponse)
+async def send_event_butler_message(
+    conversation_id: str,
+    payload: ButlerMessageCreate,
+    session: SessionDep,
+    user: CurrentUser,
+) -> ButlerChatResponse:
+    _enforce_ai_rate_limit(user.id)
+    response, created = await run_in_session_thread(
+        session,
+        _enqueue_butler_message,
+        session=session,
+        user=user,
+        conversation_id=conversation_id,
+        payload=payload,
+    )
+    if created:
+        wake_butler_turn_worker()
+    if created and payload.client_turn_id is None:
+        return await _wait_for_butler_turn_response(
+            user_id=user.id,
+            turn_id=response.turn.id,
+        )
+    return response
+
+
+@app.post("/event-butler/conversations/{conversation_id}/messages/upload", response_model=ButlerChatResponse)
+async def send_event_butler_message_upload(
+    conversation_id: str,
+    session: SessionDep,
+    user: CurrentUser,
+    content: str = Form(default=""),
+    model_profile_id: Optional[str] = Form(default=None),
+    page_context: Optional[str] = Form(default=None),
+    client_turn_id: Optional[str] = Form(default=None),
+    files: list[UploadFile] = File(default=[]),
+) -> ButlerChatResponse:
+    _enforce_ai_rate_limit(user.id)
+    conversation, profile, existing_response = await run_in_session_thread(
+        session,
+        _prepare_butler_upload_request,
+        session,
+        user,
+        conversation_id,
+        model_profile_id,
+        client_turn_id,
+    )
+    if existing_response is not None:
+        return existing_response
+
+    user_text = content.strip()
+    if not user_text and not files:
+        raise HTTPException(status_code=400, detail="请输入文字或上传图片/文档")
+    if len(files) > MAX_UPLOAD_FILES:
+        raise HTTPException(status_code=400, detail=f"最多上传 {MAX_UPLOAD_FILES} 个附件")
+
+    attachments: list[ButlerAttachmentRead] = []
+    total_upload_bytes = 0
+    written_paths: list[Path] = []
+    for upload in files:
+        filename = upload.filename or "attachment"
+        mime = (upload.content_type or "").lower()
+        is_image = mime.startswith("image/") or Path(filename).suffix.lower() in {
+            ".png",
+            ".jpg",
+            ".jpeg",
+            ".webp",
+            ".gif",
+            ".bmp",
+        }
+        remaining_bytes = MAX_BUTLER_UPLOAD_TOTAL_BYTES - total_upload_bytes
+        destination = _upload_destination(
+            filename,
+            "butler-image.png" if is_image else "butler-doc",
+        )
+        written_bytes = await _save_upload_limited(
+            upload,
+            destination,
+            max_bytes=min(MAX_UPLOAD_FILE_BYTES, remaining_bytes),
+            label=f"附件「{filename}」",
+        )
+        if not written_bytes:
+            destination.unlink(missing_ok=True)
+            continue
+        total_upload_bytes += written_bytes
+        written_paths.append(destination)
+        source_id = new_id()
+        source = Source(
+            id=source_id,
+            user_id=user.id,
+            type=SourceType.image if is_image else SourceType.document,
+            original_name=filename,
+            content_text="",
+            file_path=str(destination),
+            imported_at=utc_now(),
+            model_profile_id=profile.id,
+        )
+        session.add(source)
+        attachments.append(
+            ButlerAttachmentRead(
+                name=filename,
+                kind="image" if is_image else "document",
+                source_id=source_id,
+            )
+        )
+    if not user_text and not attachments:
+        for path in written_paths:
+            path.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail="上传的附件为空")
+
+    display_question = user_text or (
+        f"发送了 {len(attachments)} 个附件，请帮我识别并创建相关待办事件"
+        if len(attachments) > 1
+        else f"发送了附件「{attachments[0].name}」，请帮我识别并创建相关待办事件"
+    )
+    parsed_page_context: dict[str, object] | None = None
+    if page_context:
+        try:
+            candidate = loads_json(page_context, {})
+            if isinstance(candidate, dict):
+                parsed_page_context = candidate
+        except Exception:
+            parsed_page_context = None
+    response, created = await run_in_session_thread(
+        session,
+        _enqueue_butler_turn,
+        session=session,
+        user=user,
+        conversation=conversation,
+        profile=profile,
+        display_question=display_question,
+        model_question=user_text,
+        client_turn_id=client_turn_id,
+        attachments=attachments,
+        page_context=parsed_page_context,
+        upload_mode=True,
+    )
+    if created:
+        wake_butler_turn_worker()
+    if created and not (client_turn_id or "").strip():
+        return await _wait_for_butler_turn_response(
+            user_id=user.id,
+            turn_id=response.turn.id,
+        )
+    return response
+
+
+@app.post(
+    "/event-butler/conversations/{conversation_id}/turns/{turn_id}/retry",
+    response_model=ButlerChatResponse,
+)
+async def retry_event_butler_turn(
+    conversation_id: str,
+    turn_id: str,
+    session: SessionDep,
+    user: CurrentUser,
+) -> ButlerChatResponse:
+    _enforce_ai_rate_limit(user.id)
+    response = await run_in_session_thread(
+        session,
+        _retry_butler_turn,
+        session,
+        user,
+        conversation_id,
+        turn_id,
+    )
+    wake_butler_turn_worker()
+    return response
 
 
 @app.delete("/event-butler/conversations/{conversation_id}")
@@ -2759,25 +2983,38 @@ def list_notes(
     q: Optional[str] = None,
     limit: int = 200,
 ) -> list[NoteRead]:
+    query = (q or "").strip().casefold()
+    statement = select(Note).where(
+        Note.user_id == user.id,
+        Note.deleted_at == None,  # noqa: E711
+    )
+    if query:
+        pattern = f"%{query}%"
+        statement = statement.where(
+            or_(
+                col(Note.title).ilike(pattern),
+                col(Note.plain_text).ilike(pattern),
+            )
+        )
     notes = list(
         session.exec(
-            select(Note).where(Note.user_id == user.id, Note.deleted_at == None)  # noqa: E711
+            statement.order_by(col(Note.pinned).desc(), col(Note.updated_at).desc()).limit(
+                max(1, min(limit, 500))
+            )
         ).all()
     )
-    query = (q or "").strip().casefold()
-    if query:
-        notes = [
-            note
-            for note in notes
-            if query in note.title.casefold() or query in note.plain_text.casefold()
-        ]
-    notes.sort(key=lambda note: ensure_aware(note.updated_at), reverse=True)
-    notes.sort(key=lambda note: note.pinned, reverse=True)
-    cards = {
-        card.note_id: card
-        for card in session.exec(select(KnowledgeCard).where(KnowledgeCard.user_id == user.id)).all()
-    }
-    return [read_note(note, cards.get(note.id)) for note in notes[: max(1, min(limit, 500))]]
+    cards: dict[str, KnowledgeCard] = {}
+    if notes:
+        cards = {
+            card.note_id: card
+            for card in session.exec(
+                select(KnowledgeCard).where(
+                    KnowledgeCard.user_id == user.id,
+                    col(KnowledgeCard.note_id).in_([note.id for note in notes]),
+                )
+            ).all()
+        }
+    return [read_note(note, cards.get(note.id)) for note in notes]
 
 
 @app.post("/notes", response_model=NoteRead)
@@ -2941,27 +3178,32 @@ async def upload_note_asset(
     }
     if mime not in allowed_image_mimes:
         raise HTTPException(status_code=400, detail="笔记图片仅支持 PNG、JPEG、WebP、GIF 或 BMP")
-    raw = await _read_upload_limited(file, max_bytes=15 * 1024 * 1024, label=f"图片「{filename}」")
-    if not raw:
-        raise HTTPException(status_code=400, detail="图片内容为空")
     extension = allowed_image_mimes[mime]
     asset_id = new_id()
     access_token = secrets.token_urlsafe(24)
     NOTE_ASSET_DIR.mkdir(parents=True, exist_ok=True)
     destination = NOTE_ASSET_DIR / f"{asset_id}{extension}"
-    await asyncio.to_thread(destination.write_bytes, raw)
-    asset = NoteAsset(
-        id=asset_id,
+    size_bytes = await _save_upload_limited(
+        file,
+        destination,
+        max_bytes=15 * 1024 * 1024,
+        label=f"图片「{filename}」",
+    )
+    if not size_bytes:
+        destination.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail="图片内容为空")
+    asset = await run_in_session_thread(
+        session,
+        _create_note_asset_record,
+        session,
+        asset_id=asset_id,
         user_id=user.id,
         access_token=access_token,
         file_name=filename,
-        stored_path=str(destination),
+        destination=destination,
         mime_type=mime,
-        size_bytes=len(raw),
+        size_bytes=size_bytes,
     )
-    session.add(asset)
-    session.commit()
-    session.refresh(asset)
     return NoteAssetRead(
         id=asset.id,
         file_name=asset.file_name,
@@ -3012,6 +3254,7 @@ def rebuild_note_knowledge(
     session: SessionDep,
     user: CurrentUser,
 ) -> NoteRead:
+    _enforce_ai_rate_limit(user.id)
     note = _require_note(session, user.id, note_id)
     if not note.knowledge_enabled:
         raise HTTPException(status_code=400, detail="请先开启该笔记的知识库收录")
@@ -3101,7 +3344,12 @@ def update_model(profile_id: str, payload: ModelProfileUpdate, session: SessionD
 
 @app.post("/models/{profile_id}/test")
 async def test_model(profile_id: str, session: SessionDep, user: CurrentUser) -> dict[str, object]:
-    profile = session.get(ModelProfile, profile_id)
+    profile = await run_in_session_thread(
+        session,
+        session.get,
+        ModelProfile,
+        profile_id,
+    )
     if not profile or profile.user_id != user.id:
         raise HTTPException(status_code=404, detail="Model profile not found")
     request = ExtractTextRequest(
@@ -3113,15 +3361,26 @@ async def test_model(profile_id: str, session: SessionDep, user: CurrentUser) ->
     return {"ok": True, "drafts": response.drafts, "warnings": response.warnings}
 
 
-@app.post("/extract/text", response_model=ExtractResponse)
-async def extract_text(payload: ExtractTextRequest, session: SessionDep, user: CurrentUser) -> ExtractResponse:
-    source_time = payload.source_time or datetime.now(timezone.utc)
-    if payload.model_profile_id:
-        profile = session.get(ModelProfile, payload.model_profile_id)
-        if not profile or profile.user_id != user.id:
+def _resolve_extraction_profile(
+    session: Session,
+    user_id: str,
+    model_profile_id: str | None,
+) -> ModelProfile | None:
+    if model_profile_id:
+        selected = session.get(ModelProfile, model_profile_id)
+        if not selected or selected.user_id != user_id:
             raise HTTPException(status_code=404, detail="Model profile not found")
+    return get_default_profile(session, user_id, model_profile_id)
+
+
+def _create_text_source(
+    session: Session,
+    user_id: str,
+    payload: ExtractTextRequest,
+    source_time: datetime,
+) -> Source:
     source = Source(
-        user_id=user.id,
+        user_id=user_id,
         type=SourceType.text,
         original_name=payload.source_name,
         content_text=payload.content,
@@ -3131,33 +3390,38 @@ async def extract_text(payload: ExtractTextRequest, session: SessionDep, user: C
     session.add(source)
     session.commit()
     session.refresh(source)
+    return source
 
-    drafts, raw_output, fallback_used, warnings = await extract_events_with_llm(
-        payload.content,
-        source_time,
-        session,
-        user.id,
-        payload.model_profile_id,
-    )
-    _match_tags(drafts, session, user.id)
 
+def _record_text_extraction(
+    session: Session,
+    *,
+    user_id: str,
+    source: Source,
+    source_time: datetime,
+    drafts: list,
+    raw_output: str,
+    fallback_used: bool,
+    create_events: bool,
+) -> list[EventRead]:
+    _match_tags(drafts, session, user_id)
+    method = ExtractionMethod.rule_based if fallback_used else ExtractionMethod.text_llm
     job = ExtractionJob(
         source_id=source.id,
-        method=ExtractionMethod.rule_based if fallback_used else ExtractionMethod.text_llm,
+        method=method,
         raw_output=raw_output,
     )
     session.add(job)
     session.commit()
-
     created_events: list[EventRead] = []
-    if payload.create_events:
+    if create_events:
         for draft in drafts:
             if not draft.can_create or not draft.deadline_at:
                 continue
             confidence_values = list(draft.confidence.values())
             confidence = sum(confidence_values) / len(confidence_values) if confidence_values else 0.5
             event = Event(
-                user_id=user.id,
+                user_id=user_id,
                 title=draft.title,
                 issued_at=source_time,
                 deadline_at=draft.deadline_at,
@@ -3166,7 +3430,7 @@ async def extract_text(payload: ExtractTextRequest, session: SessionDep, user: C
                 tag_id=draft.matched_tag_id,
                 source_id=source.id,
                 confidence=confidence,
-                extraction_method=ExtractionMethod.rule_based if fallback_used else ExtractionMethod.text_llm,
+                extraction_method=method,
                 location=draft.location,
                 participants_json=dumps_json(draft.participants),
                 source_quote=_first_quote(draft),
@@ -3177,7 +3441,183 @@ async def extract_text(payload: ExtractTextRequest, session: SessionDep, user: C
             session.commit()
             session.refresh(event)
             created_events.append(_read_event_with_source(event, session))
+    return created_events
 
+
+def _record_image_extraction(
+    session: Session,
+    *,
+    user_id: str,
+    original_name: str,
+    ocr_text: str,
+    destination: Path,
+    source_time: datetime,
+    profile_id: str | None,
+    method: ExtractionMethod,
+    drafts: list,
+    raw_output: str,
+    create_events: bool,
+) -> tuple[Source, list[EventRead]]:
+    source = Source(
+        user_id=user_id,
+        type=SourceType.image,
+        original_name=original_name,
+        content_text=ocr_text,
+        file_path=str(destination),
+        imported_at=source_time,
+        model_profile_id=profile_id,
+    )
+    session.add(source)
+    session.commit()
+    session.refresh(source)
+    if method == ExtractionMethod.ocr_then_llm and not ocr_text.strip():
+        return source, []
+    _match_tags(drafts, session, user_id)
+    job = ExtractionJob(
+        source_id=source.id,
+        method=method,
+        raw_output=raw_output or "",
+    )
+    session.add(job)
+    session.commit()
+    created_events: list[EventRead] = []
+    if create_events:
+        for draft in drafts:
+            if not draft.can_create or not draft.deadline_at:
+                continue
+            confidence_values = list(draft.confidence.values())
+            confidence = sum(confidence_values) / len(confidence_values) if confidence_values else 0.5
+            event = Event(
+                user_id=user_id,
+                title=draft.title,
+                issued_at=source_time,
+                deadline_at=draft.deadline_at,
+                start_at=draft.start_at or source_time,
+                priority=draft.priority,
+                tag_id=draft.matched_tag_id,
+                source_id=source.id,
+                confidence=confidence,
+                extraction_method=method,
+                location=draft.location,
+                participants_json=dumps_json(draft.participants),
+                source_quote=_first_quote(draft) or (ocr_text[:300] if ocr_text else None),
+                warnings_json=dumps_json(draft.warnings),
+                notes=draft.notes,
+            )
+            session.add(event)
+            session.commit()
+            session.refresh(event)
+            created_events.append(_read_event_with_source(event, session))
+    return source, created_events
+
+
+def _create_audio_source(
+    session: Session,
+    *,
+    user_id: str,
+    original_name: str,
+    transcript: str,
+    destination: Path,
+    profile_id: str | None,
+) -> Source:
+    source = Source(
+        user_id=user_id,
+        type=SourceType.audio,
+        original_name=original_name,
+        content_text=transcript,
+        transcript=transcript,
+        file_path=str(destination),
+        imported_at=datetime.now(timezone.utc),
+        model_profile_id=profile_id,
+    )
+    session.add(source)
+    session.commit()
+    session.refresh(source)
+    return source
+
+
+def _attach_document_source(
+    session: Session,
+    source_id: str,
+    destination: Path,
+) -> Source | None:
+    source_model = session.get(Source, source_id)
+    if source_model:
+        source_model.type = SourceType.document
+        source_model.file_path = str(destination)
+        session.add(source_model)
+        session.commit()
+        session.refresh(source_model)
+    return source_model
+
+
+def _create_note_asset_record(
+    session: Session,
+    *,
+    asset_id: str,
+    user_id: str,
+    access_token: str,
+    file_name: str,
+    destination: Path,
+    mime_type: str,
+    size_bytes: int,
+) -> NoteAsset:
+    asset = NoteAsset(
+        id=asset_id,
+        user_id=user_id,
+        access_token=access_token,
+        file_name=file_name,
+        stored_path=str(destination),
+        mime_type=mime_type,
+        size_bytes=size_bytes,
+    )
+    session.add(asset)
+    session.commit()
+    session.refresh(asset)
+    return asset
+
+
+@app.post("/extract/text", response_model=ExtractResponse)
+async def extract_text(payload: ExtractTextRequest, session: SessionDep, user: CurrentUser) -> ExtractResponse:
+    _enforce_ai_rate_limit(user.id)
+    source_time = payload.source_time or datetime.now(timezone.utc)
+    profile = await run_in_session_thread(
+        session,
+        _resolve_extraction_profile,
+        session,
+        user.id,
+        payload.model_profile_id,
+    )
+    source = await run_in_session_thread(
+        session,
+        _create_text_source,
+        session,
+        user.id,
+        payload,
+        source_time,
+    )
+    if profile and profile.api_key:
+        drafts, raw_output, fallback_used, warnings = await extract_events_with_profile(
+            payload.content,
+            source_time,
+            profile,
+        )
+    else:
+        drafts = rule_based_extract(payload.content, source_time)
+        raw_output, fallback_used = "", True
+        warnings = ["未配置模型 API Key，已使用本地规则解析作为 fallback。"]
+    created_events = await run_in_session_thread(
+        session,
+        _record_text_extraction,
+        session,
+        user_id=user.id,
+        source=source,
+        source_time=source_time,
+        drafts=drafts,
+        raw_output=raw_output,
+        fallback_used=fallback_used,
+        create_events=payload.create_events,
+    )
     return ExtractResponse(
         source=read_source(source),
         method=ExtractionMethod.rule_based if fallback_used else ExtractionMethod.text_llm,
@@ -3198,8 +3638,12 @@ async def extract_document(
     create_events: bool = False,
 ) -> ExtractResponse:
     destination = _upload_destination(file.filename, "uploaded-document")
-    content = await _read_upload_limited(file, max_bytes=MAX_UPLOAD_FILE_BYTES, label="文档")
-    await asyncio.to_thread(destination.write_bytes, content)
+    await _save_upload_limited(
+        file,
+        destination,
+        max_bytes=MAX_UPLOAD_FILE_BYTES,
+        label="文档",
+    )
     try:
         text = await asyncio.to_thread(extract_text_from_file, destination)
     except Exception as exc:
@@ -3213,13 +3657,14 @@ async def extract_document(
         create_events=create_events,
     )
     response = await extract_text(request, session, user)
-    source_model = session.get(Source, response.source.id)
+    source_model = await run_in_session_thread(
+        session,
+        _attach_document_source,
+        session,
+        response.source.id,
+        destination,
+    )
     if source_model:
-        source_model.type = SourceType.document
-        source_model.file_path = str(destination)
-        session.add(source_model)
-        session.commit()
-        session.refresh(source_model)
         response.source = read_source(source_model)
     return response
 
@@ -3232,113 +3677,80 @@ async def extract_image(
     model_profile_id: Optional[str] = None,
     create_events: bool = False,
 ) -> ExtractResponse:
-    if model_profile_id:
-        selected_profile = session.get(ModelProfile, model_profile_id)
-        if not selected_profile or selected_profile.user_id != user.id:
-            raise HTTPException(status_code=404, detail="Model profile not found")
-    profile = get_default_profile(session, user.id, model_profile_id)
+    _enforce_ai_rate_limit(user.id)
+    profile = await run_in_session_thread(
+        session,
+        _resolve_extraction_profile,
+        session,
+        user.id,
+        model_profile_id,
+    )
     destination = _upload_destination(file.filename, "pasted-image.png")
-    content = await _read_upload_limited(file, max_bytes=MAX_UPLOAD_FILE_BYTES, label="图片")
-    await asyncio.to_thread(destination.write_bytes, content)
+    await _save_upload_limited(
+        file,
+        destination,
+        max_bytes=MAX_UPLOAD_FILE_BYTES,
+        label="图片",
+    )
     source_time = datetime.now(timezone.utc)
     use_native_vision = bool(profile and profile.supports_vision and not profile.use_ocr)
     ocr_text = ""
     if use_native_vision:
         method = ExtractionMethod.vision_llm
-        drafts, raw_output, fallback_used, warnings = await extract_events_from_image_with_llm(
+        content = await asyncio.to_thread(destination.read_bytes)
+        drafts, raw_output, fallback_used, warnings = await extract_events_from_image_with_profile(
             content,
             file.content_type or "image/jpeg",
             source_time,
-            session,
-            user.id,
-            profile.id if profile else None,
+            profile,
         )
     else:
         method = ExtractionMethod.ocr_then_llm
         ocr_text, ocr_warnings = await extract_text_from_image(destination)
         warnings = list(ocr_warnings)
         if ocr_text.strip():
-            drafts, raw_output, fallback_used, llm_warnings = await extract_events_with_llm(
-                ocr_text,
-                source_time,
-                session,
-                user.id,
-                profile.id if profile else None,
-            )
+            if profile and profile.api_key:
+                drafts, raw_output, fallback_used, llm_warnings = await extract_events_with_profile(
+                    ocr_text,
+                    source_time,
+                    profile,
+                )
+            else:
+                drafts = rule_based_extract(ocr_text, source_time)
+                raw_output, fallback_used = "", True
+                llm_warnings = ["未配置模型 API Key，已使用本地规则解析作为 fallback。"]
             warnings.extend(llm_warnings)
         else:
             drafts, raw_output, fallback_used = [], "", True
 
-    source = Source(
+    source, created_events = await run_in_session_thread(
+        session,
+        _record_image_extraction,
+        session,
         user_id=user.id,
-        type=SourceType.image,
         original_name=file.filename or "Pasted screenshot",
-        content_text=ocr_text,
-        file_path=str(destination),
-        imported_at=source_time,
-        model_profile_id=profile.id if profile else None,
+        ocr_text=ocr_text,
+        destination=destination,
+        source_time=source_time,
+        profile_id=profile.id if profile else None,
+        method=method,
+        drafts=drafts,
+        raw_output=raw_output,
+        create_events=create_events,
     )
-    session.add(source)
-    session.commit()
-    session.refresh(source)
-
     if method == ExtractionMethod.ocr_then_llm and not ocr_text.strip():
         warnings.append("图片已保存到来源证据，但没有识别到可解析的文字。")
-        return ExtractResponse(
-            source=read_source(source),
-            method=method,
-            drafts=[],
-            created_events=[],
-            raw_output=None,
-            fallback_used=True,
-            warnings=warnings,
-        )
-
-    _match_tags(drafts, session, user.id)
-
-    job = ExtractionJob(
-        source_id=source.id,
-        method=method,
-        raw_output=raw_output or "",
-    )
-    session.add(job)
-    session.commit()
-
-    created_events: list[EventRead] = []
-    if create_events:
-        for draft in drafts:
-            if not draft.can_create or not draft.deadline_at:
-                continue
-            confidence_values = list(draft.confidence.values())
-            confidence = sum(confidence_values) / len(confidence_values) if confidence_values else 0.5
-            event = Event(
-                user_id=user.id,
-                title=draft.title,
-                issued_at=source_time,
-                deadline_at=draft.deadline_at,
-                start_at=draft.start_at or source_time,
-                priority=draft.priority,
-                tag_id=draft.matched_tag_id,
-                source_id=source.id,
-                confidence=confidence,
-                extraction_method=method,
-                location=draft.location,
-                participants_json=dumps_json(draft.participants),
-                source_quote=_first_quote(draft) or (ocr_text[:300] if ocr_text else None),
-                warnings_json=dumps_json(draft.warnings),
-                notes=draft.notes,
-            )
-            session.add(event)
-            session.commit()
-            session.refresh(event)
-            created_events.append(_read_event_with_source(event, session))
 
     return ExtractResponse(
         source=read_source(source),
         method=method,
         drafts=drafts,
         created_events=created_events,
-        raw_output=raw_output,
+        raw_output=(
+            None
+            if method == ExtractionMethod.ocr_then_llm and not ocr_text.strip()
+            else raw_output
+        ),
         fallback_used=fallback_used,
         warnings=warnings,
     )
@@ -3351,16 +3763,24 @@ async def transcribe_audio_upload(
     file: UploadFile = File(...),
     model_profile_id: Optional[str] = None,
 ) -> dict[str, object]:
-    if model_profile_id:
-        selected_profile = session.get(ModelProfile, model_profile_id)
-        if not selected_profile or selected_profile.user_id != user.id:
-            raise HTTPException(status_code=404, detail="Model profile not found")
-    profile = get_default_profile(session, user.id, model_profile_id)
+    _enforce_ai_rate_limit(user.id)
+    profile = await run_in_session_thread(
+        session,
+        _resolve_extraction_profile,
+        session,
+        user.id,
+        model_profile_id,
+    )
     destination = _upload_destination(file.filename, "voice.wav")
-    content = await _read_upload_limited(file, max_bytes=MAX_UPLOAD_FILE_BYTES, label="音频")
-    await asyncio.to_thread(destination.write_bytes, content)
+    await _save_upload_limited(
+        file,
+        destination,
+        max_bytes=MAX_UPLOAD_FILE_BYTES,
+        label="音频",
+    )
     use_native_audio = bool(profile and profile.supports_audio and not profile.use_asr)
     if use_native_audio:
+        content = await asyncio.to_thread(destination.read_bytes)
         transcript, warnings = await transcribe_audio_with_llm(
             content,
             Path(file.filename or "voice.wav").suffix,
@@ -3370,19 +3790,16 @@ async def transcribe_audio_upload(
     else:
         transcript, warnings = await transcribe_audio(destination)
         method = ExtractionMethod.asr_then_llm
-    source = Source(
+    source = await run_in_session_thread(
+        session,
+        _create_audio_source,
+        session,
         user_id=user.id,
-        type=SourceType.audio,
         original_name=file.filename or "Voice input",
-        content_text=transcript,
         transcript=transcript,
-        file_path=str(destination),
-        imported_at=datetime.now(timezone.utc),
-        model_profile_id=profile.id if profile else None,
+        destination=destination,
+        profile_id=profile.id if profile else None,
     )
-    session.add(source)
-    session.commit()
-    session.refresh(source)
     return {
         "source": read_source(source),
         "transcript": transcript,
@@ -3698,6 +4115,37 @@ def _upload_destination(filename: str | None, fallback: str) -> Path:
     if not safe_name:
         safe_name = fallback
     return UPLOAD_DIR / f"{datetime.now(timezone.utc).timestamp()}-{safe_name}"
+
+
+async def _save_upload_limited(
+    upload: UploadFile,
+    destination: Path,
+    *,
+    max_bytes: int,
+    label: str,
+) -> int:
+    if max_bytes <= 0:
+        raise HTTPException(status_code=413, detail=f"{label}超过上传大小限制")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    total = 0
+    try:
+        with destination.open("wb") as handle:
+            while True:
+                chunk = await upload.read(UPLOAD_READ_CHUNK_BYTES)
+                if not chunk:
+                    break
+                if total + len(chunk) > max_bytes:
+                    limit_mb = max_bytes / (1024 * 1024)
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"{label}超过 {limit_mb:g} MB 的大小限制",
+                    )
+                total += len(chunk)
+                handle.write(chunk)
+    except BaseException:
+        destination.unlink(missing_ok=True)
+        raise
+    return total
 
 
 async def _read_upload_limited(

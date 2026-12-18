@@ -13,9 +13,11 @@ from html.parser import HTMLParser
 from typing import Any
 
 import httpx
+from sqlalchemy import func
 from sqlmodel import Session, col, select
 
 from app.config import get_settings
+from app.db import run_in_session_thread
 from app.models import KnowledgeCard, KnowledgeChunk, Note, NoteRevision, User, utc_now
 from app.schemas import (
     KnowledgeCardRead,
@@ -31,6 +33,7 @@ from app.utils import dumps_json, ensure_aware, loads_json
 
 
 KNOWLEDGE_REFINE_DEBOUNCE_SECONDS = 30.0
+KNOWLEDGE_SEARCH_MAX_CHUNKS = 3000
 
 
 ALLOWED_TAGS = {
@@ -541,18 +544,25 @@ def read_card(card: KnowledgeCard, note: Note) -> KnowledgeCardRead:
 
 
 def knowledge_overview(session: Session, user_id: str) -> KnowledgeOverviewRead:
-    notes = list(
+    note_rows = list(
         session.exec(
-            select(Note).where(Note.user_id == user_id, Note.deleted_at == None)  # noqa: E711
+            select(Note.id, Note.title, Note.knowledge_enabled, Note.updated_at).where(
+                Note.user_id == user_id,
+                Note.deleted_at == None,  # noqa: E711
+            )
         ).all()
     )
-    note_map = {note.id: note for note in notes}
+    note_map = {note.id: note for note in note_rows}
     cards = list(
         session.exec(select(KnowledgeCard).where(KnowledgeCard.user_id == user_id)).all()
     )
     valid_cards = [card for card in cards if card.note_id in note_map and note_map[card.note_id].knowledge_enabled]
-    chunk_count = len(
-        session.exec(select(KnowledgeChunk).where(KnowledgeChunk.user_id == user_id)).all()
+    chunk_count = int(
+        session.exec(
+            select(func.count())
+            .select_from(KnowledgeChunk)
+            .where(KnowledgeChunk.user_id == user_id)
+        ).one()
     )
     topic_counts: Counter[str] = Counter()
     card_reads: list[KnowledgeCardRead] = []
@@ -563,7 +573,7 @@ def knowledge_overview(session: Session, user_id: str) -> KnowledgeOverviewRead:
             if isinstance(topic, str) and topic.strip():
                 topic_counts[topic.strip()] += 1
     return KnowledgeOverviewRead(
-        note_count=sum(1 for note in notes if note.knowledge_enabled),
+        note_count=sum(1 for note in note_rows if note.knowledge_enabled),
         chunk_count=chunk_count,
         topic_count=len(topic_counts),
         topics=[{"name": name, "count": count} for name, count in topic_counts.most_common(24)],
@@ -630,7 +640,7 @@ async def _embed_texts(
     return [[float(value) for value in vector] for vector in vectors]
 
 
-async def _embedding_profile(session: Session, user_id: str) -> tuple[Any | None, str]:
+def _embedding_profile(session: Session, user_id: str) -> tuple[Any | None, str]:
     settings = get_settings()
     profile = get_default_profile(session, user_id)
     if not profile:
@@ -640,14 +650,12 @@ async def _embedding_profile(session: Session, user_id: str) -> tuple[Any | None
 
 
 async def _generate_card_with_model(
-    session: Session,
+    profile: Any,
     note: Note,
     card: KnowledgeCard,
-    user_id: str,
     *,
     client: httpx.AsyncClient | None = None,
 ) -> None:
-    profile = get_default_profile(session, user_id)
     if not profile or not profile.api_key or not profile.supports_text:
         return
     prompt = (
@@ -692,7 +700,75 @@ async def _generate_card_with_model(
     card.status = "ready"
     card.error_message = None
     card.updated_at = utc_now()
-    session.add(card)
+
+
+def _load_note_refresh_context(
+    note_id: str,
+    user_id: str,
+    force: bool,
+) -> dict[str, Any] | None:
+    from app.db import engine
+
+    with Session(engine, expire_on_commit=False) as session:
+        user = session.get(User, user_id)
+        if not user or (not force and not user.knowledge_auto_refine):
+            return None
+        profile = get_default_profile(session, user_id)
+        if not profile or not profile.api_key or not profile.supports_text:
+            return None
+        note = session.get(Note, note_id)
+        if not note or note.user_id != user_id or note.deleted_at or not note.knowledge_enabled:
+            return None
+        card = session.exec(select(KnowledgeCard).where(KnowledgeCard.note_id == note.id)).first()
+        if not card:
+            card = refresh_note_knowledge_index(session, note)
+            if not card:
+                return None
+            session.commit()
+        content_hash = hashlib.sha256(
+            f"{note.title}\n{note.plain_text}".encode("utf-8")
+        ).hexdigest()
+        embed_profile, embed_model = _embedding_profile(session, user_id)
+        chunks = list(session.exec(select(KnowledgeChunk).where(KnowledgeChunk.note_id == note.id)).all())
+        return {
+            "profile": profile,
+            "embed_profile": embed_profile,
+            "embed_model": embed_model,
+            "note": note,
+            "card": card,
+            "content_hash": content_hash,
+            "missing_chunks": [chunk for chunk in chunks if not chunk.embedding_json],
+            "need_card": force or not (card.status == "ready" and card.source_hash == content_hash),
+        }
+
+
+def _save_chunk_embeddings(items: list[tuple[str, str]]) -> None:
+    if not items:
+        return
+    from app.db import engine
+
+    with Session(engine) as session:
+        for chunk_id, vector_json in items:
+            chunk = session.get(KnowledgeChunk, chunk_id)
+            if not chunk:
+                continue
+            chunk.embedding_json = vector_json
+            chunk.updated_at = utc_now()
+            session.add(chunk)
+        session.commit()
+
+
+def _save_knowledge_card_fields(card_id: str, fields: dict[str, Any]) -> None:
+    from app.db import engine
+
+    with Session(engine) as session:
+        card = session.get(KnowledgeCard, card_id)
+        if not card:
+            return
+        for key, value in fields.items():
+            setattr(card, key, value)
+        session.add(card)
+        session.commit()
 
 
 async def refresh_note_knowledge_with_ai(
@@ -701,67 +777,70 @@ async def refresh_note_knowledge_with_ai(
     *,
     force: bool = False,
 ) -> None:
-    from app.db import engine
-
-    with Session(engine) as probe:
-        user = probe.get(User, user_id)
-        if not user or (not force and not user.knowledge_auto_refine):
-            return
-        profile = get_default_profile(probe, user_id)
-        if not profile or not profile.api_key or not profile.supports_text:
-            return
-
-    with Session(engine) as session:
-        user = session.get(User, user_id)
-        if not user or (not force and not user.knowledge_auto_refine):
-            return
-        note = session.get(Note, note_id)
-        if not note or note.user_id != user_id or note.deleted_at or not note.knowledge_enabled:
-            return
-        card = session.exec(select(KnowledgeCard).where(KnowledgeCard.note_id == note.id)).first()
-        if not card:
-            card = refresh_note_knowledge_index(session, note)
-            if not card:
-                return
-        try:
-            content_hash = hashlib.sha256(
-                f"{note.title}\n{note.plain_text}".encode("utf-8")
-            ).hexdigest()
-            profile, model = await _embedding_profile(session, user_id)
-            chunks = list(session.exec(select(KnowledgeChunk).where(KnowledgeChunk.note_id == note.id)).all())
-            missing_embeddings = [chunk for chunk in chunks if not chunk.embedding_json]
-            async with httpx.AsyncClient() as client:
-                if profile and model and missing_embeddings:
-                    try:
-                        vectors = await _embed_texts(
-                            profile,
-                            model,
-                            [chunk.chunk_text for chunk in missing_embeddings],
-                            operation_id=f"knowledge:{note.id}:{content_hash[:12]}",
-                            client=client,
-                        )
-                        if len(vectors) == len(missing_embeddings):
-                            for chunk, vector in zip(missing_embeddings, vectors):
-                                chunk.embedding_json = json.dumps(vector, separators=(",", ":"))
-                                chunk.updated_at = utc_now()
-                                session.add(chunk)
-                    except Exception:
-                        pass
-                if force or not (card.status == "ready" and card.source_hash == content_hash):
-                    await _generate_card_with_model(
-                        session,
-                        note,
-                        card,
-                        user_id,
+    context = await asyncio.to_thread(
+        _load_note_refresh_context,
+        note_id,
+        user_id,
+        force,
+    )
+    if context is None:
+        return
+    note = context["note"]
+    card = context["card"]
+    profile = context["profile"]
+    embed_profile = context["embed_profile"]
+    embed_model = context["embed_model"]
+    content_hash = context["content_hash"]
+    missing_embeddings = context["missing_chunks"]
+    try:
+        async with httpx.AsyncClient() as client:
+            if embed_profile and embed_model and missing_embeddings:
+                try:
+                    vectors = await _embed_texts(
+                        embed_profile,
+                        embed_model,
+                        [chunk.chunk_text for chunk in missing_embeddings],
+                        operation_id=f"knowledge:{note.id}:{content_hash[:12]}",
                         client=client,
                     )
-            session.commit()
-        except Exception as exc:
-            card.status = "fallback"
-            card.error_message = str(exc)[:500]
-            card.updated_at = utc_now()
-            session.add(card)
-            session.commit()
+                    if len(vectors) == len(missing_embeddings):
+                        items = [
+                            (chunk.id, json.dumps(vector, separators=(",", ":")))
+                            for chunk, vector in zip(missing_embeddings, vectors)
+                        ]
+                        await asyncio.to_thread(_save_chunk_embeddings, items)
+                except Exception:
+                    pass
+            if context["need_card"]:
+                await _generate_card_with_model(
+                    profile,
+                    note,
+                    card,
+                    client=client,
+                )
+                await asyncio.to_thread(
+                    _save_knowledge_card_fields,
+                    card.id,
+                    {
+                        "summary": card.summary,
+                        "topics_json": card.topics_json,
+                        "keywords_json": card.keywords_json,
+                        "source_hash": card.source_hash,
+                        "status": card.status,
+                        "error_message": card.error_message,
+                        "updated_at": card.updated_at,
+                    },
+                )
+    except Exception as exc:
+        await asyncio.to_thread(
+            _save_knowledge_card_fields,
+            card.id,
+            {
+                "status": "fallback",
+                "error_message": str(exc)[:500],
+                "updated_at": utc_now(),
+            },
+        )
 
 
 def schedule_note_knowledge_refresh(
@@ -808,50 +887,106 @@ async def search_knowledge(
     snippet_limit = max(120, min(snippet_limit, 2000))
     if not clean_query:
         return KnowledgeSearchRead(query="", hits=[])
-    notes = {
-        note.id: note
-        for note in session.exec(
-            select(Note).where(Note.user_id == user_id, Note.deleted_at == None)  # noqa: E711
+
+    def load_and_score() -> tuple[
+        dict[str, Any],
+        list[KnowledgeChunk],
+        list[str],
+        list[tuple[float, KnowledgeChunk]],
+    ]:
+        note_rows = session.exec(
+            select(Note.id, Note.title, Note.updated_at).where(
+                Note.user_id == user_id,
+                Note.deleted_at == None,  # noqa: E711
+                Note.knowledge_enabled == True,  # noqa: E712
+            )
         ).all()
-    }
-    chunks = [
-        chunk
-        for chunk in session.exec(
-            select(KnowledgeChunk)
-            .where(KnowledgeChunk.user_id == user_id)
-            .order_by(col(KnowledgeChunk.updated_at).desc())
-        ).all()
-        if chunk.note_id in notes and notes[chunk.note_id].knowledge_enabled
-    ][:5000]
+        notes = {row.id: row for row in note_rows}
+        chunks = list(
+            session.exec(
+                select(KnowledgeChunk)
+                .join(Note, KnowledgeChunk.note_id == Note.id)
+                .where(
+                    KnowledgeChunk.user_id == user_id,
+                    Note.deleted_at == None,  # noqa: E711
+                    Note.knowledge_enabled == True,  # noqa: E712
+                )
+                .order_by(col(KnowledgeChunk.updated_at).desc())
+                .limit(KNOWLEDGE_SEARCH_MAX_CHUNKS)
+            ).all()
+        )
+        terms = _query_terms(clean_query)
+        lexical_rows: list[tuple[float, KnowledgeChunk]] = []
+        for chunk in chunks:
+            note = notes[chunk.note_id]
+            haystack = f"{note.title} {chunk.heading_path} {chunk.chunk_text}"
+            score = _lexical_score(clean_query, terms, haystack)
+            if score > 0:
+                lexical_rows.append((score, chunk))
+        lexical_rows.sort(key=lambda item: item[0], reverse=True)
+        return notes, chunks, terms, lexical_rows
+
+    notes, chunks, terms, lexical_rows = await run_in_session_thread(session, load_and_score)
     if not chunks:
         return KnowledgeSearchRead(query=clean_query, hits=[])
-    terms = _query_terms(clean_query)
-    lexical_rows: list[tuple[float, KnowledgeChunk]] = []
-    for chunk in chunks:
-        note = notes[chunk.note_id]
-        haystack = f"{note.title} {chunk.heading_path} {chunk.chunk_text}"
-        score = _lexical_score(clean_query, terms, haystack)
-        if score > 0:
-            lexical_rows.append((score, chunk))
-    lexical_rows.sort(key=lambda item: item[0], reverse=True)
 
     vector_scores: dict[str, float] = {}
     if any(chunk.embedding_json for chunk in chunks):
         try:
-            profile, model = await _embedding_profile(session, user_id)
+            profile, model = await run_in_session_thread(
+                session,
+                _embedding_profile,
+                session,
+                user_id,
+            )
             if profile and model:
                 query_vector = (await _embed_texts(profile, model, [clean_query]))[0]
-                for chunk in chunks:
-                    if not chunk.embedding_json:
-                        continue
-                    try:
-                        vector = json.loads(chunk.embedding_json)
-                    except Exception:
-                        continue
-                    vector_scores[chunk.id] = _cosine(query_vector, vector)
+                vector_scores = await asyncio.to_thread(
+                    _vector_scores_for_chunks,
+                    chunks,
+                    query_vector,
+                )
         except Exception:
             vector_scores = {}
 
+    hits = await asyncio.to_thread(
+        _build_knowledge_hits,
+        notes,
+        chunks,
+        terms,
+        lexical_rows,
+        vector_scores,
+        limit,
+        snippet_limit,
+    )
+    return KnowledgeSearchRead(query=clean_query, hits=hits)
+
+
+def _vector_scores_for_chunks(
+    chunks: list[KnowledgeChunk],
+    query_vector: list[float],
+) -> dict[str, float]:
+    scores: dict[str, float] = {}
+    for chunk in chunks:
+        if not chunk.embedding_json:
+            continue
+        try:
+            vector = json.loads(chunk.embedding_json)
+        except Exception:
+            continue
+        scores[chunk.id] = _cosine(query_vector, vector)
+    return scores
+
+
+def _build_knowledge_hits(
+    notes: dict[str, Any],
+    chunks: list[KnowledgeChunk],
+    terms: list[str],
+    lexical_rows: list[tuple[float, KnowledgeChunk]],
+    vector_scores: dict[str, float],
+    limit: int,
+    snippet_limit: int,
+) -> list[KnowledgeSearchHit]:
     combined: dict[str, float] = {}
     for rank, (score, chunk) in enumerate(lexical_rows[:80], start=1):
         combined[chunk.id] = combined.get(chunk.id, 0.0) + 1.0 / (50 + rank)
@@ -861,7 +996,7 @@ async def search_knowledge(
         ):
             combined[chunk_id] = combined.get(chunk_id, 0.0) + 1.0 / (50 + rank)
     if not combined:
-        return KnowledgeSearchRead(query=clean_query, hits=[])
+        return []
     chunk_map = {chunk.id: chunk for chunk in chunks}
     hits: list[KnowledgeSearchHit] = []
     for chunk_id, score in sorted(combined.items(), key=lambda item: item[1], reverse=True)[:limit]:
@@ -884,4 +1019,4 @@ async def search_knowledge(
                 updated_at=ensure_aware(note.updated_at),
             )
         )
-    return KnowledgeSearchRead(query=clean_query, hits=hits)
+    return hits

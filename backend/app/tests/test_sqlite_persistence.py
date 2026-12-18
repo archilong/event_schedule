@@ -1,5 +1,7 @@
+import asyncio
 from contextlib import closing
 import sqlite3
+import time
 
 from sqlmodel import Session, SQLModel, create_engine
 
@@ -81,3 +83,34 @@ def test_sqlite_wal_keeps_reads_open_during_a_writer_and_snapshot_uses_live_wal(
     with closing(sqlite3.connect(snapshot_path)) as snapshot:
         values = {row[0] for row in snapshot.execute("SELECT value FROM sample")}
     assert values == {"pending", "in-wal"}
+
+
+def test_run_in_session_thread_does_not_block_event_loop(tmp_path):
+    engine = create_engine(
+        f"sqlite:///{tmp_path / 'thread-offload.db'}",
+        connect_args={"check_same_thread": False},
+    )
+    SQLModel.metadata.create_all(engine)
+    ticks = 0
+
+    async def scenario():
+        nonlocal ticks
+
+        async def ticker():
+            nonlocal ticks
+            for _ in range(5):
+                await asyncio.sleep(0.01)
+                ticks += 1
+
+        def slow_work():
+            time.sleep(0.05)
+            return "done"
+
+        with Session(engine) as session:
+            tick_task = asyncio.create_task(ticker())
+            result = await db.run_in_session_thread(session, slow_work)
+            await tick_task
+            return result
+
+    assert asyncio.run(scenario()) == "done"
+    assert ticks == 5

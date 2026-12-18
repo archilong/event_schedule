@@ -112,6 +112,20 @@ async def extract_events_from_image_with_llm(
     profile_id: str | None = None,
 ) -> tuple[list[ExtractedEventDraft], str, bool, list[str]]:
     profile = get_default_profile(session, user_id, profile_id)
+    return await extract_events_from_image_with_profile(
+        image_bytes,
+        mime_type,
+        source_time,
+        profile,
+    )
+
+
+async def extract_events_from_image_with_profile(
+    image_bytes: bytes,
+    mime_type: str,
+    source_time: datetime,
+    profile: ModelProfile | None,
+) -> tuple[list[ExtractedEventDraft], str, bool, list[str]]:
     if not profile or not profile.api_key:
         return [], "", True, ["未配置可用的图片识别模型 API Key。"]
     if not profile.supports_vision:
