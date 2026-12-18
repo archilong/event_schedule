@@ -7,6 +7,7 @@ import type {
   Tag,
 } from "./types";
 import type { BirthdayItem } from "./utils/birthdays";
+import type { AnniversaryItem } from "./utils/anniversaries";
 
 const DB_NAME = "event_schedule_offline_sync";
 const DB_VERSION = 1;
@@ -20,6 +21,7 @@ export interface LocalWorkspace {
   tags: Tag[];
   models: ModelProfile[];
   birthdays: BirthdayItem[];
+  anniversaries: AnniversaryItem[];
   stats: Stats | null;
   notes: NoteItem[];
   notesLoaded: boolean;
@@ -40,6 +42,9 @@ export type LocalMutation =
   | { kind: "birthday.create"; entity: BirthdayItem }
   | { kind: "birthday.update"; id: string; patch: Partial<BirthdayItem> }
   | { kind: "birthday.delete"; id: string }
+  | { kind: "anniversary.create"; entity: AnniversaryItem }
+  | { kind: "anniversary.update"; id: string; patch: Partial<AnniversaryItem> }
+  | { kind: "anniversary.delete"; id: string }
   | { kind: "tag.create"; entity: Tag }
   | { kind: "tag.update"; id: string; patch: Partial<Tag> }
   | { kind: "tag.delete"; id: string }
@@ -68,6 +73,7 @@ export interface ConflictSummary {
   events: number;
   tags: number;
   birthdays: number;
+  anniversaries: number;
   notes: number;
   pending: number;
 }
@@ -149,6 +155,7 @@ export function createEmptyWorkspace(): LocalWorkspace {
     tags: [],
     models: [],
     birthdays: [],
+    anniversaries: [],
     stats: null,
     notes: [],
     notesLoaded: false,
@@ -167,6 +174,7 @@ function normalizeWorkspace(value: Partial<LocalWorkspace> | null | undefined): 
     tags: value.tags,
     models: Array.isArray(value.models) ? value.models : [],
     birthdays: Array.isArray(value.birthdays) ? value.birthdays : [],
+    anniversaries: Array.isArray(value.anniversaries) ? value.anniversaries : [],
     stats: value.stats ?? null,
     notes: Array.isArray(value.notes) ? value.notes : [],
     notesLoaded: Boolean(value.notesLoaded),
@@ -289,6 +297,7 @@ export function mergeServerWorkspaceData(
     tags?: Tag[];
     notes?: NoteItem[];
     birthdays?: BirthdayItem[];
+    anniversaries?: AnniversaryItem[];
     models?: ModelProfile[];
     preferences?: Record<string, unknown>;
   },
@@ -326,6 +335,15 @@ export function mergeServerWorkspaceData(
           || mutation.kind === "birthday.delete")
         .map((mutation) => mutation.kind === "birthday.create" ? mutation.entity.id : mutation.id),
     );
+    const pendingAnniversaryIds = new Set(
+      currentMeta.queue
+        .map((entry) => entry.mutation)
+        .filter((mutation): mutation is Extract<LocalMutation, { kind: "anniversary.create" | "anniversary.update" | "anniversary.delete" }> =>
+          mutation.kind === "anniversary.create"
+          || mutation.kind === "anniversary.update"
+          || mutation.kind === "anniversary.delete")
+        .map((mutation) => mutation.kind === "anniversary.create" ? mutation.entity.id : mutation.id),
+    );
     const pendingModelIds = new Set(
       currentMeta.queue
         .map((entry) => entry.mutation)
@@ -349,6 +367,7 @@ export function mergeServerWorkspaceData(
       tags: [...current.tags],
       notes: [...current.notes],
       birthdays: [...current.birthdays],
+      anniversaries: [...current.anniversaries],
       models: [...current.models],
       preferences: { ...(current.preferences ?? {}) },
     };
@@ -381,6 +400,13 @@ export function mergeServerWorkspaceData(
         ...current.birthdays.filter((item) => !pendingBirthdayIds.has(item.id) && !remoteBirthdays.some((incoming) => incoming.id === item.id)),
       ];
     }
+    if (patch.anniversaries) {
+      const remoteAnniversaries = patch.anniversaries.filter((item) => !pendingAnniversaryIds.has(item.id));
+      next.anniversaries = [
+        ...remoteAnniversaries,
+        ...current.anniversaries.filter((item) => !pendingAnniversaryIds.has(item.id) && !remoteAnniversaries.some((incoming) => incoming.id === item.id)),
+      ];
+    }
     if (patch.models) {
       const remoteModels = patch.models.filter((model) => !pendingModelIds.has(model.id));
       const localOnly = current.models.filter((model) => (
@@ -406,6 +432,7 @@ export function isWorkspaceEmpty(workspace: LocalWorkspace | null | undefined) {
   return workspace.events.length === 0
     && workspace.tags.length === 0
     && workspace.birthdays.length === 0
+    && workspace.anniversaries.length === 0
     && workspace.notes.length === 0
     && !workspace.models.some((model) => !model.is_system && model.provider !== "limited_free")
     && Object.keys(workspace.preferences ?? {}).length === 0;
@@ -414,7 +441,8 @@ export function isWorkspaceEmpty(workspace: LocalWorkspace | null | undefined) {
 export function isSnapshotEmpty(snapshot: SyncSnapshot) {
   return snapshot.events.length === 0
     && snapshot.tags.length === 0
-    && snapshot.birthdays.length === 0
+    && (snapshot.birthdays?.length ?? 0) === 0
+    && (snapshot.anniversaries?.length ?? 0) === 0
     && snapshot.notes.length === 0;
 }
 
@@ -462,6 +490,15 @@ export function applyMutationToWorkspace(workspace: LocalWorkspace, mutation: Lo
       break;
     case "birthday.delete":
       next.birthdays = workspace.birthdays.filter((item) => item.id !== mutation.id);
+      break;
+    case "anniversary.create":
+      next.anniversaries = upsert(workspace.anniversaries, mutation.entity);
+      break;
+    case "anniversary.update":
+      next.anniversaries = replace(workspace.anniversaries, mutation.id, mutation.patch);
+      break;
+    case "anniversary.delete":
+      next.anniversaries = workspace.anniversaries.filter((item) => item.id !== mutation.id);
       break;
     case "tag.create":
       next.tags = upsert(workspace.tags, mutation.entity);
@@ -593,6 +630,21 @@ function comparableBirthday(item: BirthdayItem) {
   };
 }
 
+function comparableAnniversary(item: AnniversaryItem) {
+  return {
+    id: item.id,
+    name: item.name,
+    calendar_type: item.calendar_type,
+    anniversary_month: item.anniversary_month,
+    anniversary_day: item.anniversary_day,
+    anniversary_year: item.anniversary_year ?? null,
+    is_leap_month: Boolean(item.is_leap_month),
+    reminder_enabled: Boolean(item.reminder_enabled),
+    reminder_time: item.reminder_time || "10:00",
+    notes: item.notes || "",
+  };
+}
+
 function comparableNote(note: NoteItem) {
   return {
     id: note.id,
@@ -618,7 +670,8 @@ function comparableSnapshot(snapshot: SyncSnapshot) {
       source_id: event.source_id ?? null,
     }))),
     tags: sortById(snapshot.tags.map(comparableTag)),
-    birthdays: sortById(snapshot.birthdays.map(comparableBirthday)),
+    birthdays: sortById((snapshot.birthdays ?? []).map(comparableBirthday)),
+    anniversaries: sortById((snapshot.anniversaries ?? []).map(comparableAnniversary)),
     notes: sortById(snapshot.notes.map((note) => comparableNote({
       ...note,
       linked_event_id: note.linked_event_id && eventIds.has(note.linked_event_id) ? note.linked_event_id : null,
@@ -633,7 +686,8 @@ export function toSyncSnapshot(workspace: LocalWorkspace): SyncSnapshot {
   return {
     events: workspace.events,
     tags: workspace.tags,
-    birthdays: workspace.birthdays,
+    birthdays: workspace.birthdays ?? [],
+    anniversaries: workspace.anniversaries ?? [],
     notes: workspace.notes,
     preferences: {
       knowledge_auto_refine: workspace.preferences?.knowledge_auto_refine !== false,
@@ -670,7 +724,8 @@ export function workspaceFromRemote(
     updatedAt: Date.now(),
     events: remote.events,
     tags: remote.tags,
-    birthdays: remote.birthdays,
+    birthdays: remote.birthdays ?? [],
+    anniversaries: remote.anniversaries ?? [],
     notes: remote.notes,
     notesLoaded: true,
     stats: calculateStats(remote.events),
@@ -690,6 +745,7 @@ function comparableSnapshotParts(snapshot: SyncSnapshot) {
     events: Array<{ id: string }>;
     tags: Array<{ id: string }>;
     birthdays: Array<{ id: string }>;
+    anniversaries: Array<{ id: string }>;
     notes: Array<{ id: string }>;
     preferences: { knowledge_auto_refine: boolean };
   };
@@ -708,6 +764,7 @@ function snapshotIsSubset(left: SyncSnapshot, right: SyncSnapshot) {
   return containsAll(leftParts.events, rightParts.events)
     && containsAll(leftParts.tags, rightParts.tags)
     && containsAll(leftParts.birthdays, rightParts.birthdays)
+    && containsAll(leftParts.anniversaries, rightParts.anniversaries)
     && containsAll(leftParts.notes, rightParts.notes);
 }
 
@@ -731,6 +788,7 @@ export interface WorkspaceDiffSummary {
   events: WorkspaceDiffBucket;
   tags: WorkspaceDiffBucket;
   birthdays: WorkspaceDiffBucket;
+  anniversaries: WorkspaceDiffBucket;
   notes: WorkspaceDiffBucket;
 }
 
@@ -739,6 +797,7 @@ export function workspaceDiffSummary(workspace: LocalWorkspace, remote: SyncSnap
     events: Array<{ id: string }>;
     tags: Array<{ id: string }>;
     birthdays: Array<{ id: string }>;
+    anniversaries: Array<{ id: string }>;
     notes: Array<{ id: string }>;
   };
   const remoteComparable = comparableSnapshot(remote) as unknown as typeof localComparable;
@@ -768,6 +827,7 @@ export function workspaceDiffSummary(workspace: LocalWorkspace, remote: SyncSnap
     events: compareBucket(localComparable.events, remoteComparable.events),
     tags: compareBucket(localComparable.tags, remoteComparable.tags),
     birthdays: compareBucket(localComparable.birthdays, remoteComparable.birthdays),
+    anniversaries: compareBucket(localComparable.anniversaries, remoteComparable.anniversaries),
     notes: compareBucket(localComparable.notes, remoteComparable.notes),
   };
 }
@@ -804,6 +864,7 @@ export async function restoreFromRemoteSnapshot(
     const pendingNoteIds = pendingIdsFor(meta, ["note.create", "note.update", "note.delete"]);
     const pendingTagIds = pendingIdsFor(meta, ["tag.create", "tag.update", "tag.delete"]);
     const pendingBirthdayIds = pendingIdsFor(meta, ["birthday.create", "birthday.update", "birthday.delete"]);
+    const pendingAnniversaryIds = pendingIdsFor(meta, ["anniversary.create", "anniversary.update", "anniversary.delete"]);
     const pendingPreference = meta.queue.some((entry) => entry.mutation.kind === "preference.update");
     const next: LocalWorkspace = {
       ...current,
@@ -819,7 +880,11 @@ export async function restoreFromRemoteSnapshot(
       ],
       birthdays: [
         ...current.birthdays.filter((item) => pendingBirthdayIds.has(item.id)),
-        ...remote.birthdays.filter((item) => !pendingBirthdayIds.has(item.id)),
+        ...(remote.birthdays ?? []).filter((item) => !pendingBirthdayIds.has(item.id)),
+      ],
+      anniversaries: [
+        ...current.anniversaries.filter((item) => pendingAnniversaryIds.has(item.id)),
+        ...(remote.anniversaries ?? []).filter((item) => !pendingAnniversaryIds.has(item.id)),
       ],
       notes: [
         ...current.notes.filter((item) => pendingNoteIds.has(item.id)),

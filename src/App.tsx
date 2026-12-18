@@ -13,6 +13,7 @@ import {
   EyeOff,
   FileText,
   Gauge,
+  Heart,
   Image as ImageIcon,
   KeyRound,
   ListChecks,
@@ -68,6 +69,13 @@ import {
   type BirthdayItem,
   type BirthdayOccurrence,
 } from "./utils/birthdays";
+import {
+  anniversaryDateLabel,
+  anniversaryOccurrencesInYear,
+  upcomingAnniversaryOccurrences,
+  type AnniversaryItem,
+  type AnniversaryOccurrence,
+} from "./utils/anniversaries";
 import type { NotesPageAiBridge } from "./components/NotesModule";
 import type { ActiveNoteContext } from "./components/NotesModule";
 import type { EventsPageAiBridge } from "./components/EventsModule";
@@ -79,6 +87,7 @@ import {
   hydrateEventReminder,
   hydrateEventsReminders,
   isPermissionPromptDismissedToday,
+  normalizeEventItem,
   resolveDefaultModel,
   resolveEventReminderDate,
   saveLocalEventReminder,
@@ -98,11 +107,11 @@ type StatusFilter = "all" | "active" | "done" | "overdue";
 type EventQuickFilter = StatusFilter;
 type EventSortMode = "urgency" | "deadline" | "remaining" | "created";
 type ReminderRuleKey = "overdueDaily" | "todayAgendaDaily";
-type ScheduledReminderKind = "eventReminder" | "birthday" | ReminderRuleKey;
+type ScheduledReminderKind = "eventReminder" | "birthday" | "anniversary" | ReminderRuleKey;
 type ReminderRule = { enabled: boolean; days: number; time: string };
 type AlarmSettings = { enabled: boolean; sound: boolean; vibration: boolean };
 type ReminderSettings = Record<ReminderRuleKey, ReminderRule> & { alarm: AlarmSettings };
-type BootstrapCache = { events: EventItem[]; tags: Tag[]; models: ModelProfile[]; stats: Stats | null; birthdays?: BirthdayItem[]; cachedAt: string };
+type BootstrapCache = { events: EventItem[]; tags: Tag[]; models: ModelProfile[]; stats: Stats | null; birthdays?: BirthdayItem[]; anniversaries?: AnniversaryItem[]; cachedAt: string };
 type EventNameModalState = { title: string; events: EventItem[] };
 type AlarmOverlayState = { title: string; body: string; eventTitles: string[] };
 type NativePermissionStatus = {
@@ -520,10 +529,11 @@ function App() {
   });
   const [settingsSection, setSettingsSection] = useState<SettingsSection>(null);
   const [focusPermissionsToken, setFocusPermissionsToken] = useState(0);
-  const [events, setEvents] = useState<EventItem[]>(() => initialLocalWorkspace?.events ?? initialBootstrapCache?.events ?? []);
+  const [events, setEvents] = useState<EventItem[]>(() => hydrateEventsReminders(initialLocalWorkspace?.events ?? initialBootstrapCache?.events ?? []));
   const [tags, setTags] = useState<Tag[]>(() => initialLocalWorkspace?.tags ?? initialBootstrapCache?.tags ?? []);
   const [models, setModels] = useState<ModelProfile[]>(() => initialLocalWorkspace?.models ?? initialBootstrapCache?.models ?? []);
   const [birthdays, setBirthdays] = useState<BirthdayItem[]>(() => initialLocalWorkspace?.birthdays ?? initialBootstrapCache?.birthdays ?? []);
+  const [anniversaries, setAnniversaries] = useState<AnniversaryItem[]>(() => initialLocalWorkspace?.anniversaries ?? initialBootstrapCache?.anniversaries ?? []);
   const [stats, setStats] = useState<Stats | null>(() => initialLocalWorkspace?.stats ?? initialBootstrapCache?.stats ?? null);
   const [selectedEvent, setSelectedEvent] = useState<EventItem | null>(null);
   const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null);
@@ -553,6 +563,7 @@ function App() {
   const tagsRef = useRef(tags);
   const modelsRef = useRef(models);
   const birthdaysRef = useRef(birthdays);
+  const anniversariesRef = useRef(anniversaries);
   const statsRef = useRef(stats);
   const refreshRetryTimerRef = useRef<number | null>(null);
   const refreshRetryDelayRef = useRef(8_000);
@@ -568,6 +579,7 @@ function App() {
   tagsRef.current = tags;
   modelsRef.current = models;
   birthdaysRef.current = birthdays;
+  anniversariesRef.current = anniversaries;
   statsRef.current = stats;
 
   const activeUpdatePrompt = updatePrompt ?? launchUpdatePrompt;
@@ -635,6 +647,7 @@ function App() {
     events: EventItem[];
     tags: Tag[];
     birthdays: BirthdayItem[];
+    anniversaries: AnniversaryItem[];
     models: ModelProfile[];
     stats: Stats | null;
   }) => {
@@ -642,6 +655,7 @@ function App() {
     setEvents(hydratedEvents);
     setTags(workspace.tags);
     setBirthdays(workspace.birthdays);
+    setAnniversaries(workspace.anniversaries);
     setModels(workspace.models);
     setStats(workspace.stats);
     setSelectedEvent((current) => current ? hydratedEvents.find((event) => event.id === current.id) ?? null : null);
@@ -687,6 +701,7 @@ function App() {
       formatWorkspaceDiffLine("笔记", "篇", changes.notes),
       formatWorkspaceDiffLine("标签", "个", changes.tags),
       formatWorkspaceDiffLine("生日", "条", changes.birthdays),
+      formatWorkspaceDiffLine("纪念日", "条", changes.anniversaries),
     ].join("\n");
     const remotePreference = remote.preferences?.knowledge_auto_refine !== false;
     const localPreference = localWorkspace.preferences?.knowledge_auto_refine !== false;
@@ -763,6 +778,7 @@ function App() {
       setTags([]);
       setModels([]);
       setBirthdays([]);
+      setAnniversaries([]);
       setStats(null);
       setSelectedEvent(null);
       setEventNameModal(null);
@@ -779,6 +795,7 @@ function App() {
         await mergeServerWorkspaceData(authUser.id, {
           tags: bootstrap.tags,
           birthdays: bootstrap.birthdays,
+          anniversaries: bootstrap.anniversaries ?? [],
           models: bootstrap.models,
         });
         writeBootstrapCache(authUser.id, { ...bootstrap, events: hydratedEvents });
@@ -791,14 +808,15 @@ function App() {
           return;
         }
       }
-      const [eventResult, tagResult, statResult, modelResult, birthdayResult] = await Promise.allSettled([
+      const [eventResult, tagResult, statResult, modelResult, birthdayResult, anniversaryResult] = await Promise.allSettled([
         api.events("?sort=urgency"),
         api.tags(),
         api.stats(),
         api.models(),
         api.birthdays(),
+        api.anniversaries(),
       ]);
-      const authFailure = [eventResult, tagResult, statResult, modelResult, birthdayResult]
+      const authFailure = [eventResult, tagResult, statResult, modelResult, birthdayResult, anniversaryResult]
         .some((result) => result.status === "rejected" && isAuthError(result.reason));
       if (authFailure) {
         clearAuthState();
@@ -814,15 +832,17 @@ function App() {
         const nextStats = statResult.status === "fulfilled" ? statResult.value : statsRef.current;
         const nextModels = modelResult.status === "fulfilled" ? modelResult.value : modelsRef.current;
         const nextBirthdays = birthdayResult.status === "fulfilled" ? birthdayResult.value : birthdaysRef.current;
+        const nextAnniversaries = anniversaryResult.status === "fulfilled" ? anniversaryResult.value : anniversariesRef.current;
         if (eventResult.status === "fulfilled") {
           await mergeServerWorkspaceData(authUser.id, { events: nextEvents });
         }
         await mergeServerWorkspaceData(authUser.id, {
           tags: tagResult.status === "fulfilled" ? tagResult.value : undefined,
           birthdays: birthdayResult.status === "fulfilled" ? birthdayResult.value : undefined,
+          anniversaries: anniversaryResult.status === "fulfilled" ? anniversaryResult.value : undefined,
           models: nextModels,
         });
-        writeBootstrapCache(authUser.id, { events: nextEvents, tags: nextTags, models: nextModels, stats: nextStats, birthdays: nextBirthdays });
+        writeBootstrapCache(authUser.id, { events: nextEvents, tags: nextTags, models: nextModels, stats: nextStats, birthdays: nextBirthdays, anniversaries: nextAnniversaries });
         clearRefreshRetry();
         refreshRetryDelayRef.current = 4_000;
       } else {
@@ -893,6 +913,7 @@ function App() {
           setTags(local.tags);
           setModels(local.models);
           setBirthdays(local.birthdays);
+          setAnniversaries(local.anniversaries);
           setStats(local.stats);
         }
         try {
@@ -934,6 +955,7 @@ function App() {
               events: next.events,
               tags: next.tags,
               birthdays: next.birthdays,
+              anniversaries: next.anniversaries,
               notes: next.notes,
               models: next.models,
               preferences: next.preferences,
@@ -1133,11 +1155,21 @@ function App() {
         item.reminder_enabled,
         item.reminder_time,
       ]),
+      anniversaries: anniversaries.map((item) => [
+        item.id,
+        item.name,
+        item.calendar_type,
+        item.anniversary_month,
+        item.anniversary_day,
+        item.is_leap_month,
+        item.reminder_enabled,
+        item.reminder_time,
+      ]),
     });
     if (reminderScheduleKeyRef.current === scheduleKey) return;
     reminderScheduleKeyRef.current = scheduleKey;
-    void scheduleEventReminders(events, reminderSettings, birthdays);
-  }, [birthdays, events, reminderSettings]);
+    void scheduleEventReminders(events, reminderSettings, birthdays, anniversaries);
+  }, [anniversaries, birthdays, events, reminderSettings]);
 
   useEffect(() => {
     if (!isAndroidBuild || !Capacitor.isNativePlatform()) return undefined;
@@ -1403,6 +1435,8 @@ function App() {
           ? "个人知识库"
           : view === "notes" && activeNoteContext?.mode === "birthdays"
             ? "生日"
+            : view === "notes" && activeNoteContext?.mode === "anniversaries"
+              ? "纪念日"
           : labels[view],
       note: view === "notes" && activeNoteContext?.mode === "notes"
         ? activeNoteContext
@@ -1464,6 +1498,15 @@ function App() {
         visible_event_ids: [] as string[],
       };
     }
+    if (view === "notes" && activeNoteContext?.mode === "anniversaries") {
+      return {
+        view,
+        page_kind: "anniversaries",
+        resource_id: null,
+        page_label: "纪念日",
+        visible_event_ids: [] as string[],
+      };
+    }
     if (view === "events" || view === "calendar" || view === "gantt") {
       const visibleEventIds = view === "events"
         ? eventsAiBridgeRef.current?.getVisibleEventIds() ?? events
@@ -1521,6 +1564,17 @@ function App() {
     ));
   }, [authUser?.id]);
 
+  const handleAssistantAnniversaryUpdated = useCallback((anniversary: AnniversaryItem) => {
+    if (authUser?.id) {
+      void mergeRemoteRecordsIntoLocal(authUser.id, { anniversaries: [anniversary] });
+    }
+    setAnniversaries((current) => (
+      current.some((item) => item.id === anniversary.id)
+        ? current.map((item) => item.id === anniversary.id ? anniversary : item)
+        : [anniversary, ...current]
+    ));
+  }, [authUser?.id]);
+
   const handleAssistantTaskBusyChange = useCallback((contextKey: string, busy: boolean) => {
     setAssistantBusyKeys((current) => {
       const hasKey = current.has(contextKey);
@@ -1568,6 +1622,7 @@ function App() {
     setTags([]);
     setModels([]);
     setBirthdays([]);
+      setAnniversaries([]);
     setStats(null);
     setSelectedEvent(null);
   };
@@ -1786,6 +1841,7 @@ function App() {
                 void mergeRemoteRecordsIntoLocal(authUser.id, { notes });
               }}
               onBirthdaysChanged={setBirthdays}
+              onAnniversariesChanged={setAnniversaries}
             />
           )}
           {view === "events" && (
@@ -1823,7 +1879,7 @@ function App() {
               statusLabel={statusLabel}
             />
           )}
-          {view === "calendar" && <CalendarView events={events} birthdays={birthdays} tags={activeTags} tagMap={tagMap} onSelect={setSelectedEvent} refresh={refresh} onEventCreated={upsertEvent} onOpenGantt={() => setView("gantt")} />}
+          {view === "calendar" && <CalendarView events={events} birthdays={birthdays} anniversaries={anniversaries} tags={activeTags} tagMap={tagMap} onSelect={setSelectedEvent} refresh={refresh} onEventCreated={upsertEvent} onOpenGantt={() => setView("gantt")} />}
           {view === "gantt" && <GanttView events={events} tags={activeTags} tagMap={tagMap} onSelect={setSelectedEvent} refresh={refresh} onEventChanged={upsertEvent} onBackToCalendar={() => setView("calendar")} />}
           {view === "settings" && (
             <SettingsModule
@@ -1927,7 +1983,15 @@ function App() {
       </main>
 
       {selectedEvent && (
-        <div className="drawer-layer" role="presentation" onClick={() => setSelectedEvent(null)}>
+        <div
+          className="drawer-layer"
+          role="dialog"
+          aria-modal="true"
+          aria-label="事件详情"
+          onClick={(clickEvent) => {
+            if (clickEvent.target === clickEvent.currentTarget) setSelectedEvent(null);
+          }}
+        >
           <EventDrawer
             event={selectedEvent}
             tags={activeTags}
@@ -1988,6 +2052,7 @@ function App() {
         onNoteCreated={handleAssistantNoteCreated}
         onEventUpdated={upsertEvent}
         onBirthdayUpdated={handleAssistantBirthdayUpdated}
+        onAnniversaryUpdated={handleAssistantAnniversaryUpdated}
         onTaskBusyChange={handleAssistantTaskBusyChange}
       />
       <AppDialog
@@ -2661,10 +2726,11 @@ function CreateEventModal({
   useEffect(() => {
     const onBack = (event: Event) => {
       event.preventDefault();
+      event.stopImmediatePropagation();
       onClose();
     };
-    window.addEventListener(appBackEventName, onBack);
-    return () => window.removeEventListener(appBackEventName, onBack);
+    window.addEventListener(appBackEventName, onBack, true);
+    return () => window.removeEventListener(appBackEventName, onBack, true);
   }, [onClose]);
 
   const applyQuickDeadline = (daysFromToday: number, hour = 18) => {
@@ -2873,6 +2939,7 @@ function ConfirmDialog({ action, onClose }: { action: ConfirmAction; onClose: ()
 function CalendarView({
   events,
   birthdays,
+  anniversaries,
   tags,
   tagMap,
   onSelect,
@@ -2882,6 +2949,7 @@ function CalendarView({
 }: {
   events: EventItem[];
   birthdays: BirthdayItem[];
+  anniversaries: AnniversaryItem[];
   tags: Tag[];
   tagMap: Map<string, Tag>;
   onSelect: (event: EventItem) => void;
@@ -2905,19 +2973,21 @@ function CalendarView({
     return date;
   });
   const [selectedBirthday, setSelectedBirthday] = useState<BirthdayOccurrence | null>(null);
+  const [selectedAnniversary, setSelectedAnniversary] = useState<AnniversaryOccurrence | null>(null);
   const calendarSwipeRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
   const calendarSwipeClickRef = useRef(false);
   const isWebCalendar = import.meta.env.MODE !== "android";
 
   useEffect(() => {
     const handleBack = (event: Event) => {
-      if (!selectedBirthday) return;
+      if (!selectedBirthday && !selectedAnniversary) return;
       event.preventDefault();
       setSelectedBirthday(null);
+      setSelectedAnniversary(null);
     };
     window.addEventListener(appBackEventName, handleBack, true);
     return () => window.removeEventListener(appBackEventName, handleBack, true);
-  }, [selectedBirthday]);
+  }, [selectedAnniversary, selectedBirthday]);
 
   const calendarTagOptions = useMemo(() => buildTagOptions(tags, tagMap), [tags, tagMap]);
   const filtered = events.filter((event) => {
@@ -2952,8 +3022,30 @@ function CalendarView({
     }
     return groups;
   }, [birthdayOccurrences]);
+  const anniversaryOccurrences = useMemo(
+    () => {
+      const visibleYears = new Set(
+        days
+          .filter((day): day is Date => Boolean(day))
+          .map((day) => day.getFullYear()),
+      );
+      visibleYears.add(anchorDate.getFullYear());
+      return Array.from(visibleYears)
+        .flatMap((year) => anniversaryOccurrencesInYear(anniversaries, year))
+        .sort((left, right) => left.date.getTime() - right.date.getTime());
+    },
+    [anchorDate, anniversaries, days],
+  );
+  const anniversariesByDate = useMemo(() => {
+    const groups = new Map<string, AnniversaryOccurrence[]>();
+    for (const occurrence of anniversaryOccurrences) {
+      groups.set(occurrence.dateKey, [...(groups.get(occurrence.dateKey) ?? []), occurrence]);
+    }
+    return groups;
+  }, [anniversaryOccurrences]);
   const selectedEvents = eventsByDate.get(dateKey(selectedDate)) ?? [];
   const selectedBirthdays = birthdaysByDate.get(dateKey(selectedDate)) ?? [];
+  const selectedAnniversaries = anniversariesByDate.get(dateKey(selectedDate)) ?? [];
   const monthTitle = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "long" }).format(anchorDate);
 
   const moveMonth = (offset: number) => {
@@ -3104,6 +3196,7 @@ function CalendarView({
           }
           const dayEvents = eventsByDate.get(dateKey(day)) ?? [];
           const dayBirthdays = birthdaysByDate.get(dateKey(day)) ?? [];
+          const dayAnniversaries = anniversariesByDate.get(dateKey(day)) ?? [];
           const today = isSameDay(day, new Date());
           const selected = isSameDay(day, selectedDate);
           const isOtherMonth = day.getMonth() !== anchorDate.getMonth();
@@ -3126,6 +3219,7 @@ function CalendarView({
               <span className="wechat-day-sub">{today ? "今天" : formatShortWeekday(day)}</span>
               {dayEvents.length > 0 && <span className="deadline-dot" aria-label={`${dayEvents.length} 个截止事件`} />}
               {dayBirthdays.length > 0 && <span className="birthday-dot" aria-label={`${dayBirthdays.length} 个生日`} />}
+              {dayAnniversaries.length > 0 && <span className="anniversary-dot" aria-label={`${dayAnniversaries.length} 个纪念日`} />}
             </button>
           );
         })}
@@ -3142,6 +3236,19 @@ function CalendarView({
           </div>
         </div>
         <div className="calendar-agenda-list">
+          {selectedAnniversaries.map((occurrence) => (
+            <button
+              className="agenda-event anniversary-agenda-event"
+              key={`anniversary-${occurrence.anniversary.id}`}
+              onClick={() => setSelectedAnniversary(occurrence)}
+            >
+              <span className="anniversary-agenda-icon"><Heart size={17} /></span>
+              <div>
+                <strong>{occurrence.anniversary.name}</strong>
+                <span>{anniversaryDateLabel(occurrence.anniversary)}{occurrence.years ? ` · ${occurrence.years} 周年` : ""}{occurrence.leapFallback ? " · 无闰月按普通月" : ""}</span>
+              </div>
+            </button>
+          ))}
           {selectedBirthdays.map((occurrence) => (
             <button
               className="agenda-event birthday-agenda-event"
@@ -3167,7 +3274,7 @@ function CalendarView({
               </button>
             );
           })}
-          {!selectedEvents.length && !selectedBirthdays.length && (
+          {!selectedEvents.length && !selectedBirthdays.length && !selectedAnniversaries.length && (
             <div className="agenda-empty">
               <span>当日没有相关事件</span>
               <small>点击创建可添加这一天的待办。</small>
@@ -3200,6 +3307,24 @@ function CalendarView({
             </div>
             {selectedBirthday.birthday.notes && <p className="birthday-detail-notes">{selectedBirthday.birthday.notes}</p>}
             <button className="primary-button birthday-detail-close" onClick={() => setSelectedBirthday(null)}>知道了</button>
+          </aside>
+        </div>,
+        document.body,
+      )}
+      {selectedAnniversary && createPortal(
+        <div className="birthday-detail-layer" role="presentation" onClick={() => setSelectedAnniversary(null)}>
+          <aside className="birthday-detail-sheet" role="dialog" aria-modal="true" aria-label={selectedAnniversary.anniversary.name} onClick={(event) => event.stopPropagation()}>
+            <span className="birthday-detail-grabber" aria-hidden="true" />
+            <div className="birthday-detail-head">
+              <span className="birthday-detail-icon anniversary-detail-icon"><Heart size={22} /></span>
+              <div>
+                <h2>{selectedAnniversary.anniversary.name}</h2>
+                <p>{anniversaryDateLabel(selectedAnniversary.anniversary)}{selectedAnniversary.years ? ` · ${selectedAnniversary.years} 周年` : ""}{selectedAnniversary.leapFallback ? " · 今年没有对应闰月，按普通月提醒" : ""}</p>
+              </div>
+              <button className="drawer-close" onClick={() => setSelectedAnniversary(null)} aria-label="关闭纪念日详情">×</button>
+            </div>
+            {selectedAnniversary.anniversary.notes && <p className="birthday-detail-notes">{selectedAnniversary.anniversary.notes}</p>}
+            <button className="primary-button birthday-detail-close" onClick={() => setSelectedAnniversary(null)}>知道了</button>
           </aside>
         </div>,
         document.body,
@@ -3713,10 +3838,11 @@ function ModelEditorModal({
   useEffect(() => {
     const onBack = (event: Event) => {
       event.preventDefault();
+      event.stopImmediatePropagation();
       onClose();
     };
-    window.addEventListener(appBackEventName, onBack);
-    return () => window.removeEventListener(appBackEventName, onBack);
+    window.addEventListener(appBackEventName, onBack, true);
+    return () => window.removeEventListener(appBackEventName, onBack, true);
   }, [onClose]);
 
   return createPortal(
@@ -3950,7 +4076,7 @@ function CapabilityToggle({
 }
 
 function EventDrawer({
-  event,
+  event: incomingEvent,
   tags,
   tagMap,
   onClose,
@@ -3964,6 +4090,7 @@ function EventDrawer({
   onEventChanged: (event: EventItem) => void;
   variant?: "drawer" | "gantt-fullscreen";
 }) {
+  const event = useMemo(() => normalizeEventItem(incomingEvent), [incomingEvent]);
   const [title, setTitle] = useState(event.title);
   const [deadline, setDeadline] = useState(toLocalInput(event.deadline_at));
   const [start, setStart] = useState(toLocalInput(event.start_at ?? event.issued_at));
@@ -3997,6 +4124,16 @@ function EventDrawer({
     setNotes(event.notes ?? "");
     setMessage(null);
   }, [event.id, event.title, event.deadline_at, event.start_at, event.issued_at, event.tag_id, event.status, event.priority, event.reminder_enabled, event.reminder_at, event.notes, tagMap]);
+
+  useEffect(() => {
+    const onBack = (backEvent: Event) => {
+      backEvent.preventDefault();
+      backEvent.stopImmediatePropagation();
+      onClose();
+    };
+    window.addEventListener(appBackEventName, onBack, true);
+    return () => window.removeEventListener(appBackEventName, onBack, true);
+  }, [onClose]);
 
   useEffect(() => {
     let cancelled = false;
@@ -4226,7 +4363,7 @@ function EventDrawer({
         <ImagePreviewModal imageUrl={sourceImageUrl} title={source?.original_name ?? event.title} onClose={() => setImagePreviewOpen(false)} />,
         document.body,
       )}
-      <AppDialog request={dialog} onClose={() => setDialog(null)} />
+      <AppDialog request={dialog} onClose={() => setDialog(null)} backEventName={appBackEventName} />
     </aside>
   );
 }
@@ -4400,8 +4537,9 @@ function ImageSourceBadge({ event }: { event: EventItem }) {
 }
 
 function UrgencyBadge({ level }: { level: string }) {
-  const danger = level.includes("逾期") || level.includes("小时") || level.includes("今日");
-  return <span className={danger ? "urgency danger" : "urgency"}>{level}</span>;
+  const safeLevel = typeof level === "string" && level.trim() ? level : "普通";
+  const danger = safeLevel.includes("逾期") || safeLevel.includes("小时") || safeLevel.includes("今日");
+  return <span className={danger ? "urgency danger" : "urgency"}>{safeLevel}</span>;
 }
 
 function isOverviewEvent(event: EventItem) {
@@ -4412,6 +4550,7 @@ async function scheduleEventReminders(
   events: EventItem[],
   settings: ReminderSettings,
   birthdays: BirthdayItem[],
+  anniversaries: AnniversaryItem[],
 ) {
   if (!isAndroidBuild) return;
   if (!Capacitor.isNativePlatform()) return;
@@ -4434,7 +4573,7 @@ async function scheduleEventReminders(
 
     if (settings.alarm.enabled) {
       await EventScheduleNative.cancelSystemAlarms().catch(() => undefined);
-      const alarms = buildSystemAlarmPayloads(events, settings, birthdays);
+      const alarms = buildSystemAlarmPayloads(events, settings, birthdays, anniversaries);
       if (alarms.length) {
         await EventScheduleNative.scheduleSystemAlarms({ alarms }).catch(() => undefined);
       }
@@ -4444,7 +4583,7 @@ async function scheduleEventReminders(
     await EventScheduleNative.cancelSystemAlarms().catch(() => undefined);
     if (!notificationsAllowed) return;
     await EventScheduleNative.ensureReminderNotificationChannel().catch(() => undefined);
-    const notifications = buildReminderNotifications(events, settings, birthdays);
+    const notifications = buildReminderNotifications(events, settings, birthdays, anniversaries);
     if (notifications.length) {
       await LocalNotifications.schedule({ notifications });
     }
@@ -4468,8 +4607,9 @@ function buildReminderNotifications(
   events: EventItem[],
   settings: ReminderSettings,
   birthdays: BirthdayItem[],
+  anniversaries: AnniversaryItem[],
 ) {
-  return buildReminderPlans(events, settings, birthdays).map((plan) => ({
+  return buildReminderPlans(events, settings, birthdays, anniversaries).map((plan) => ({
     id: plan.id,
     channelId: "event_butler_reminder_v1",
     title: plan.title,
@@ -4491,10 +4631,11 @@ function buildSystemAlarmPayloads(
   events: EventItem[],
   settings: ReminderSettings,
   birthdays: BirthdayItem[],
+  anniversaries: AnniversaryItem[],
 ): SystemAlarmPayload[] {
   const alarm = settings.alarm;
   if (!alarm.enabled) return [];
-  return buildReminderPlans(events, settings, birthdays).map((plan) => ({
+  return buildReminderPlans(events, settings, birthdays, anniversaries).map((plan) => ({
     id: plan.id,
     title: plan.title,
     body: plan.body,
@@ -4510,6 +4651,7 @@ function buildReminderPlans(
   events: EventItem[],
   settings: ReminderSettings,
   birthdays: BirthdayItem[] = [],
+  anniversaries: AnniversaryItem[] = [],
 ) {
   const now = Date.now();
   const plans: ReminderPlan[] = [];
@@ -4525,6 +4667,21 @@ function buildReminderPlans(
         at,
         rule: "birthday",
         eventTitles: [`${birthday.name} 的生日`],
+      });
+    }
+  }
+  for (const anniversary of anniversaries) {
+    if (!anniversary.reminder_enabled) continue;
+    for (const occurrence of upcomingAnniversaryOccurrences(anniversary, 5, new Date(now))) {
+      const at = reminderDateOnDay(occurrence.date, anniversary.reminder_time || "10:00");
+      if (at.getTime() <= now) continue;
+      plans.push({
+        id: reminderNotificationId(`${anniversary.id}:${occurrence.dateKey}`, "anniversary"),
+        title: `纪念日提醒：${anniversary.name}`,
+        body: `${anniversary.name} 今天${occurrence.years ? `是 ${occurrence.years} 周年` : "到了"}，别忘记记录。`,
+        at,
+        rule: "anniversary",
+        eventTitles: [anniversary.name],
       });
     }
   }
@@ -4633,6 +4790,7 @@ function reminderNotificationId(eventId: string, rule: ScheduledReminderKind) {
   const ruleOffsets: Record<ScheduledReminderKind, number> = {
     eventReminder: 1,
     birthday: 2,
+    anniversary: 3,
     overdueDaily: 5,
     todayAgendaDaily: 6,
   };
@@ -5034,25 +5192,31 @@ function startWebSpeechVoiceSession(onTranscript: (text: string) => void): Voice
 
 function formatDateTime(value: string | null) {
   if (!value) return "未识别";
+  const parsed = new Date(value);
+  if (!Number.isFinite(parsed.getTime())) return "未识别";
   return new Intl.DateTimeFormat("zh-CN", {
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
-  }).format(new Date(value));
+  }).format(parsed);
 }
 
 function formatTime(value: string | null) {
   if (!value) return "";
+  const parsed = new Date(value);
+  if (!Number.isFinite(parsed.getTime())) return "";
   return new Intl.DateTimeFormat("zh-CN", {
     hour: "2-digit",
     minute: "2-digit",
-  }).format(new Date(value));
+  }).format(parsed);
 }
 
 function formatDateRange(event: EventItem) {
   const start = event.start_at ?? event.issued_at;
-  if (isSameDay(new Date(start), new Date(event.deadline_at))) {
+  const startDate = new Date(start);
+  const deadlineDate = new Date(event.deadline_at);
+  if (isValidDate(startDate) && isValidDate(deadlineDate) && isSameDay(startDate, deadlineDate)) {
     return `${formatTime(start)}-${formatTime(event.deadline_at)}`;
   }
   return `${formatDateTime(start)} 至 ${formatDateTime(event.deadline_at)}`;
@@ -5091,9 +5255,12 @@ function formatRemaining(event: EventItem) {
 
 function remainingSeconds(event: EventItem) {
   const deadlineTime = new Date(event.deadline_at).getTime();
-  return Number.isFinite(deadlineTime)
-    ? Math.floor((deadlineTime - Date.now()) / 1000)
-    : event.remaining_seconds;
+  if (Number.isFinite(deadlineTime)) {
+    return Math.floor((deadlineTime - Date.now()) / 1000);
+  }
+  return Number.isFinite(event.remaining_seconds)
+    ? event.remaining_seconds
+    : 0;
 }
 
 function isEventOverdue(event: EventItem) {
@@ -5197,6 +5364,7 @@ function buildTimelineRange(events: EventItem[]) {
 function eventPosition(event: EventItem, start: Date, totalDays: number) {
   const issued = new Date(event.start_at ?? event.issued_at);
   const deadline = new Date(event.deadline_at);
+  if (!isValidDate(issued) || !isValidDate(deadline)) return null;
   issued.setHours(0, 0, 0, 0);
   deadline.setHours(0, 0, 0, 0);
   const rawStartIndex = Math.floor((issued.getTime() - start.getTime()) / 86400000);
@@ -5212,6 +5380,7 @@ function eventPosition(event: EventItem, start: Date, totalDays: number) {
 
 function toLocalInput(value: string) {
   const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "";
   const offset = date.getTimezoneOffset();
   const local = new Date(date.getTime() - offset * 60000);
   return local.toISOString().slice(0, 16);

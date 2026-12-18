@@ -4,6 +4,7 @@ import type {
   NoteItem,
 } from "../types";
 import type { BirthdayItem } from "./birthdays";
+import type { AnniversaryItem } from "./anniversaries";
 
 const NOTES_CACHE_DB_NAME = "event_schedule_notes_cache";
 const NOTES_CACHE_STORE = "cache";
@@ -19,8 +20,9 @@ export interface NotesLocalCache {
   updatedAt: number;
   notes: NoteItem[];
   birthdays: BirthdayItem[];
+  anniversaries: AnniversaryItem[];
   selectedNoteId: string | null;
-  mode: "notes" | "knowledge" | "birthdays";
+  mode: "notes" | "knowledge" | "birthdays" | "anniversaries";
   knowledgeOverview: KnowledgeOverview | null;
   knowledgeQuery: string;
   knowledgeHits: KnowledgeSearchHit[];
@@ -32,6 +34,7 @@ export function createEmptyNotesCache(): NotesLocalCache {
     updatedAt: Date.now(),
     notes: [],
     birthdays: [],
+    anniversaries: [],
     selectedNoteId: null,
     mode: "notes",
     knowledgeOverview: null,
@@ -154,6 +157,35 @@ function normalizeBirthday(value: unknown): BirthdayItem | null {
   };
 }
 
+function normalizeAnniversary(value: unknown): AnniversaryItem | null {
+  if (!value || typeof value !== "object") return null;
+  const item = value as Partial<AnniversaryItem>;
+  if (
+    typeof item.id !== "string"
+    || !item.id
+    || typeof item.name !== "string"
+    || (item.calendar_type !== "solar" && item.calendar_type !== "lunar")
+    || !Number.isFinite(item.anniversary_month)
+    || !Number.isFinite(item.anniversary_day)
+  ) {
+    return null;
+  }
+  return {
+    id: item.id,
+    name: item.name,
+    calendar_type: item.calendar_type,
+    anniversary_month: Number(item.anniversary_month),
+    anniversary_day: Number(item.anniversary_day),
+    anniversary_year: Number.isFinite(item.anniversary_year) ? Number(item.anniversary_year) : null,
+    is_leap_month: Boolean(item.is_leap_month),
+    reminder_enabled: item.reminder_enabled !== false,
+    reminder_time: typeof item.reminder_time === "string" && item.reminder_time ? item.reminder_time : "10:00",
+    notes: typeof item.notes === "string" ? item.notes : "",
+    created_at: typeof item.created_at === "string" ? item.created_at : "",
+    updated_at: typeof item.updated_at === "string" ? item.updated_at : "",
+  };
+}
+
 function normalizeNotesCache(
   parsed: Partial<NotesLocalCache> | null | undefined,
 ): NotesLocalCache | null {
@@ -169,6 +201,9 @@ function normalizeNotesCache(
           .map(normalizeBirthday)
           .filter((birthday): birthday is BirthdayItem => Boolean(birthday))
       : [],
+    anniversaries: Array.isArray(parsed.anniversaries)
+      ? parsed.anniversaries.map(normalizeAnniversary).filter((item): item is AnniversaryItem => Boolean(item))
+      : [],
     selectedNoteId: typeof parsed.selectedNoteId === "string"
       ? parsed.selectedNoteId
       : null,
@@ -176,7 +211,9 @@ function normalizeNotesCache(
       ? "knowledge"
       : parsed.mode === "birthdays"
         ? "birthdays"
-        : "notes",
+        : parsed.mode === "anniversaries"
+          ? "anniversaries"
+          : "notes",
     knowledgeOverview: normalizeKnowledgeOverview(parsed.knowledgeOverview),
     knowledgeQuery: typeof parsed.knowledgeQuery === "string" ? parsed.knowledgeQuery : "",
     knowledgeHits: Array.isArray(parsed.knowledgeHits)

@@ -54,10 +54,10 @@ class Settings(BaseSettings):
     ai_tokens_per_point: int = 10_000
     ai_usage_retention_days: int = 90
     ai_quota_reservation_seconds: int = 600
-    app_update_version: str = "0.0.25"
-    app_update_version_code: int = 32
+    app_update_version: str = "0.0.26"
+    app_update_version_code: int = 33
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.25：纠正 DeepSeek v4.1 Flash 等支持图片的模型能力配置，图片请求优先使用模型原生视觉识别；修复图片识别生日时工具调用被截断导致部分记录丢失的问题。"
+    app_update_notes: str = "事件管家 0.0.26：新增纪念日功能，支持阳历/农历、提醒和日历展示；修复笔记编辑时自动同步导致光标跳动的问题；将笔记页签文案调整为“笔记”和“知识库”；继续保留事件详情白屏修复。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

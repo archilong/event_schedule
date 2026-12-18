@@ -11,6 +11,7 @@ import {
   FilePlus2,
   FileText,
   Heading2,
+  Heart,
   ImagePlus,
   Italic,
   Link2,
@@ -52,12 +53,18 @@ import {
   type BirthdayCalendarType,
   type BirthdayItem,
 } from "../utils/birthdays";
+import {
+  anniversaryDateLabel,
+  daysUntilAnniversary,
+  type AnniversaryCalendarType,
+  type AnniversaryItem,
+} from "../utils/anniversaries";
 
 export interface ActiveNoteContext {
   id: string;
   title: string;
   plainText: string;
-  mode: "notes" | "knowledge" | "birthdays";
+  mode: "notes" | "knowledge" | "birthdays" | "anniversaries";
 }
 
 export interface NotesPageAiBridge {
@@ -77,6 +84,7 @@ interface NotesModuleProps {
   onNotesChanged?: () => void;
   onNotesSynced?: (notes: NoteItem[]) => void;
   onBirthdaysChanged?: (birthdays: BirthdayItem[]) => void;
+  onAnniversariesChanged?: (anniversaries: AnniversaryItem[]) => void;
 }
 
 function formatNoteTime(value: string) {
@@ -123,10 +131,12 @@ export function NotesModule({
   onNotesChanged,
   onNotesSynced,
   onBirthdaysChanged,
+  onAnniversariesChanged,
 }: NotesModuleProps) {
-  const [mode, setMode] = useState<"notes" | "knowledge" | "birthdays">("notes");
+  const [mode, setMode] = useState<"notes" | "knowledge" | "birthdays" | "anniversaries">("notes");
   const [notes, setNotes] = useState<NoteItem[]>([]);
   const [birthdays, setBirthdays] = useState<BirthdayItem[]>([]);
+  const [anniversaries, setAnniversaries] = useState<AnniversaryItem[]>([]);
   const [birthdaysLoading, setBirthdaysLoading] = useState(false);
   const [birthdayEditorOpen, setBirthdayEditorOpen] = useState(false);
   const [birthdayEditingId, setBirthdayEditingId] = useState<string | null>(null);
@@ -141,6 +151,19 @@ export function NotesModule({
   const [birthdayNotes, setBirthdayNotes] = useState("");
   const [birthdaySaving, setBirthdaySaving] = useState(false);
   const birthdayNameInputRef = useRef<HTMLInputElement | null>(null);
+  const [anniversaryEditorOpen, setAnniversaryEditorOpen] = useState(false);
+  const [anniversaryEditingId, setAnniversaryEditingId] = useState<string | null>(null);
+  const [anniversaryName, setAnniversaryName] = useState("");
+  const [anniversaryCalendar, setAnniversaryCalendar] = useState<AnniversaryCalendarType>("solar");
+  const [anniversaryMonth, setAnniversaryMonth] = useState(1);
+  const [anniversaryDay, setAnniversaryDay] = useState(1);
+  const [anniversaryYear, setAnniversaryYear] = useState("");
+  const [anniversaryLeapMonth, setAnniversaryLeapMonth] = useState(false);
+  const [anniversaryReminder, setAnniversaryReminder] = useState(true);
+  const [anniversaryReminderTime, setAnniversaryReminderTime] = useState("");
+  const [anniversaryNotes, setAnniversaryNotes] = useState("");
+  const [anniversarySaving, setAnniversarySaving] = useState(false);
+  const anniversaryNameInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [title, setTitle] = useState("");
   const [contentHtml, setContentHtml] = useState("");
@@ -163,6 +186,7 @@ export function NotesModule({
   const [cacheReady, setCacheReady] = useState(false);
   const [dialog, setDialog] = useState<AppDialogRequest | null>(null);
   const editorRef = useRef<HTMLDivElement | null>(null);
+  const pendingEditorHtmlRef = useRef<string | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const savingRef = useRef(false);
   const saveWaitersRef = useRef<Array<() => void>>([]);
@@ -207,6 +231,14 @@ export function NotesModule({
     }),
     [birthdays],
   );
+  const sortedAnniversaries = useMemo(
+    () => [...anniversaries].sort((left, right) => {
+      const leftDays = daysUntilAnniversary(left) ?? Number.MAX_SAFE_INTEGER;
+      const rightDays = daysUntilAnniversary(right) ?? Number.MAX_SAFE_INTEGER;
+      return leftDays - rightDays || left.name.localeCompare(right.name, "zh-CN");
+    }),
+    [anniversaries],
+  );
 
   const showMessage = (value: string) => {
     setMessage(value);
@@ -236,11 +268,9 @@ export function NotesModule({
     try {
       const result = await api.birthdays();
       await api.mergeBirthdaysToLocal(result);
-      if (result.length) {
-        const merged = [...result, ...(localBirthdays ?? []).filter((item) => !result.some((entry) => entry.id === item.id))];
-        setBirthdays(merged);
-        onBirthdaysChanged?.(merged);
-      }
+      const merged = getCachedLocalWorkspace(accountId)?.birthdays ?? result;
+      setBirthdays(merged);
+      onBirthdaysChanged?.(merged);
     } catch (error) {
       showMessage(error instanceof Error ? error.message : "加载生日记录失败");
     } finally {
@@ -351,15 +381,139 @@ export function NotesModule({
     });
   };
 
+  const loadAnniversaries = async () => {
+    const localItems = getCachedLocalWorkspace(accountId)?.anniversaries;
+    if (localItems?.length) {
+      setAnniversaries(localItems);
+      onAnniversariesChanged?.(localItems);
+    }
+    try {
+      const result = await api.anniversaries();
+      await api.mergeAnniversariesToLocal(result);
+      const merged = getCachedLocalWorkspace(accountId)?.anniversaries ?? result;
+      setAnniversaries(merged);
+      onAnniversariesChanged?.(merged);
+    } catch (error) {
+      showMessage(error instanceof Error ? error.message : "加载纪念日失败");
+    }
+  };
+
+  const resetAnniversaryForm = () => {
+    setAnniversaryEditingId(null);
+    setAnniversaryName("");
+    setAnniversaryCalendar("solar");
+    setAnniversaryMonth(1);
+    setAnniversaryDay(1);
+    setAnniversaryYear("");
+    setAnniversaryLeapMonth(false);
+    setAnniversaryReminder(true);
+    setAnniversaryReminderTime("");
+    setAnniversaryNotes("");
+  };
+
+  const openCreateAnniversary = () => {
+    resetAnniversaryForm();
+    setAnniversaryEditorOpen(true);
+    window.setTimeout(() => anniversaryNameInputRef.current?.focus(), 50);
+  };
+
+  const closeAnniversaryEditor = () => {
+    if (anniversarySaving) return;
+    setAnniversaryEditorOpen(false);
+    resetAnniversaryForm();
+  };
+
+  const editAnniversary = (item: AnniversaryItem) => {
+    setAnniversaryEditingId(item.id);
+    setAnniversaryName(item.name);
+    setAnniversaryCalendar(item.calendar_type);
+    setAnniversaryMonth(item.anniversary_month);
+    setAnniversaryDay(item.anniversary_day);
+    setAnniversaryYear(item.anniversary_year ? String(item.anniversary_year) : "");
+    setAnniversaryLeapMonth(item.is_leap_month);
+    setAnniversaryReminder(item.reminder_enabled);
+    setAnniversaryReminderTime(item.reminder_time || "10:00");
+    setAnniversaryNotes(item.notes);
+    setAnniversaryEditorOpen(true);
+    window.setTimeout(() => anniversaryNameInputRef.current?.focus(), 50);
+  };
+
+  const saveAnniversary = async () => {
+    const name = anniversaryName.trim();
+    if (!name) {
+      showMessage("请填写纪念日名称");
+      return;
+    }
+    const reminderTime = anniversaryReminderTime.trim() || "10:00";
+    if (!reminderTime.match(/^(?:[01]\d|2[0-3]):[0-5]\d$/)) {
+      showMessage("提醒时间格式应为 HH:MM");
+      return;
+    }
+    const payload = {
+      name,
+      calendar_type: anniversaryCalendar,
+      anniversary_month: anniversaryMonth,
+      anniversary_day: anniversaryDay,
+      anniversary_year: anniversaryYear ? Number(anniversaryYear) : null,
+      is_leap_month: anniversaryCalendar === "lunar" && anniversaryLeapMonth,
+      reminder_enabled: anniversaryReminder,
+      reminder_time: reminderTime,
+      notes: anniversaryNotes.trim(),
+    };
+    setAnniversarySaving(true);
+    const editing = Boolean(anniversaryEditingId);
+    try {
+      const saved = anniversaryEditingId
+        ? await api.updateAnniversary(anniversaryEditingId, payload)
+        : await api.createAnniversary(payload);
+      const next = anniversaryEditingId
+        ? anniversaries.map((item) => item.id === saved.id ? saved : item)
+        : [...anniversaries, saved];
+      setAnniversaries(next);
+      onAnniversariesChanged?.(next);
+      setAnniversaryEditorOpen(false);
+      resetAnniversaryForm();
+      showMessage(editing ? "纪念日已更新" : "纪念日已添加");
+    } catch (error) {
+      showMessage(error instanceof Error ? error.message : "保存纪念日失败");
+    } finally {
+      setAnniversarySaving(false);
+    }
+  };
+
+  const removeAnniversary = async (item: AnniversaryItem) => {
+    setDialog({
+      title: "删除纪念日",
+      message: `确认删除 ${item.name} 的纪念日记录吗？`,
+      confirmLabel: "删除",
+      tone: "danger",
+      onConfirm: async () => {
+        await api.deleteAnniversary(item.id);
+        const next = anniversaries.filter((entry) => entry.id !== item.id);
+        setAnniversaries(next);
+        onAnniversariesChanged?.(next);
+        if (anniversaryEditingId === item.id) {
+          setAnniversaryEditorOpen(false);
+          resetAnniversaryForm();
+        }
+        showMessage("纪念日已删除");
+      },
+    });
+  };
+
   useEffect(() => {
-    if (!birthdayEditorOpen) return undefined;
+    if (!birthdayEditorOpen && !anniversaryEditorOpen) return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !birthdaySaving) closeBirthdayEditor();
+      if (event.key === "Escape" && !birthdaySaving && !anniversarySaving) {
+        if (birthdayEditorOpen) closeBirthdayEditor();
+        if (anniversaryEditorOpen) closeAnniversaryEditor();
+      }
     };
     const onBack = (event: Event) => {
-      if (birthdaySaving) return;
+      if (birthdaySaving || anniversarySaving) return;
       event.preventDefault();
-      closeBirthdayEditor();
+      if (birthdayEditorOpen) closeBirthdayEditor();
+      if (anniversaryEditorOpen) closeAnniversaryEditor();
     };
     window.addEventListener("keydown", onKeyDown);
     if (backEventName) window.addEventListener(backEventName, onBack, true);
@@ -367,7 +521,7 @@ export function NotesModule({
       window.removeEventListener("keydown", onKeyDown);
       if (backEventName) window.removeEventListener(backEventName, onBack, true);
     };
-  }, [backEventName, birthdayEditorOpen, birthdaySaving]);
+  }, [anniversaryEditorOpen, anniversarySaving, backEventName, birthdayEditorOpen, birthdaySaving]);
 
   const applyNoteToEditor = (note: NoteItem | null) => {
     setSelectedId(note?.id ?? null);
@@ -378,8 +532,12 @@ export function NotesModule({
     setKnowledgeEnabled(note?.knowledge_enabled ?? true);
     setDirty(false);
     setEditorRevision((value) => value + 1);
+    const nextHtml = toDisplayAssetUrls(note?.content_html ?? "");
     if (editorRef.current) {
-      editorRef.current.innerHTML = toDisplayAssetUrls(note?.content_html ?? "");
+      editorRef.current.innerHTML = nextHtml;
+      pendingEditorHtmlRef.current = null;
+    } else {
+      pendingEditorHtmlRef.current = nextHtml;
     }
   };
 
@@ -387,9 +545,16 @@ export function NotesModule({
     setNotes(localNotes);
     const wanted = preferredId || initialNoteId || activeRef.current.id;
     const next = localNotes.find((note) => note.id === wanted) ?? localNotes[0] ?? null;
-    if (!dirtyRef.current || activeRef.current.id !== next?.id) {
+    const active = activeRef.current;
+    const selectionChanged = active.id !== (next?.id ?? null);
+    if (!active.id || selectionChanged) {
       applyNoteToEditor(next);
     }
+  };
+
+  const markDirty = () => {
+    dirtyRef.current = true;
+    setDirty(true);
   };
 
   const saveCurrent = async (silent = false): Promise<boolean> => {
@@ -399,10 +564,18 @@ export function NotesModule({
       });
     }
     const snapshot = activeRef.current;
-    if (!snapshot.id) return true;
+    if (!snapshot.id || !dirtyRef.current) return true;
     savingRef.current = true;
     setSaving(true);
     try {
+      const editorHtml = editorRef.current?.innerHTML;
+      if (editorHtml !== undefined) {
+        const storedHtml = toStoredAssetUrls(editorHtml);
+        if (storedHtml !== snapshot.contentHtml) {
+          snapshot.contentHtml = storedHtml;
+          setContentHtml(storedHtml);
+        }
+      }
       const tags = snapshot.tagsText
         .split(/[,，]/)
         .map((item) => item.trim())
@@ -416,15 +589,15 @@ export function NotesModule({
         knowledge_enabled: snapshot.knowledgeEnabled,
       });
       setNotes((current) => current.map((note) => note.id === saved.id ? saved : note));
-      const latest = activeRef.current;
       if (
-        latest.id === snapshot.id
-        && latest.title === snapshot.title
-        && latest.contentHtml === snapshot.contentHtml
-        && latest.tagsText === snapshot.tagsText
-        && latest.pinned === snapshot.pinned
-        && latest.knowledgeEnabled === snapshot.knowledgeEnabled
+        activeRef.current.id === snapshot.id
+        && activeRef.current.title === snapshot.title
+        && activeRef.current.tagsText === snapshot.tagsText
+        && activeRef.current.pinned === snapshot.pinned
+        && activeRef.current.knowledgeEnabled === snapshot.knowledgeEnabled
+        && toStoredAssetUrls(editorRef.current?.innerHTML ?? "") === snapshot.contentHtml
       ) {
+        dirtyRef.current = false;
         setDirty(false);
       }
       if (!silent) showMessage("笔记已保存");
@@ -450,6 +623,7 @@ export function NotesModule({
   applyNoteToEditorRef.current = applyNoteToEditor;
 
   const loadNotes = async (preferredId?: string | null, background = false) => {
+    if (dirtyRef.current) return;
     if (!background) setLoading(true);
     try {
       const result = await api.notes();
@@ -481,6 +655,7 @@ export function NotesModule({
   };
 
   const refreshListOnly = async () => {
+    if (dirtyRef.current) return;
     try {
       const result = await api.notes();
       await api.mergeNotesToLocal(result);
@@ -503,7 +678,9 @@ export function NotesModule({
       if (cached) {
         setNotes(cached.notes);
         setBirthdays(cached.birthdays);
+        setAnniversaries(cached.anniversaries);
         onBirthdaysChanged?.(cached.birthdays);
+        onAnniversariesChanged?.(cached.anniversaries);
         setMode(cached.mode);
         setKnowledgeOverview(cached.knowledgeOverview);
         setKnowledgeQuery(cached.knowledgeQuery);
@@ -532,6 +709,10 @@ export function NotesModule({
     if (!cacheReady) return;
     persistCache({ birthdays });
   }, [birthdays, cacheReady, persistCache]);
+  useEffect(() => {
+    if (!cacheReady) return;
+    persistCache({ anniversaries });
+  }, [anniversaries, cacheReady, persistCache]);
 
   useEffect(() => {
     if (!cacheReady) return;
@@ -548,6 +729,10 @@ export function NotesModule({
     const syncNotes = () => {
       const localNotes = getCachedLocalWorkspace(accountId)?.notes;
       if (!localNotes) return;
+      if (dirtyRef.current) {
+        setNotes(localNotes);
+        return;
+      }
       applyNotesFromLocal(localNotes, activeRef.current.id);
     };
     const syncBirthdays = () => {
@@ -556,9 +741,16 @@ export function NotesModule({
       setBirthdays(localBirthdays);
       onBirthdaysChanged?.(localBirthdays);
     };
+    const syncAnniversaries = () => {
+      const localItems = getCachedLocalWorkspace(accountId)?.anniversaries;
+      if (!localItems) return;
+      setAnniversaries(localItems);
+      onAnniversariesChanged?.(localItems);
+    };
     const unsubscribe = subscribeLocalSync(() => {
       syncNotes();
       syncBirthdays();
+      syncAnniversaries();
     });
     return () => {
       unsubscribe();
@@ -566,13 +758,28 @@ export function NotesModule({
   }, [accountId, cacheReady]);
 
   useEffect(() => {
-    if (refreshToken > 0) {
-      void (async () => {
-        if (dirty) await saveCurrent(true);
-        await loadNotes(activeRef.current.id ?? initialNoteId);
-        if (mode === "knowledge") await loadKnowledgeOverview();
-      })();
-    }
+    if (mode !== "notes" || dirty) return undefined;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible" && !dirtyRef.current) {
+        void refreshListOnly();
+      }
+    }, 30_000);
+    const refreshOnFocus = () => {
+      if (!dirtyRef.current) void refreshListOnly();
+    };
+    window.addEventListener("focus", refreshOnFocus);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refreshOnFocus);
+    };
+  }, [dirty, mode]);
+
+  useEffect(() => {
+    if (refreshToken <= 0 || dirty) return;
+    void (async () => {
+      await loadNotes(activeRef.current.id ?? initialNoteId);
+      if (mode === "knowledge") await loadKnowledgeOverview();
+    })();
   }, [refreshToken]);
 
   useEffect(() => () => {
@@ -611,19 +818,19 @@ export function NotesModule({
     if (mode === "birthdays") {
       void loadBirthdays();
     }
-  }, [mode]);
+    if (mode === "anniversaries") {
+      void loadAnniversaries();
+    }
+  }, [accountId, mode]);
 
   useEffect(() => {
     void (async () => {
       try {
         const result = await api.birthdays();
         await api.mergeBirthdaysToLocal(result);
-        if (result.length) {
-          const localBirthdays = getCachedLocalWorkspace(accountId)?.birthdays ?? [];
-          const merged = [...result, ...localBirthdays.filter((item) => !result.some((entry) => entry.id === item.id))];
-          setBirthdays(merged);
-          onBirthdaysChanged?.(merged);
-        }
+        const merged = getCachedLocalWorkspace(accountId)?.birthdays ?? result;
+        setBirthdays(merged);
+        onBirthdaysChanged?.(merged);
       } catch {
         // The calendar and reminder scheduler retain the last account-scoped list.
       }
@@ -631,14 +838,23 @@ export function NotesModule({
   }, [accountId]);
 
   useEffect(() => {
-    if (!dirty || !selectedId) return undefined;
-    const timer = window.setTimeout(() => void saveCurrent(true), 1400);
-    return () => window.clearTimeout(timer);
-  }, [dirty, selectedId, title, contentHtml, tagsText, pinned, knowledgeEnabled]);
+    void (async () => {
+      try {
+        const result = await api.anniversaries();
+        await api.mergeAnniversariesToLocal(result);
+        const merged = getCachedLocalWorkspace(accountId)?.anniversaries ?? result;
+        setAnniversaries(merged);
+        onAnniversariesChanged?.(merged);
+      } catch {
+        // Keep the last account-scoped anniversary list.
+      }
+    })();
+  }, [accountId]);
 
   useEffect(() => {
     if (!editorRef.current) return;
-    editorRef.current.innerHTML = toDisplayAssetUrls(contentHtml || "");
+    editorRef.current.innerHTML = pendingEditorHtmlRef.current ?? toDisplayAssetUrls(contentHtml || "");
+    pendingEditorHtmlRef.current = null;
   }, [editorRevision]);
 
   useEffect(() => {
@@ -660,6 +876,16 @@ export function NotesModule({
             .slice(0, 8000),
           mode: "birthdays",
         });
+      } else if (mode === "anniversaries") {
+        onActiveNoteChange?.({
+          id: "",
+          title: "纪念日",
+          plainText: anniversaries
+            .map((item) => `${item.name} ${anniversaryDateLabel(item)}${item.notes ? ` ${item.notes}` : ""}`)
+            .join("\n")
+            .slice(0, 8000),
+          mode: "anniversaries",
+        });
       } else {
         onActiveNoteChange?.(null);
       }
@@ -671,7 +897,7 @@ export function NotesModule({
       plainText: (editorRef.current?.innerText ?? selectedNote?.plain_text ?? "").slice(0, 8000),
       mode,
     });
-  }, [selectedId, title, contentHtml, mode, birthdays]);
+  }, [selectedId, title, contentHtml, mode, birthdays, anniversaries]);
 
   useEffect(() => {
     if (!aiBridgeRef) return undefined;
@@ -743,7 +969,7 @@ export function NotesModule({
   const syncEditorHtml = () => {
     if (!editorRef.current) return;
     setContentHtml(toStoredAssetUrls(editorRef.current.innerHTML));
-    setDirty(true);
+    markDirty();
   };
 
   const runEditorCommand = (command: string, value?: string) => {
@@ -893,15 +1119,18 @@ export function NotesModule({
   return (
     <section className="notes-workspace">
       <div className="notes-topbar">
-        <div className="notes-mode-switch" role="tablist" aria-label="笔记、知识库与生日">
+        <div className="notes-mode-switch" role="tablist" aria-label="笔记、知识库、生日与纪念日">
           <button className={mode === "notes" ? "active" : ""} onClick={() => setMode("notes")}>
-            <FileText size={16} /> 全部笔记
+            <FileText size={16} /> 笔记
           </button>
           <button className={mode === "knowledge" ? "active" : ""} onClick={() => setMode("knowledge")}>
-            <BookOpen size={16} /> 个人知识库
+            <BookOpen size={16} /> 知识库
           </button>
           <button className={mode === "birthdays" ? "active" : ""} onClick={() => setMode("birthdays")}>
             <Cake size={16} /> 生日
+          </button>
+          <button className={mode === "anniversaries" ? "active" : ""} onClick={() => setMode("anniversaries")}>
+            <Heart size={16} /> 纪念日
           </button>
         </div>
         <div className="notes-top-actions">
@@ -914,12 +1143,14 @@ export function NotesModule({
             onClick={() => {
               if (mode === "birthdays") {
                 openCreateBirthday();
+              } else if (mode === "anniversaries") {
+                openCreateAnniversary();
               } else {
                 void createNewNote();
               }
             }}
           >
-            <FilePlus2 size={16} /> {mode === "birthdays" ? "新建生日" : "新建笔记"}
+            <FilePlus2 size={16} /> {mode === "birthdays" ? "新建生日" : mode === "anniversaries" ? "新建纪念日" : "新建笔记"}
           </button>
         </div>
       </div>
@@ -975,7 +1206,7 @@ export function NotesModule({
                     disabled={aiBusy}
                     onChange={(event) => {
                       setTitle(event.target.value);
-                      setDirty(true);
+                      markDirty();
                     }}
                     placeholder="笔记标题"
                   />
@@ -1029,7 +1260,7 @@ export function NotesModule({
                       disabled={aiBusy}
                       onChange={(event) => {
                         setTagsText(event.target.value);
-                        setDirty(true);
+                        markDirty();
                       }}
                       placeholder="工作，灵感，阅读（逗号分隔）"
                     />
@@ -1039,7 +1270,7 @@ export function NotesModule({
                     disabled={aiBusy}
                     onClick={() => {
                       setPinned((value) => !value);
-                      setDirty(true);
+                      markDirty();
                     }}
                   >
                     {pinned ? <PinOff size={15} /> : <Pin size={15} />} {pinned ? "取消置顶" : "置顶"}
@@ -1049,7 +1280,7 @@ export function NotesModule({
                     disabled={aiBusy}
                     onClick={() => {
                       setKnowledgeEnabled((value) => !value);
-                      setDirty(true);
+                      markDirty();
                     }}
                   >
                     <BookOpen size={15} /> {knowledgeEnabled ? "已加入知识库" : "加入知识库"}
@@ -1178,7 +1409,7 @@ export function NotesModule({
             ))}
           </div>
         </div>
-      ) : (
+      ) : mode === "birthdays" ? (
         <div className="birthday-panel">
           <div className="birthday-heading">
             <div>
@@ -1215,6 +1446,46 @@ export function NotesModule({
                   <div className="birthday-item-actions">
                     <button title="编辑生日" onClick={() => editBirthday(item)}><Edit3 size={15} /></button>
                     <button className="danger" title="删除生日" onClick={() => void removeBirthday(item)}><Trash2 size={15} /></button>
+                  </div>
+                </article>
+              );
+            })}
+          </section>
+        </div>
+      ) : (
+        <div className="birthday-panel anniversary-panel">
+          <div className="birthday-heading">
+            <div>
+              <span className="birthday-kicker anniversary-kicker"><Heart size={15} /> 重要纪念日</span>
+              <h3>记录值得记住的日子</h3>
+              <p>支持阳历和农历，纪念日当天会在日历中显示并提醒。</p>
+            </div>
+          </div>
+          <section className="birthday-list-card birthday-list-card-full">
+            <div className="birthday-section-title">
+              <strong>纪念日记录 <em>{anniversaries.length}</em></strong>
+              <button className="birthday-refresh" onClick={() => void loadAnniversaries()}>
+                <RefreshCw size={14} /> 刷新
+              </button>
+            </div>
+            {!sortedAnniversaries.length ? (
+              <div className="birthday-empty"><Heart size={28} /><span>还没有纪念日</span><small>点击右上角“新建纪念日”添加后会显示在事件日历的对应日期。</small></div>
+            ) : sortedAnniversaries.map((item) => {
+              const days = daysUntilAnniversary(item);
+              return (
+                <article className="birthday-item anniversary-item" key={item.id}>
+                  <div className="birthday-item-date"><strong>{item.anniversary_month}</strong><span>月</span></div>
+                  <div className="birthday-item-main">
+                    <div className="birthday-item-head">
+                      <strong>{item.name}</strong>
+                      <span>{anniversaryDateLabel(item)}</span>
+                    </div>
+                    <p>{days === 0 ? "就是今天" : days === 1 ? "明天" : days !== null ? `${days} 天后` : "日期待确认"}{item.notes ? ` · ${item.notes}` : ""}</p>
+                    <small>{item.reminder_enabled ? `每年提醒 · ${item.reminder_time}` : "不提醒"}</small>
+                  </div>
+                  <div className="birthday-item-actions">
+                    <button title="编辑纪念日" onClick={() => editAnniversary(item)}><Edit3 size={15} /></button>
+                    <button className="danger" title="删除纪念日" onClick={() => void removeAnniversary(item)}><Trash2 size={15} /></button>
                   </div>
                 </article>
               );
@@ -1322,6 +1593,113 @@ export function NotesModule({
                 <button type="submit" className="app-dialog-primary" disabled={birthdaySaving}>
                   {birthdaySaving ? <Loader2 className="spin" size={15} /> : <Save size={15} />}
                   {birthdayEditingId ? "保存修改" : "添加生日"}
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>,
+        document.body,
+      )}
+
+      {anniversaryEditorOpen && createPortal(
+        <div className="app-dialog-layer birthday-editor-layer" role="presentation" onClick={closeAnniversaryEditor}>
+          <section
+            className="birthday-editor-sheet anniversary-editor-sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-label={anniversaryEditingId ? "编辑纪念日" : "新建纪念日"}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="birthday-editor-head">
+              <div>
+                <span className="birthday-kicker anniversary-kicker"><Heart size={15} /> 重要纪念日</span>
+                <h2>{anniversaryEditingId ? "编辑纪念日" : "新建纪念日"}</h2>
+                <p>提醒未设置具体时间时默认上午 10:00</p>
+              </div>
+              <button
+                type="button"
+                className="app-dialog-close"
+                aria-label="关闭"
+                disabled={anniversarySaving}
+                onClick={closeAnniversaryEditor}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <form
+              className="birthday-editor-form"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void saveAnniversary();
+              }}
+            >
+              <div className="birthday-editor-body">
+                <label className="birthday-field">
+                  <span>纪念日名称</span>
+                  <input ref={anniversaryNameInputRef} value={anniversaryName} onChange={(event) => setAnniversaryName(event.target.value)} placeholder="例如：结婚纪念日" maxLength={80} />
+                </label>
+                <div className="birthday-form-row">
+                  <label className="birthday-field">
+                    <span>历法</span>
+                    <select value={anniversaryCalendar} onChange={(event) => {
+                      const next = event.target.value as AnniversaryCalendarType;
+                      setAnniversaryCalendar(next);
+                      setAnniversaryLeapMonth(false);
+                      setAnniversaryDay((day) => Math.min(day, next === "lunar" ? 30 : 31));
+                    }}>
+                      <option value="solar">阳历</option>
+                      <option value="lunar">农历</option>
+                    </select>
+                  </label>
+                  <label className="birthday-field">
+                    <span>{anniversaryCalendar === "lunar" ? "农历月份" : "月份"}</span>
+                    <select value={anniversaryMonth} onChange={(event) => setAnniversaryMonth(Number(event.target.value))}>
+                      {Array.from({ length: 12 }, (_, index) => (
+                        <option key={index + 1} value={index + 1}>{index + 1} 月</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="birthday-field">
+                    <span>{anniversaryCalendar === "lunar" ? "农历日期" : "日期"}</span>
+                    <select value={anniversaryDay} onChange={(event) => setAnniversaryDay(Number(event.target.value))}>
+                      {Array.from({ length: anniversaryCalendar === "lunar" ? 30 : 31 }, (_, index) => (
+                        <option key={index + 1} value={index + 1}>{index + 1} 日</option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+                <div className="birthday-form-row">
+                  <label className="birthday-field">
+                    <span>起始年份（可选）</span>
+                    <input value={anniversaryYear} onChange={(event) => setAnniversaryYear(event.target.value.replace(/\D/g, "").slice(0, 4))} placeholder="例如 2020" inputMode="numeric" />
+                  </label>
+                  <label className="birthday-field">
+                    <span>提醒时间（可选）</span>
+                    <input type="time" value={anniversaryReminderTime} disabled={!anniversaryReminder} onChange={(event) => setAnniversaryReminderTime(event.target.value)} />
+                  </label>
+                </div>
+                {anniversaryCalendar === "lunar" && (
+                  <label className="birthday-check">
+                    <input type="checkbox" checked={anniversaryLeapMonth} onChange={(event) => setAnniversaryLeapMonth(event.target.checked)} />
+                    <span>按闰月记录（没有闰月时按普通月份提醒）</span>
+                  </label>
+                )}
+                <label className="birthday-check">
+                  <input type="checkbox" checked={anniversaryReminder} onChange={(event) => setAnniversaryReminder(event.target.checked)} />
+                  <span>纪念日当天提醒</span>
+                </label>
+                <label className="birthday-field">
+                  <span>备注（可选）</span>
+                  <textarea value={anniversaryNotes} onChange={(event) => setAnniversaryNotes(event.target.value)} placeholder="记录想说的话或其他备注" rows={2} />
+                </label>
+              </div>
+              <div className="app-dialog-actions birthday-editor-actions">
+                <button type="button" className="app-dialog-secondary" disabled={anniversarySaving} onClick={closeAnniversaryEditor}>
+                  取消
+                </button>
+                <button type="submit" className="app-dialog-primary" disabled={anniversarySaving}>
+                  {anniversarySaving ? <Loader2 className="spin" size={15} /> : <Save size={15} />}
+                  {anniversaryEditingId ? "保存修改" : "添加纪念日"}
                 </button>
               </div>
             </form>

@@ -1139,6 +1139,14 @@
   background: #3b82f6;
 }
 
+.wechat-calendar-day .birthday-dot {
+  left: calc(50% + 5px);
+}
+
+.wechat-calendar-day .anniversary-dot {
+  left: calc(50% - 10px);
+}
+
 .birthday-agenda-event {
   grid-template-columns: auto minmax(0, 1fr);
   border-color: rgba(59, 130, 246, 0.24);
@@ -1239,6 +1247,51 @@
 .birthday-detail-close {
   width: 100%;
   margin-top: 16px;
+}
+
+.anniversary-kicker {
+  color: #d9468f;
+}
+
+.anniversary-dot {
+  position: absolute;
+  bottom: 3px;
+  left: calc(50% + 7px);
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #d9468f;
+}
+
+.anniversary-agenda-event {
+  grid-template-columns: auto minmax(0, 1fr);
+  border-color: rgba(217, 70, 143, 0.24);
+  background: rgba(217, 70, 143, 0.06);
+}
+
+.agenda-event .anniversary-agenda-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  overflow: visible;
+  border-radius: 10px;
+  color: #d9468f;
+  background: rgba(217, 70, 143, 0.13);
+  font-size: inherit;
+  text-overflow: clip;
+  white-space: normal;
+}
+
+.anniversary-detail-icon {
+  color: #d9468f;
+  background: rgba(217, 70, 143, 0.12);
+}
+
+.anniversary-item .birthday-item-date {
+  color: #d9468f;
+  background: rgba(217, 70, 143, 0.09);
 }
 
 @media (max-width: 820px) {
@@ -1881,6 +1934,15 @@ button.nav-item.active.async-button-pending::after {
   }
 
   .notes-mode-switch button svg {
+    display: none;
+  }
+
+  .notes-mode-switch {
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .notes-mode-switch::-webkit-scrollbar {
     display: none;
   }
 

@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from sqlmodel import Session, SQLModel, create_engine, select
 
 from app import main
-from app.models import Birthday, ButlerConversation, Event, ModelProfile, Note, Source, SourceType, User
+from app.models import Anniversary, Birthday, ButlerConversation, Event, ModelProfile, Note, Source, SourceType, User
 from app.services import page_assistant
 from app.services.notes import refresh_note_knowledge_index
 from app.services.page_assistant import (
@@ -58,6 +58,7 @@ def test_page_skills_are_scoped_and_butler_has_no_floating_skill():
     assert page_assistant.resolve_page_skill("notes").id == "note.editor.v1"
     assert page_assistant.resolve_page_skill("notes", "knowledge").id == "knowledge.personal.v1"
     assert page_assistant.resolve_page_skill("notes", "birthdays").id == "birthday.records.v1"
+    assert page_assistant.resolve_page_skill("notes", "anniversaries").id == "anniversary.records.v1"
     assert page_assistant.resolve_page_skill("calendar").id == "calendar.agenda.v1"
     with pytest.raises(page_assistant.PageAssistantError):
         page_assistant.resolve_page_skill("butler")
@@ -122,6 +123,63 @@ def test_birthday_page_skill_lists_creates_and_updates_birthdays():
         assert updated["birthday"]["reminder_time"] == "09:30"
         events = toolbox.drain_events()
         assert events[-1]["resource_type"] == "birthday"
+        assert events[-1]["action"] == "updated"
+
+
+def test_anniversary_page_skill_lists_creates_and_updates_anniversaries():
+    engine = _engine()
+    with Session(engine) as session:
+        user = _user(session, "anniversary-user")
+        other = _user(session, "anniversary-other")
+        session.add(Anniversary(user_id=other.id, name="别人的纪念日", anniversary_month=5, anniversary_day=6))
+        session.commit()
+        task = create_ephemeral_page_task(
+            EphemeralPageTaskStore(),
+            session,
+            user_id=user.id,
+            view="notes",
+            page_kind="anniversaries",
+            page_label="纪念日",
+        )
+        assert task.skill_id == "anniversary.records.v1"
+        toolbox = PageToolbox(session=session, task=task, skill=PAGE_SKILLS[task.skill_id])
+        created = asyncio.run(
+            toolbox.execute(
+                "create_anniversary",
+                {
+                    "name": "结婚纪念日",
+                    "calendar_type": "lunar",
+                    "anniversary_month": 8,
+                    "anniversary_day": 15,
+                    "reminder_time": "",
+                },
+            )
+        )
+        assert created["status"] == "created"
+        assert created["anniversary"]["reminder_time"] == "10:00"
+        anniversary_id = created["anniversary"]["id"]
+        events = toolbox.drain_events()
+        assert events[-1]["resource_type"] == "anniversary"
+        assert events[-1]["action"] == "created"
+
+        listed = asyncio.run(toolbox.execute("list_anniversaries", {"query": "结婚"}))
+        assert [item["name"] for item in listed["anniversaries"]] == ["结婚纪念日"]
+        assert all(item["name"] != "别人的纪念日" for item in listed["anniversaries"])
+
+        updated = asyncio.run(
+            toolbox.execute(
+                "update_anniversary",
+                {
+                    "anniversary_id": anniversary_id,
+                    "reminder_time": "09:30",
+                    "notes": "一起吃晚饭",
+                },
+            )
+        )
+        assert updated["status"] == "applied"
+        assert updated["anniversary"]["reminder_time"] == "09:30"
+        events = toolbox.drain_events()
+        assert events[-1]["resource_type"] == "anniversary"
         assert events[-1]["action"] == "updated"
 
 

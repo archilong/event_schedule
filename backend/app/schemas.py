@@ -397,6 +397,46 @@ class BirthdayRead(BaseModel):
     updated_at: datetime
 
 
+class AnniversaryCreate(BaseModel):
+    id: Optional[str] = Field(default=None, max_length=64)
+    name: str = Field(min_length=1, max_length=80)
+    calendar_type: Literal["solar", "lunar"] = "solar"
+    anniversary_month: int = Field(ge=1, le=12)
+    anniversary_day: int = Field(ge=1, le=31)
+    anniversary_year: Optional[int] = Field(default=None, ge=1900, le=2200)
+    is_leap_month: bool = False
+    reminder_enabled: bool = True
+    reminder_time: str = Field(default="10:00", max_length=5)
+    notes: str = Field(default="", max_length=2000)
+
+
+class AnniversaryUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    calendar_type: Optional[Literal["solar", "lunar"]] = None
+    anniversary_month: Optional[int] = Field(default=None, ge=1, le=12)
+    anniversary_day: Optional[int] = Field(default=None, ge=1, le=31)
+    anniversary_year: Optional[int] = Field(default=None, ge=1900, le=2200)
+    is_leap_month: Optional[bool] = None
+    reminder_enabled: Optional[bool] = None
+    reminder_time: Optional[str] = Field(default=None, max_length=5)
+    notes: Optional[str] = Field(default=None, max_length=2000)
+
+
+class AnniversaryRead(BaseModel):
+    id: str
+    name: str
+    calendar_type: Literal["solar", "lunar"]
+    anniversary_month: int
+    anniversary_day: int
+    anniversary_year: Optional[int]
+    is_leap_month: bool
+    reminder_enabled: bool
+    reminder_time: str
+    notes: str
+    created_at: datetime
+    updated_at: datetime
+
+
 class NoteRevisionRead(BaseModel):
     id: str
     note_id: str
@@ -650,6 +690,7 @@ class BootstrapRead(BaseModel):
     tags: list[TagRead] = Field(default_factory=list)
     models: list[ModelProfileRead] = Field(default_factory=list)
     birthdays: list[BirthdayRead] = Field(default_factory=list)
+    anniversaries: list[AnniversaryRead] = Field(default_factory=list)
     stats: StatsRead
 
 
@@ -657,6 +698,7 @@ class SyncSnapshotRead(BaseModel):
     events: list[dict[str, Any]] = Field(default_factory=list)
     tags: list[dict[str, Any]] = Field(default_factory=list)
     birthdays: list[dict[str, Any]] = Field(default_factory=list)
+    anniversaries: list[dict[str, Any]] = Field(default_factory=list)
     notes: list[dict[str, Any]] = Field(default_factory=list)
     preferences: dict[str, Any] = Field(default_factory=dict)
 
@@ -665,6 +707,7 @@ class SyncSnapshotWrite(BaseModel):
     events: list[dict[str, Any]] = Field(default_factory=list)
     tags: list[dict[str, Any]] = Field(default_factory=list)
     birthdays: list[dict[str, Any]] = Field(default_factory=list)
+    anniversaries: list[dict[str, Any]] = Field(default_factory=list)
     notes: list[dict[str, Any]] = Field(default_factory=list)
     preferences: dict[str, Any] = Field(default_factory=dict)
 

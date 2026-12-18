@@ -28,7 +28,7 @@ from app.db import (
     run_in_session_thread,
 )
 from app.model_capabilities import normalize_model_capabilities, supports_native_vision
-from app.models import AIQuotaPeriod, AIQuotaReservation, AIUsageLog, AdminSession, AuthSession, Birthday, ButlerChange, ButlerConversation, ButlerGeneratedFile, ButlerMessage, ButlerTurn, Event, EventStatus, ExtractionJob, ExtractionMethod, FreeModelConfig, KnowledgeCard, KnowledgeChunk, ModelProfile, Note, NoteAsset, NoteRevision, Priority, Source, SourceType, Tag, User, new_id, utc_now
+from app.models import AIQuotaPeriod, AIQuotaReservation, AIUsageLog, AdminSession, AuthSession, Anniversary, Birthday, ButlerChange, ButlerConversation, ButlerGeneratedFile, ButlerMessage, ButlerTurn, Event, EventStatus, ExtractionJob, ExtractionMethod, FreeModelConfig, KnowledgeCard, KnowledgeChunk, ModelProfile, Note, NoteAsset, NoteRevision, Priority, Source, SourceType, Tag, User, new_id, utc_now
 from app.schemas import (
     AIUsageClearRead,
     AIUsageSummaryRead,
@@ -46,6 +46,9 @@ from app.schemas import (
     AppUpdateRead,
     AuthResponse,
     AuthUserRead,
+    AnniversaryCreate,
+    AnniversaryRead,
+    AnniversaryUpdate,
     BirthdayCreate,
     BirthdayRead,
     BirthdayUpdate,
@@ -126,7 +129,7 @@ from app.services.page_assistant import (
     page_task_snapshot,
 )
 from app.services.rate_limit import AI_RATE_LIMITER, LOGIN_RATE_LIMITER
-from app.utils import dumps_json, ensure_aware, loads_json, urgency_for, hash_password, verify_password
+from app.utils import dumps_json, ensure_aware, loads_json, remaining_seconds, urgency_for, hash_password, verify_password
 from app.config import get_settings
 
 
@@ -154,7 +157,7 @@ def _optional_regex(value: str) -> str | None:
     stripped = value.strip()
     return stripped or None
 
-app = FastAPI(title="事件管家 API", version="0.0.25")
+app = FastAPI(title="事件管家 API", version="0.0.26")
 
 app.add_middleware(
     CORSMiddleware,
@@ -3170,16 +3173,23 @@ def bootstrap(session: SessionDep, user: CurrentUser) -> BootstrapRead:
         .where(Birthday.user_id == user.id)
         .order_by(col(Birthday.birth_month), col(Birthday.birth_day), col(Birthday.name))
     ).all()
+    anniversaries = session.exec(
+        select(Anniversary)
+        .where(Anniversary.user_id == user.id)
+        .order_by(col(Anniversary.anniversary_month), col(Anniversary.anniversary_day), col(Anniversary.name))
+    ).all()
     return BootstrapRead(
         events=_read_events_with_sources(events, session),
         tags=[read_tag(tag) for tag in tags],
         models=[read_profile(profile) for profile in profiles],
         birthdays=[_birthday_read(item) for item in birthdays],
+        anniversaries=[_anniversary_read(item) for item in anniversaries],
         stats=_build_stats(events),
     )
 
 
-def _snapshot_event_dict(event: Event) -> dict[str, Any]:
+def _snapshot_event_dict(event: Event, source_type: SourceType | None = None) -> dict[str, Any]:
+    urgency_level, urgency_score = urgency_for(event)
     return {
         "id": event.id,
         "title": event.title,
@@ -3192,6 +3202,7 @@ def _snapshot_event_dict(event: Event) -> dict[str, Any]:
         "priority": str(event.priority.value if hasattr(event.priority, "value") else event.priority),
         "tag_id": event.tag_id,
         "source_id": event.source_id,
+        "source_type": str(source_type.value) if source_type else None,
         "confidence": event.confidence,
         "extraction_method": str(event.extraction_method.value if hasattr(event.extraction_method, "value") else event.extraction_method),
         "location": event.location,
@@ -3202,14 +3213,25 @@ def _snapshot_event_dict(event: Event) -> dict[str, Any]:
         "timezone": event.timezone,
         "created_at": event.created_at.isoformat(),
         "updated_at": event.updated_at.isoformat(),
+        "remaining_seconds": remaining_seconds(event),
+        "urgency_level": urgency_level,
+        "urgency_score": urgency_score,
     }
 
 
 @app.get("/sync/snapshot", response_model=SyncSnapshotRead)
 def get_sync_snapshot(session: SessionDep, user: CurrentUser) -> SyncSnapshotRead:
     events = session.exec(select(Event).where(Event.user_id == user.id)).all()
+    source_ids = {event.source_id for event in events if event.source_id}
+    source_types: dict[str, SourceType] = {}
+    if source_ids:
+        rows = session.exec(
+            select(Source).where(Source.user_id == user.id, col(Source.id).in_(list(source_ids)))
+        ).all()
+        source_types = {source.id: source.type for source in rows}
     tags = session.exec(select(Tag).where(Tag.user_id == user.id)).all()
     birthdays = session.exec(select(Birthday).where(Birthday.user_id == user.id)).all()
+    anniversaries = session.exec(select(Anniversary).where(Anniversary.user_id == user.id)).all()
     notes = session.exec(select(Note).where(Note.user_id == user.id, Note.deleted_at == None)).all()  # noqa: E711
     card_by_note: dict[str, KnowledgeCard] = {}
     if notes:
@@ -3221,7 +3243,7 @@ def get_sync_snapshot(session: SessionDep, user: CurrentUser) -> SyncSnapshotRea
         ).all()
         card_by_note = {card.note_id: card for card in cards}
     return SyncSnapshotRead(
-        events=[_snapshot_event_dict(item) for item in events],
+        events=[_snapshot_event_dict(item, source_types.get(item.source_id or "")) for item in events],
         tags=[
             {
                 "id": item.id,
@@ -3235,6 +3257,7 @@ def get_sync_snapshot(session: SessionDep, user: CurrentUser) -> SyncSnapshotRea
             for item in tags
         ],
         birthdays=[_birthday_read(item).model_dump(mode="json") for item in birthdays],
+        anniversaries=[_anniversary_read(item).model_dump(mode="json") for item in anniversaries],
         notes=[read_note(item, card_by_note.get(item.id)).model_dump(mode="json") for item in notes],
         preferences={"knowledge_auto_refine": bool(user.knowledge_auto_refine)},
     )
@@ -3266,6 +3289,7 @@ def put_sync_snapshot(
     session.exec(sql_delete(Note).where(Note.user_id == user.id))
     session.exec(sql_delete(Event).where(Event.user_id == user.id))
     session.exec(sql_delete(Birthday).where(Birthday.user_id == user.id))
+    session.exec(sql_delete(Anniversary).where(Anniversary.user_id == user.id))
     session.exec(sql_delete(Tag).where(Tag.user_id == user.id))
 
     tag_ids = {
@@ -3382,6 +3406,43 @@ def put_sync_snapshot(
             created_at=_parse_snapshot_datetime(item.get("created_at")) or utc_now(),
             updated_at=_parse_snapshot_datetime(item.get("updated_at")) or utc_now(),
         ))
+    for item in payload.anniversaries:
+        if not item.get("id") or not item.get("name"):
+            continue
+        calendar_type = "lunar" if item.get("calendar_type") == "lunar" else "solar"
+        anniversary_month = int(item.get("anniversary_month") or 1)
+        anniversary_day = int(item.get("anniversary_day") or 1)
+        reminder_time = str(item.get("reminder_time") or "10:00")[:5]
+        if not (1 <= anniversary_month <= 12 and 1 <= anniversary_day <= (30 if calendar_type == "lunar" else 31)):
+            continue
+        if calendar_type == "solar" and anniversary_month in (2, 4, 6, 9, 11):
+            if anniversary_day > (29 if anniversary_month == 2 else 30):
+                continue
+        if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", reminder_time):
+            reminder_time = "10:00"
+        anniversary_year = None
+        if item.get("anniversary_year"):
+            try:
+                parsed_year = int(item["anniversary_year"])
+            except (TypeError, ValueError):
+                parsed_year = 0
+            if 1900 <= parsed_year <= 2200:
+                anniversary_year = parsed_year
+        session.add(Anniversary(
+            id=str(item["id"])[:64],
+            user_id=user.id,
+            name=str(item["name"])[:80],
+            calendar_type=calendar_type,
+            anniversary_month=anniversary_month,
+            anniversary_day=anniversary_day,
+            anniversary_year=anniversary_year,
+            is_leap_month=bool(item.get("is_leap_month")) if calendar_type == "lunar" else False,
+            reminder_enabled=bool(item.get("reminder_enabled", True)),
+            reminder_time=reminder_time,
+            notes=str(item.get("notes") or ""),
+            created_at=_parse_snapshot_datetime(item.get("created_at")) or utc_now(),
+            updated_at=_parse_snapshot_datetime(item.get("updated_at")) or utc_now(),
+        ))
     session.flush()
     for item in payload.notes:
         if not item.get("id"):
@@ -3416,6 +3477,7 @@ def put_sync_snapshot(
         "events": len(payload.events),
         "tags": len(payload.tags),
         "birthdays": len(payload.birthdays),
+        "anniversaries": len(payload.anniversaries),
         "notes": len(payload.notes),
     }
 
@@ -3506,6 +3568,42 @@ def _birthday_read(item: Birthday) -> BirthdayRead:
         created_at=ensure_aware(item.created_at),
         updated_at=ensure_aware(item.updated_at),
     )
+
+
+def _anniversary_read(item: Anniversary) -> AnniversaryRead:
+    return AnniversaryRead(
+        id=item.id,
+        name=item.name,
+        calendar_type="lunar" if item.calendar_type == "lunar" else "solar",
+        anniversary_month=item.anniversary_month,
+        anniversary_day=item.anniversary_day,
+        anniversary_year=item.anniversary_year,
+        is_leap_month=bool(item.is_leap_month),
+        reminder_enabled=bool(item.reminder_enabled),
+        reminder_time=item.reminder_time or "10:00",
+        notes=item.notes or "",
+        created_at=ensure_aware(item.created_at),
+        updated_at=ensure_aware(item.updated_at),
+    )
+
+
+def _validate_anniversary_fields(
+    calendar_type: str,
+    month: int,
+    day: int,
+    reminder_time: str,
+) -> str:
+    max_day = 31 if calendar_type == "solar" else 30
+    if month < 1 or month > 12 or day < 1 or day > max_day:
+        raise HTTPException(status_code=422, detail="纪念日日期无效")
+    if calendar_type == "solar" and month in (2, 4, 6, 9, 11):
+        max_day = 29 if month == 2 else 30
+        if day > max_day:
+            raise HTTPException(status_code=422, detail="阳历纪念日日期无效")
+    cleaned_time = (reminder_time or "10:00").strip()
+    if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", cleaned_time):
+        raise HTTPException(status_code=422, detail="提醒时间格式应为 HH:MM")
+    return cleaned_time
 
 
 def _validate_birthday_fields(
@@ -3620,6 +3718,104 @@ def delete_birthday(birthday_id: str, session: SessionDep, user: CurrentUser) ->
     item = session.get(Birthday, birthday_id)
     if not item or item.user_id != user.id:
         raise HTTPException(status_code=404, detail="生日记录不存在")
+    session.delete(item)
+    session.commit()
+    return {"status": "deleted"}
+
+
+@app.get("/anniversaries", response_model=list[AnniversaryRead])
+def list_anniversaries(session: SessionDep, user: CurrentUser) -> list[AnniversaryRead]:
+    items = session.exec(
+        select(Anniversary)
+        .where(Anniversary.user_id == user.id)
+        .order_by(col(Anniversary.anniversary_month), col(Anniversary.anniversary_day), col(Anniversary.name))
+    ).all()
+    return [_anniversary_read(item) for item in items]
+
+
+@app.post("/anniversaries", response_model=AnniversaryRead)
+def create_anniversary(
+    payload: AnniversaryCreate,
+    session: SessionDep,
+    user: CurrentUser,
+) -> AnniversaryRead:
+    name = payload.name.strip()[:80]
+    if not name:
+        raise HTTPException(status_code=422, detail="请填写纪念日名称")
+    reminder_time = _validate_anniversary_fields(
+        payload.calendar_type,
+        payload.anniversary_month,
+        payload.anniversary_day,
+        payload.reminder_time,
+    )
+    if payload.id:
+        existing = session.get(Anniversary, payload.id)
+        if existing:
+            if existing.user_id != user.id:
+                raise HTTPException(status_code=409, detail="纪念日 ID 已被其他账户使用")
+            return _anniversary_read(existing)
+    item = Anniversary(
+        **({"id": payload.id} if payload.id else {}),
+        user_id=user.id,
+        name=name,
+        calendar_type=payload.calendar_type,
+        anniversary_month=payload.anniversary_month,
+        anniversary_day=payload.anniversary_day,
+        anniversary_year=payload.anniversary_year,
+        is_leap_month=payload.is_leap_month if payload.calendar_type == "lunar" else False,
+        reminder_enabled=payload.reminder_enabled,
+        reminder_time=reminder_time,
+        notes=payload.notes.strip()[:2000],
+    )
+    session.add(item)
+    session.commit()
+    session.refresh(item)
+    return _anniversary_read(item)
+
+
+@app.patch("/anniversaries/{anniversary_id}", response_model=AnniversaryRead)
+def update_anniversary(
+    anniversary_id: str,
+    payload: AnniversaryUpdate,
+    session: SessionDep,
+    user: CurrentUser,
+) -> AnniversaryRead:
+    item = session.get(Anniversary, anniversary_id)
+    if not item or item.user_id != user.id:
+        raise HTTPException(status_code=404, detail="纪念日记录不存在")
+    data = payload.model_dump(exclude_unset=True)
+    calendar_type = data.get("calendar_type", item.calendar_type)
+    month = data.get("anniversary_month", item.anniversary_month)
+    day = data.get("anniversary_day", item.anniversary_day)
+    reminder_time = _validate_anniversary_fields(
+        calendar_type,
+        month,
+        day,
+        data.get("reminder_time", item.reminder_time),
+    )
+    if "name" in data:
+        data["name"] = str(data["name"] or "").strip()[:80]
+        if not data["name"]:
+            raise HTTPException(status_code=422, detail="请填写纪念日名称")
+    if "notes" in data:
+        data["notes"] = str(data["notes"] or "").strip()[:2000]
+    data["reminder_time"] = reminder_time
+    if calendar_type != "lunar":
+        data["is_leap_month"] = False
+    for key, value in data.items():
+        setattr(item, key, value)
+    item.updated_at = utc_now()
+    session.add(item)
+    session.commit()
+    session.refresh(item)
+    return _anniversary_read(item)
+
+
+@app.delete("/anniversaries/{anniversary_id}")
+def delete_anniversary(anniversary_id: str, session: SessionDep, user: CurrentUser) -> dict[str, str]:
+    item = session.get(Anniversary, anniversary_id)
+    if not item or item.user_id != user.id:
+        raise HTTPException(status_code=404, detail="纪念日记录不存在")
     session.delete(item)
     session.commit()
     return {"status": "deleted"}

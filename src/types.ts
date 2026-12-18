@@ -1,3 +1,4 @@
+import type { AnniversaryItem } from "./utils/anniversaries";
 import type { BirthdayItem } from "./utils/birthdays";
 
 export type EventStatus = "pending" | "in_progress" | "done" | "archived" | "trashed";
@@ -174,10 +175,10 @@ export interface PageAssistantStep {
 export interface PageAssistantResourceUpdate {
   event_id: string;
   type: "resource.updated";
-  resource_type: "note" | "event" | "birthday";
+  resource_type: "note" | "event" | "birthday" | "anniversary";
   action: "created" | "updated";
   summary: string;
-  resource: NoteItem | EventItem | BirthdayItem;
+  resource: NoteItem | EventItem | BirthdayItem | AnniversaryItem;
 }
 
 export interface PageAssistantTurn {
@@ -409,6 +410,7 @@ export interface SyncSnapshot {
   events: EventItem[];
   tags: Tag[];
   birthdays: import("./utils/birthdays").BirthdayItem[];
+  anniversaries: AnniversaryItem[];
   notes: NoteItem[];
   preferences?: {
     knowledge_auto_refine?: boolean;

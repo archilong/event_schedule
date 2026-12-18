@@ -1,5 +1,6 @@
 import type { AIUsageSummary, AppUpdateInfo, AuthResponse, AuthUser, ButlerChatResponse, ButlerConversation, ButlerMessage, ButlerSyncResponse, Draft, EventItem, ExtractResponse, KnowledgeOverview, KnowledgeSearchResult, ModelProfile, NoteAsset, NoteItem, NoteRevision, PageAssistantTask, Source, Stats, Tag, SyncSnapshot } from "./types";
 import type { BirthdayItem } from "./utils/birthdays";
+import type { AnniversaryItem } from "./utils/anniversaries";
 import {
   applyLocalMutation,
   createEmptyWorkspace,
@@ -13,7 +14,7 @@ import {
   type LocalMutation,
   type LocalWorkspace,
 } from "./offlineSync";
-import { createLocalBirthday, createLocalEvent, createLocalNote, hydrateEventReminder, hydrateLocalEvent } from "./utils/appHelpers";
+import { createLocalAnniversary, createLocalBirthday, createLocalEvent, createLocalNote, hydrateEventReminder, hydrateLocalEvent } from "./utils/appHelpers";
 
 const rawApiBase = import.meta.env.VITE_API_BASE || (import.meta.env.DEV ? "http://127.0.0.1:8000" : window.location.origin);
 export const API_BASE = rawApiBase.replace(/\/+$/, "");
@@ -212,6 +213,7 @@ export async function mergeRemoteRecordsIntoLocal(
     tags?: Tag[];
     notes?: NoteItem[];
     birthdays?: BirthdayItem[];
+    anniversaries?: AnniversaryItem[];
     models?: ModelProfile[];
     preferences?: Record<string, unknown>;
   },
@@ -289,6 +291,9 @@ function mutationResultPatch(
     case "birthday.create":
     case "birthday.update":
       return { birthdays: [response as BirthdayItem] };
+    case "anniversary.create":
+    case "anniversary.update":
+      return { anniversaries: [response as AnniversaryItem] };
     case "tag.create":
     case "tag.update":
       return { tags: [response as Tag] };
@@ -353,6 +358,18 @@ async function pushMutation(mutation: LocalMutation): Promise<unknown> {
       });
     case "birthday.delete":
       return request(`/birthdays/${encodeURIComponent(mutation.id)}`, { method: "DELETE" });
+    case "anniversary.create":
+      return request<AnniversaryItem>("/anniversaries", {
+        method: "POST",
+        body: JSON.stringify({ ...mutation.entity, id: mutation.entity.id }),
+      });
+    case "anniversary.update":
+      return request<AnniversaryItem>(`/anniversaries/${encodeURIComponent(mutation.id)}`, {
+        method: "PATCH",
+        body: JSON.stringify(mutation.patch),
+      });
+    case "anniversary.delete":
+      return request(`/anniversaries/${encodeURIComponent(mutation.id)}`, { method: "DELETE" });
     case "tag.create":
       return request<Tag>("/tags", {
         method: "POST",
@@ -419,10 +436,10 @@ export const api = {
   register: (payload: { username: string; password: string }) =>
     request<AuthResponse>("/auth/register", { method: "POST", body: JSON.stringify(payload) }),
   me: () => request<AuthUser>("/auth/me"),
-  bootstrap: () => request<{ events: EventItem[]; tags: Tag[]; models: ModelProfile[]; birthdays: BirthdayItem[]; stats: Stats }>("/bootstrap"),
+  bootstrap: () => request<{ events: EventItem[]; tags: Tag[]; models: ModelProfile[]; birthdays: BirthdayItem[]; anniversaries: AnniversaryItem[]; stats: Stats }>("/bootstrap"),
   syncSnapshot: () => request<SyncSnapshot>("/sync/snapshot"),
   putSyncSnapshot: (payload: SyncSnapshot) =>
-    request<{ status: string; events: number; tags: number; birthdays: number; notes: number }>("/sync/snapshot", {
+    request<{ status: string; events: number; tags: number; birthdays: number; anniversaries: number; notes: number }>("/sync/snapshot", {
       method: "PUT",
       body: JSON.stringify(payload),
       timeoutMs: 60_000,
@@ -491,6 +508,10 @@ export const api = {
   mergeBirthdaysToLocal: async (birthdays: BirthdayItem[]) => {
     if (!activeLocalUserId || !birthdays.length) return;
     await mergeServerWorkspaceData(activeLocalUserId, { birthdays });
+  },
+  mergeAnniversariesToLocal: async (anniversaries: AnniversaryItem[]) => {
+    if (!activeLocalUserId || !anniversaries.length) return;
+    await mergeServerWorkspaceData(activeLocalUserId, { anniversaries });
   },
   createEvent: async (payload: Record<string, unknown>) => {
     const entity = createLocalEvent(payload, `local-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
@@ -679,6 +700,24 @@ export const api = {
   },
   deleteBirthday: async (id: string) => {
     await persistMutation({ kind: "birthday.delete", id });
+    void flushOfflineMutations();
+    return { status: "deleted" };
+  },
+  anniversaries: () => request<AnniversaryItem[]>("/anniversaries"),
+  createAnniversary: async (payload: Omit<AnniversaryItem, "id" | "created_at" | "updated_at">) => {
+    const entity = createLocalAnniversary(payload, `local-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+    await persistMutation({ kind: "anniversary.create", entity });
+    void flushOfflineMutations();
+    return entity;
+  },
+  updateAnniversary: async (id: string, payload: Partial<Omit<AnniversaryItem, "id" | "created_at" | "updated_at">>) => {
+    await persistMutation({ kind: "anniversary.update", id, patch: payload });
+    void flushOfflineMutations();
+    const current = (await loadLocalWorkspace(activeLocalUserId))?.anniversaries.find((item) => item.id === id);
+    return { ...(current as AnniversaryItem), ...payload, updated_at: new Date().toISOString() };
+  },
+  deleteAnniversary: async (id: string) => {
+    await persistMutation({ kind: "anniversary.delete", id });
     void flushOfflineMutations();
     return { status: "deleted" };
   },

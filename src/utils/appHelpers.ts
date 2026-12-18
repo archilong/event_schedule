@@ -1,4 +1,5 @@
 import type { EventItem, ModelProfile, Tag } from "../types";
+import type { AnniversaryItem } from "./anniversaries";
 import type { BirthdayItem } from "./birthdays";
 
 export type EventDisplayMode = "flat" | "stack";
@@ -56,8 +57,54 @@ export function hydrateEventReminder(event: EventItem): EventItem {
   };
 }
 
+function validIsoDate(value: unknown): string | null {
+  if (typeof value !== "string" || !value.trim()) return null;
+  const parsed = new Date(value);
+  return Number.isFinite(parsed.getTime()) ? value : null;
+}
+
+export function normalizeEventItem(raw: EventItem): EventItem {
+  const now = new Date().toISOString();
+  const issuedAt = validIsoDate(raw.issued_at) ?? now;
+  const deadlineAt = validIsoDate(raw.deadline_at) ?? issuedAt;
+  const startAt = validIsoDate(raw.start_at) ?? issuedAt;
+  const reminderAt = validIsoDate(raw.reminder_at);
+  const hydrated = hydrateEventReminder({
+    ...raw,
+    id: String(raw.id || `local-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`),
+    title: typeof raw.title === "string" && raw.title.trim() ? raw.title : "未命名事件",
+    issued_at: issuedAt,
+    deadline_at: deadlineAt,
+    start_at: startAt,
+    reminder_at: reminderAt,
+    status: raw.status || "pending",
+    priority: raw.priority || "normal",
+    tag_id: raw.tag_id ?? null,
+    source_id: raw.source_id ?? null,
+    source_type: raw.source_type ?? null,
+    confidence: Number.isFinite(raw.confidence) ? raw.confidence : 1,
+    extraction_method: raw.extraction_method || "manual",
+    location: raw.location ?? null,
+    participants: Array.isArray(raw.participants) ? raw.participants : [],
+    source_quote: raw.source_quote ?? null,
+    warnings: Array.isArray(raw.warnings) ? raw.warnings : [],
+    notes: raw.notes ?? null,
+    timezone: raw.timezone || "Asia/Shanghai",
+    created_at: validIsoDate(raw.created_at) ?? issuedAt,
+    updated_at: validIsoDate(raw.updated_at) ?? issuedAt,
+    remaining_seconds: Number.isFinite(raw.remaining_seconds) ? raw.remaining_seconds : 0,
+    urgency_level: typeof raw.urgency_level === "string" && raw.urgency_level.trim() ? raw.urgency_level : "普通",
+    urgency_score: Number.isFinite(raw.urgency_score) ? raw.urgency_score : 0,
+  });
+  return {
+    ...hydrated,
+    reminder_enabled: Boolean(hydrated.reminder_enabled),
+    reminder_at: hydrated.reminder_enabled ? hydrated.reminder_at ?? null : null,
+  };
+}
+
 export function hydrateEventsReminders(events: EventItem[]): EventItem[] {
-  return events.map(hydrateEventReminder);
+  return events.map(normalizeEventItem);
 }
 
 export function resolveEventReminderDate(event: EventItem): Date | null {
@@ -78,19 +125,7 @@ export function resolveDefaultModel(models: ModelProfile[]): ModelProfile | unde
 }
 
 export function hydrateLocalEvent(raw: EventItem): EventItem {
-  return hydrateEventReminder({
-    ...raw,
-    issued_at: raw.issued_at || new Date().toISOString(),
-    start_at: raw.start_at ?? raw.issued_at ?? new Date().toISOString(),
-    participants: Array.isArray(raw.participants) ? raw.participants : [],
-    warnings: Array.isArray(raw.warnings) ? raw.warnings : [],
-    confidence: Number.isFinite(raw.confidence) ? raw.confidence : 1,
-    extraction_method: raw.extraction_method || "manual",
-    timezone: raw.timezone || "Asia/Shanghai",
-    remaining_seconds: Number.isFinite(raw.remaining_seconds) ? raw.remaining_seconds : 0,
-    urgency_level: raw.urgency_level || "普通",
-    urgency_score: Number.isFinite(raw.urgency_score) ? raw.urgency_score : 0,
-  });
+  return normalizeEventItem(raw);
 }
 
 export function createLocalEvent(payload: Record<string, unknown>, id: string, now = new Date().toISOString()): EventItem {
@@ -150,6 +185,19 @@ export function createLocalBirthday(
   id: string,
   now = new Date().toISOString(),
 ): BirthdayItem {
+  return {
+    ...payload,
+    id,
+    created_at: now,
+    updated_at: now,
+  };
+}
+
+export function createLocalAnniversary(
+  payload: Omit<AnniversaryItem, "id" | "created_at" | "updated_at">,
+  id: string,
+  now = new Date().toISOString(),
+): AnniversaryItem {
   return {
     ...payload,
     id,

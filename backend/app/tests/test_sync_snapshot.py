@@ -68,6 +68,11 @@ def test_snapshot_upload_replaces_cloud_workspace_and_is_scoped_to_user(tmp_path
         assert uploaded.status_code == 200, uploaded.text
         snapshot = client.get("/sync/snapshot").json()
         assert snapshot["events"][0]["id"] == "local-event-1"
+        assert isinstance(snapshot["events"][0]["urgency_level"], str)
+        assert snapshot["events"][0]["urgency_level"]
+        assert isinstance(snapshot["events"][0]["urgency_score"], int)
+        assert isinstance(snapshot["events"][0]["remaining_seconds"], int)
+        assert snapshot["events"][0]["source_type"] is None
         assert {item["id"]: item["name"] for item in snapshot["tags"]} == {
             "local-tag-1": "离线标签",
             "local-tag-child": "离线子标签",
