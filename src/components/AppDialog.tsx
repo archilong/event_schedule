@@ -81,6 +81,7 @@ export function AppDialog({
 
   if (!request) return null;
   const hasFooterActions = !request.hideCancel || Boolean(request.secondaryLabel && request.onSecondary);
+  const visualTone = request.tone === "danger" ? "normal" : request.tone ?? "normal";
   const progressPercent = request.progress
     ? Math.max(0, Math.min(100, Number.isFinite(request.progress.percent) ? request.progress.percent : 0))
     : 0;
@@ -93,14 +94,14 @@ export function AppDialog({
       }
     }}>
       <section
-        className={`app-dialog-card app-dialog-${request.tone ?? "normal"}`}
+        className={`app-dialog-card app-dialog-${visualTone}`}
         role="dialog"
         aria-modal="true"
         aria-label={request.title}
         onClick={(event) => event.stopPropagation()}
       >
         <div className="app-dialog-icon">
-          {request.tone === "danger" || request.tone === "warning"
+          {visualTone === "warning"
             ? <AlertTriangle size={24} />
             : <Info size={24} />}
         </div>
@@ -167,7 +168,7 @@ export function AppDialog({
             type="button"
             ref={confirmRef}
             disabled={busy}
-            className={request.tone === "danger" ? "app-dialog-danger" : "app-dialog-primary"}
+            className="app-dialog-primary"
             onClick={async () => {
               setBusy(true);
               setError(null);
@@ -190,7 +191,7 @@ export function AppDialog({
             type="button"
             ref={confirmRef}
             disabled={busy}
-            className={request.tone === "danger" ? "app-dialog-danger app-dialog-single" : "app-dialog-primary app-dialog-single"}
+            className="app-dialog-primary app-dialog-single"
             onClick={async () => {
               setBusy(true);
               setError(null);

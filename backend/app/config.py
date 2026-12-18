@@ -54,10 +54,10 @@ class Settings(BaseSettings):
     ai_tokens_per_point: int = 10_000
     ai_usage_retention_days: int = 90
     ai_quota_reservation_seconds: int = 600
-    app_update_version: str = "0.0.20"
-    app_update_version_code: int = 27
+    app_update_version: str = "0.0.21"
+    app_update_version_code: int = 28
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.20：修复无本地修改时启动仍提示数据不一致；同步判断覆盖全部设置并支持单边变更后台自动同步；生日页仅展示记录，新建和编辑改为应用内弹窗；更新提示点击后直接显示下载进度并自动打开安装界面。"
+    app_update_notes: str = "事件管家 0.0.21：删除确认弹窗统一改为正常的应用内弹窗样式，保留取消和确认操作。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
