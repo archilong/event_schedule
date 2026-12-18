@@ -626,6 +626,21 @@ function App() {
     setSelectedEvent((current) => current ? hydratedEvents.find((event) => event.id === current.id) ?? null : null);
   }, []);
 
+  const applyRemoteSnapshotInBackground = useCallback(async (
+    userId: string,
+    local: NonNullable<Awaited<ReturnType<typeof loadLocalWorkspace>>>,
+    remote: SyncSnapshot,
+  ) => {
+    const next = workspaceFromRemote(remote, local);
+    await replaceLocalWorkspace(userId, next);
+    await updateLocalSyncMeta(userId, {
+      lastSyncedAt: Date.now(),
+      serverFingerprint: localSnapshotFingerprint(remote),
+    });
+    applyWorkspaceToUi(next);
+    setKnowledgeAutoRefine(remote.preferences?.knowledge_auto_refine !== false);
+  }, [applyWorkspaceToUi]);
+
   const resolveLoginConflict = useCallback(async (userId: string, local: Awaited<ReturnType<typeof loadLocalWorkspace>>, remote: SyncSnapshot) => {
     const localWorkspace = local ?? createEmptyWorkspace();
     const changes = workspaceDiffSummary(localWorkspace, remote);
@@ -887,7 +902,19 @@ function App() {
             });
             setKnowledgeAutoRefine(remote.preferences?.knowledge_auto_refine !== false);
           } else if (isSnapshotEmpty(remote) || !workspacesEqual(current, remote)) {
-            await resolveLoginConflict(userId, local, remote);
+            const remoteFingerprint = localSnapshotFingerprint(remote);
+            const localFingerprint = localSnapshotFingerprint(toSyncSnapshot(current));
+            const baseline = metaAfterFlush.serverFingerprint;
+            const remoteIsNewer = !isSnapshotEmpty(remote)
+              && Boolean(baseline)
+              && localFingerprint === baseline
+              && remoteFingerprint !== baseline;
+            if (remoteIsNewer) {
+              // 本地自上次同步后没有改动，云端有更新（AI / 网页 / 其他设备）：后台自动拉取。
+              await applyRemoteSnapshotInBackground(userId, current, remote);
+            } else {
+              await resolveLoginConflict(userId, local, remote);
+            }
           } else {
             applyWorkspaceToUi(current);
             await updateLocalSyncMeta(userId, {
@@ -906,7 +933,7 @@ function App() {
     return () => {
       cancelled = true;
     };
-  }, [applyWorkspaceToUi, authUser?.id, resolveLoginConflict]);
+  }, [applyRemoteSnapshotInBackground, applyWorkspaceToUi, authUser?.id, resolveLoginConflict]);
 
   useEffect(() => {
     if (!authUser || !syncReady) return undefined;
@@ -921,8 +948,10 @@ function App() {
           const local = await loadLocalWorkspace(authUser.id);
           if (!local) return;
           const remote = await fetchRemoteSnapshot();
-          if (!isSnapshotEmpty(remote) && !workspacesEqual(local, remote)) {
-            await resolveLoginConflict(authUser.id, local, remote);
+          if (!workspacesEqual(local, remote)) {
+            if (isSnapshotEmpty(remote)) return;
+            // 会话期间的云端变化（AI 操作、网页端或其他设备）直接后台同步到本地，不弹冲突框。
+            await applyRemoteSnapshotInBackground(authUser.id, local, remote);
             return;
           }
           await updateLocalSyncMeta(authUser.id, {
@@ -946,7 +975,7 @@ function App() {
       window.removeEventListener("focus", sync);
       document.removeEventListener("visibilitychange", sync);
     };
-  }, [authUser?.id, resolveLoginConflict, syncReady]);
+  }, [applyRemoteSnapshotInBackground, authUser?.id, syncReady]);
 
   useEffect(() => {
     if (!authUser || !syncReady) return undefined;

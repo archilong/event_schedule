@@ -54,10 +54,10 @@ class Settings(BaseSettings):
     ai_tokens_per_point: int = 10_000
     ai_usage_retention_days: int = 90
     ai_quota_reservation_seconds: int = 600
-    app_update_version: str = "0.0.18"
-    app_update_version_code: int = 25
+    app_update_version: str = "0.0.19"
+    app_update_version_code: int = 26
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.18：修复关闭重开后误报本地与云端数据不一致，冲突提示展示本地和云端数量及差异明细；修复 Android 原生手势返回；修复日历生日卡片图标；生日页右上角新增问 AI 与新建生日，AI 支持查询、添加和修改生日记录；统一生日页按钮样式。"
+    app_update_notes: str = "事件管家 0.0.19：AI 操作产生的数据改为后台自动同步到本地，不再弹出本地与云端不一致的同步弹窗；启动时若本地自上次同步后没有改动而云端有更新，会自动拉取云端数据；保留真正的本地与云端冲突选择提示。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
