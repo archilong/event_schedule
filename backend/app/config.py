@@ -55,7 +55,7 @@ class Settings(BaseSettings):
     ai_usage_retention_days: int = 90
     ai_quota_reservation_seconds: int = 600
     app_update_version: str = "0.0.24"
-    app_update_version_code: int = 30
+    app_update_version_code: int = 31
     app_update_apk_url: str = ""
     app_update_notes: str = "事件管家 0.0.24：修复事件管家上传图片时工具调用报错，支持通过图片创建生日记录；修复知识库 AI 重复检索并支持基于笔记正文分析；优化笔记与知识库界面布局。"
     app_update_required: bool = False
