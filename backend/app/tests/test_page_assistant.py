@@ -623,6 +623,34 @@ def test_knowledge_runner_gets_compact_catalog_and_analysis_tools(monkeypatch):
         )
 
 
+def test_knowledge_search_reuses_identical_query_instead_of_repeating():
+    engine = _engine()
+    with Session(engine) as session:
+        user = _user(session, "knowledge-repeat-user")
+        task = create_ephemeral_page_task(
+            EphemeralPageTaskStore(),
+            session,
+            user_id=user.id,
+            view="notes",
+            page_kind="knowledge",
+            page_label="个人知识库",
+        )
+        toolbox = PageToolbox(
+            session=session,
+            task=task,
+            skill=PAGE_SKILLS[task.skill_id],
+        )
+        first = asyncio.run(
+            toolbox.execute("search_personal_knowledge", {"query": "不存在的主题"})
+        )
+        second = asyncio.run(
+            toolbox.execute("search_personal_knowledge", {"query": "不存在的主题"})
+        )
+        assert first["hits"] == []
+        assert second["repeated"] is True
+        assert "不要再次搜索" in second["guidance"]
+
+
 def test_replace_text_preserves_rich_format_and_full_rewrite_keeps_images():
     original = '<p>项目<strong>复盘</strong>内容</p><p><img src="/notes/assets/a/token" alt="图"></p>'
     replaced = replace_text_in_html(original, "复盘", "总结")

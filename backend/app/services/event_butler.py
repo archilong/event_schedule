@@ -39,6 +39,8 @@ EVENT_BUTLER_SYSTEM_PROMPT = """你是“事件管家”，一个兼顾日程管
 9. 用户明确要求生成可下载文件时，必须调用对应的文件生成工具。不要只在回复中伪造文件路径或下载链接。
 10. 用户要求创建、分析或修改笔记时，优先调用 `search_notes`、`get_note_details`、`create_note`、`update_note`。修改前必须先用 `get_note_details` 读取原文；除非用户明确要求重写，否则保留原意和格式。创建或修改完成后，用简洁中文说明结果。
 11. 回答涉及用户个人知识、历史笔记或跨笔记总结时，先调用 `search_knowledge_base`，并以检索到的笔记为依据。不要编造笔记中没有的事实。
+12. 用户要求记录朋友生日，或发送的图片/文字中包含姓名和生日日期时，调用 `create_birthday` 直接创建生日记录。必须区分阳历和农历，保留闰月信息；日期或姓名不清晰时先追问，不要猜测。未指定提醒时间时默认 10:00，创建后用简洁中文说明结果。
+13. 用户发送图片时，先仔细观察图片中的姓名、日期、历法、闰月及备注。不要仅复述图片，应按用户目标调用相应工具；图片无法辨认时明确说明无法确认的字段。
 """
 
 
@@ -115,6 +117,19 @@ class CreatedEventSpec:
 
 
 @dataclass(frozen=True)
+class CreatedBirthdaySpec:
+    name: str
+    calendar_type: str
+    birth_month: int
+    birth_day: int
+    birth_year: int | None = None
+    is_leap_month: bool = False
+    reminder_enabled: bool = True
+    reminder_time: str = "10:00"
+    notes: str = ""
+
+
+@dataclass(frozen=True)
 class EventButlerReply:
     content: str
     engine: str
@@ -122,6 +137,7 @@ class EventButlerReply:
     warnings: tuple[str, ...] = ()
     files: tuple["GeneratedArtifact", ...] = ()
     created_events: tuple[CreatedEventSpec, ...] = ()
+    created_birthdays: tuple[CreatedBirthdaySpec, ...] = ()
     created_notes: tuple["NoteOperationSpec", ...] = ()
     updated_notes: tuple["NoteOperationSpec", ...] = ()
 
@@ -664,6 +680,81 @@ class CreatedEventCollector:
         }
 
 
+class CreatedBirthdayCollector:
+    MAX_BIRTHDAYS = 12
+
+    def __init__(self) -> None:
+        self._birthdays: list[CreatedBirthdaySpec] = []
+
+    @property
+    def birthdays(self) -> tuple[CreatedBirthdaySpec, ...]:
+        return tuple(self._birthdays)
+
+    def create_birthday(
+        self,
+        *,
+        name: str,
+        calendar_type: str = "solar",
+        birth_month: int = 1,
+        birth_day: int = 1,
+        birth_year: int | None = None,
+        is_leap_month: bool = False,
+        reminder_enabled: bool = True,
+        reminder_time: str = "10:00",
+        notes: str = "",
+    ) -> dict[str, Any]:
+        if len(self._birthdays) >= self.MAX_BIRTHDAYS:
+            raise EventToolError("单次对话最多创建 12 条生日记录。")
+        clean_name = _safe_text(name, 80)
+        if not clean_name:
+            raise EventToolError("生日记录姓名不能为空。")
+        clean_calendar = "lunar" if str(calendar_type or "").strip().lower() == "lunar" else "solar"
+        try:
+            month = int(birth_month or 0)
+            day = int(birth_day or 0)
+        except (TypeError, ValueError) as exc:
+            raise EventToolError("生日日期格式无效。") from exc
+        if not 1 <= month <= 12:
+            raise EventToolError("生日月份无效。")
+        max_day = 30 if clean_calendar == "lunar" else (29 if month == 2 else 30 if month in {4, 6, 9, 11} else 31)
+        if not 1 <= day <= max_day:
+            raise EventToolError("生日日期无效。")
+        year: int | None = None
+        if birth_year not in (None, ""):
+            try:
+                year = int(birth_year)
+            except (TypeError, ValueError) as exc:
+                raise EventToolError("出生年份格式无效。") from exc
+            if not 1900 <= year <= 2200:
+                raise EventToolError("出生年份应在 1900 到 2200 之间。")
+        clean_time = str(reminder_time or "10:00").strip()
+        if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", clean_time):
+            raise EventToolError("生日提醒时间格式应为 HH:MM。")
+        spec = CreatedBirthdaySpec(
+            name=clean_name,
+            calendar_type=clean_calendar,
+            birth_month=month,
+            birth_day=day,
+            birth_year=year,
+            is_leap_month=bool(is_leap_month) and clean_calendar == "lunar",
+            reminder_enabled=bool(reminder_enabled),
+            reminder_time=clean_time,
+            notes=_optional_text(notes, 2_000) or "",
+        )
+        self._birthdays.append(spec)
+        return {
+            "status": "created",
+            "name": spec.name,
+            "calendar_type": spec.calendar_type,
+            "birth_month": spec.birth_month,
+            "birth_day": spec.birth_day,
+            "birth_year": spec.birth_year,
+            "is_leap_month": spec.is_leap_month,
+            "reminder_enabled": spec.reminder_enabled,
+            "reminder_time": spec.reminder_time,
+        }
+
+
 class EventAnalysisToolkit:
     """Deterministic event analysis, controlled event creation, and file creation tools."""
 
@@ -672,12 +763,14 @@ class EventAnalysisToolkit:
         context: EventContext,
         generated_files: GeneratedFileCollector | None = None,
         created_events: CreatedEventCollector | None = None,
+        created_birthdays: CreatedBirthdayCollector | None = None,
         note_operations: NoteOperationCollector | None = None,
     ):
         self.context = context
         self._events_by_id = {event["id"]: event for event in context.events}
         self.generated_files = generated_files or GeneratedFileCollector()
         self.created_events = created_events or CreatedEventCollector(context.generated_at.tzinfo)
+        self.created_birthdays = created_birthdays or CreatedBirthdayCollector()
         self.note_operations = note_operations or NoteOperationCollector((), ())
 
     def schemas(self) -> list[dict[str, Any]]:
@@ -837,6 +930,31 @@ class EventAnalysisToolkit:
                 required=("note_id", "content_markdown"),
             ),
             _function_schema(
+                "create_birthday",
+                "为用户创建一条朋友生日记录。支持阳历和农历；当用户发送含生日的文字或图片时调用。",
+                {
+                    "name": {"type": "string", "description": "朋友姓名"},
+                    "calendar_type": {
+                        "type": "string",
+                        "enum": ["solar", "lunar"],
+                        "default": "solar",
+                        "description": "阳历为 solar，农历为 lunar",
+                    },
+                    "birth_month": {"type": "integer", "minimum": 1, "maximum": 12},
+                    "birth_day": {"type": "integer", "minimum": 1, "maximum": 31},
+                    "birth_year": {"type": "integer", "minimum": 1900, "maximum": 2200},
+                    "is_leap_month": {"type": "boolean", "default": False},
+                    "reminder_enabled": {"type": "boolean", "default": True},
+                    "reminder_time": {
+                        "type": "string",
+                        "default": "10:00",
+                        "description": "提醒时间 HH:MM，未指定时为 10:00",
+                    },
+                    "notes": {"type": "string"},
+                },
+                required=("name", "birth_month", "birth_day"),
+            ),
+            _function_schema(
                 "search_knowledge_base",
                 "检索当前用户的个人知识库，跨笔记查找与问题相关的知识块。",
                 {
@@ -936,6 +1054,20 @@ class EventAnalysisToolkit:
             return self.note_operations.search_knowledge(
                 query=str(args.get("query") or ""),
                 limit=_bounded_int(args.get("top_k"), default=8, minimum=1, maximum=20),
+            )
+        if name == "create_birthday":
+            raw_month = args.get("birth_month")
+            raw_day = args.get("birth_day")
+            return self.created_birthdays.create_birthday(
+                name=str(args.get("name") or ""),
+                calendar_type=str(args.get("calendar_type") or "solar"),
+                birth_month=raw_month if isinstance(raw_month, (int, str)) else 0,
+                birth_day=raw_day if isinstance(raw_day, (int, str)) else 0,
+                birth_year=args.get("birth_year"),
+                is_leap_month=bool(args.get("is_leap_month", False)),
+                reminder_enabled=bool(args.get("reminder_enabled", True)),
+                reminder_time=str(args.get("reminder_time") or "10:00"),
+                notes=str(args.get("notes") or ""),
             )
         raise EventToolError(f"不支持的事件分析工具：{name}")
 
@@ -1086,6 +1218,30 @@ class EventAnalysisToolkit:
             """Search the authenticated user's personal knowledge base."""
             return toolkit.note_operations.search_knowledge(query, top_k)
 
+        def create_birthday(
+            name: str,
+            birth_month: int,
+            birth_day: int,
+            calendar_type: str = "solar",
+            birth_year: int | None = None,
+            is_leap_month: bool = False,
+            reminder_enabled: bool = True,
+            reminder_time: str = "10:00",
+            notes: str = "",
+        ) -> dict[str, Any]:
+            """Create a birthday record for a friend."""
+            return toolkit.created_birthdays.create_birthday(
+                name=name,
+                calendar_type=calendar_type,
+                birth_month=birth_month,
+                birth_day=birth_day,
+                birth_year=birth_year,
+                is_leap_month=is_leap_month,
+                reminder_enabled=reminder_enabled,
+                reminder_time=reminder_time,
+                notes=notes,
+            )
+
         return [
             search_events,
             list_upcoming_events,
@@ -1100,6 +1256,7 @@ class EventAnalysisToolkit:
             create_note,
             update_note,
             search_knowledge_base,
+            create_birthday,
         ]
 
 
@@ -1196,7 +1353,14 @@ class EventButlerService:
         )
         generated_files = GeneratedFileCollector()
         created_events = CreatedEventCollector(context.generated_at.tzinfo)
-        toolkit = EventAnalysisToolkit(context, generated_files, created_events, note_operations)
+        created_birthdays = CreatedBirthdayCollector()
+        toolkit = EventAnalysisToolkit(
+            context=context,
+            generated_files=generated_files,
+            created_events=created_events,
+            created_birthdays=created_birthdays,
+            note_operations=note_operations,
+        )
         fallback_warnings: list[str] = []
 
         if self.prefer_deepagents and not image_data_urls:
@@ -1220,6 +1384,7 @@ class EventButlerService:
                             engine="deepagents",
                             files=tuple(files),
                             created_events=created_events.events,
+                            created_birthdays=created_birthdays.birthdays,
                             created_notes=tuple(note_operations.created_notes),
                             updated_notes=tuple(note_operations.updated_notes),
                         )
@@ -1239,6 +1404,7 @@ class EventButlerService:
             warnings=tuple(fallback_warnings),
             files=generated_files.files,
             created_events=created_events.events,
+            created_birthdays=created_birthdays.birthdays,
             created_notes=tuple(note_operations.created_notes),
             updated_notes=tuple(note_operations.updated_notes),
         )
@@ -1290,6 +1456,7 @@ class EventButlerService:
 
             if round_index >= self.max_tool_rounds:
                 raise EventButlerModelError("事件管家工具调用轮次超过限制。")
+            tool_calls = list(tool_calls[:6])
             conversation.append(
                 {
                     "role": "assistant",
@@ -1297,7 +1464,7 @@ class EventButlerService:
                     "tool_calls": tool_calls,
                 }
             )
-            for call in tool_calls[:6]:
+            for call in tool_calls:
                 function = call.get("function") if isinstance(call, Mapping) else None
                 name = str((function or {}).get("name") or "")
                 call_id = str(call.get("id") or f"tool-{round_index}-{len(called_tools)}")

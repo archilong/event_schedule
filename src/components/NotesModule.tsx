@@ -1104,7 +1104,12 @@ export function NotesModule({
               className="knowledge-ask-button"
               onClick={() => {
                 const query = knowledgeQuery.trim();
-                askAi(query ? `请基于我的个人知识库分析：${query}` : undefined, false);
+                askAi(
+                  query
+                    ? `请基于我的个人知识库分析：${query}`
+                    : "请分析我的个人知识库最近的主要内容",
+                  false,
+                );
               }}
             >
               <Bot size={16} /> 基于知识库提问

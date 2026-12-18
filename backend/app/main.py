@@ -98,7 +98,7 @@ from app.services.ai_usage import clear_ai_usage_logs, get_ai_usage_summary
 from app.services.asr import transcribe_audio
 from app.services.backup import run_backup_once, start_backup_scheduler
 from app.services.documents import extract_text_from_file
-from app.services.event_butler import CreatedEventSpec, DEFAULT_SUGGESTED_QUESTIONS, EventButlerError, EventButlerModelError, EventButlerService, EventButlerUnavailableError, GeneratedArtifact
+from app.services.event_butler import CreatedBirthdaySpec, CreatedEventSpec, DEFAULT_SUGGESTED_QUESTIONS, EventButlerError, EventButlerModelError, EventButlerService, EventButlerUnavailableError, GeneratedArtifact
 from app.services.http_client import close_http_client
 from app.services.ocr import extract_text_from_image
 from app.services.notes import (
@@ -153,7 +153,7 @@ def _optional_regex(value: str) -> str | None:
     stripped = value.strip()
     return stripped or None
 
-app = FastAPI(title="事件管家 API", version="0.0.23")
+app = FastAPI(title="事件管家 API", version="0.0.24")
 
 app.add_middleware(
     CORSMiddleware,
@@ -1230,6 +1230,32 @@ def _persist_butler_created_events(
     return created_reads
 
 
+def _persist_butler_created_birthdays(
+    *,
+    session: Session,
+    user_id: str,
+    specs: tuple[CreatedBirthdaySpec, ...],
+) -> list[BirthdayRead]:
+    saved: list[BirthdayRead] = []
+    for spec in specs:
+        item = Birthday(
+            user_id=user_id,
+            name=spec.name,
+            calendar_type=spec.calendar_type,
+            birth_month=spec.birth_month,
+            birth_day=spec.birth_day,
+            birth_year=spec.birth_year,
+            is_leap_month=spec.is_leap_month,
+            reminder_enabled=spec.reminder_enabled,
+            reminder_time=spec.reminder_time,
+            notes=spec.notes,
+        )
+        session.add(item)
+        session.flush()
+        saved.append(_birthday_read(item))
+    return saved
+
+
 def _persist_butler_note_operations(
     *,
     session: Session,
@@ -1390,6 +1416,7 @@ def _butler_chat_response(
         turn=_read_butler_turn(turn),
         warnings=assistant_read.warnings if assistant_read else [],
         created_events=assistant_read.created_events if assistant_read else [],
+        created_birthdays=assistant_read.created_birthdays if assistant_read else [],
         created_notes=assistant_read.created_notes if assistant_read else [],
         updated_notes=assistant_read.updated_notes if assistant_read else [],
     )
@@ -1985,6 +2012,11 @@ def _persist_butler_turn_success(
             tags=tags_for_reply,
             primary_source=primary_source,
         )
+        created_birthdays = _persist_butler_created_birthdays(
+            session=session,
+            user_id=user.id,
+            specs=reply.created_birthdays,
+        )
         created_notes = _persist_butler_note_operations(
             session=session,
             user_id=user.id,
@@ -2009,6 +2041,9 @@ def _persist_butler_turn_success(
                 ],
                 "created_events": [
                     item.model_dump(mode="json") for item in created_events
+                ],
+                "created_birthdays": [
+                    item.model_dump(mode="json") for item in created_birthdays
                 ],
                 "created_notes": [
                     item.model_dump(mode="json") for item in created_notes
@@ -4405,6 +4440,13 @@ def _read_butler_message(message: ButlerMessage) -> ButlerMessageRead:
             created_events.append(EventRead.model_validate(raw_event))
         except Exception:
             continue
+    created_birthdays: list[BirthdayRead] = []
+    raw_birthdays = metadata.get("created_birthdays", []) if isinstance(metadata, dict) else []
+    for raw_birthday in raw_birthdays if isinstance(raw_birthdays, list) else []:
+        try:
+            created_birthdays.append(BirthdayRead.model_validate(raw_birthday))
+        except Exception:
+            continue
     created_notes: list[NoteRead] = []
     updated_notes: list[NoteRead] = []
     for key, target in (("created_notes", created_notes), ("updated_notes", updated_notes)):
@@ -4437,6 +4479,7 @@ def _read_butler_message(message: ButlerMessage) -> ButlerMessageRead:
         files=files,
         attachments=attachments,
         created_events=created_events,
+        created_birthdays=created_birthdays,
         created_notes=created_notes,
         updated_notes=updated_notes,
         warnings=warnings,

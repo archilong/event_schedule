@@ -539,6 +539,7 @@ class ButlerMessageRead(BaseModel):
     files: list[ButlerGeneratedFileRead] = Field(default_factory=list)
     attachments: list[ButlerAttachmentRead] = Field(default_factory=list)
     created_events: list[EventRead] = Field(default_factory=list)
+    created_birthdays: list[BirthdayRead] = Field(default_factory=list)
     created_notes: list[NoteRead] = Field(default_factory=list)
     updated_notes: list[NoteRead] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
@@ -567,6 +568,7 @@ class ButlerChatResponse(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     referenced_event_count: int = 0
     created_events: list[EventRead] = Field(default_factory=list)
+    created_birthdays: list[BirthdayRead] = Field(default_factory=list)
     created_notes: list[NoteRead] = Field(default_factory=list)
     updated_notes: list[NoteRead] = Field(default_factory=list)
 

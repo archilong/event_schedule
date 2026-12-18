@@ -197,7 +197,7 @@ def test_event_analysis_tools_are_read_only_and_bounded():
     upcoming = tools.execute("list_upcoming_events", {"days": 7})
     workload = tools.execute("summarize_workload", {"days": 30})
 
-    assert len(tools.schemas()) == 13
+    assert len(tools.schemas()) == 14
     assert search["count"] == 1
     assert search["events"][0]["id"] == "soon"
     assert upcoming["count"] == 1
@@ -283,6 +283,132 @@ def test_missing_deepagents_falls_back_to_openai_compatible_tool_loop(monkeypatc
     assert json.loads(tool_message["content"])["count"] == 1
 
 
+def test_tool_loop_keeps_every_tool_response_after_truncating_to_six(monkeypatch):
+    captured_payloads: list[dict] = []
+
+    class FakeResponse:
+        def __init__(self, data):
+            self._data = data
+
+        def json(self):
+            return self._data
+
+    class FakeClient:
+        async def post(self, url, headers, json, timeout):
+            del url, headers, timeout
+            captured_payloads.append(json)
+            if len(captured_payloads) == 1:
+                return FakeResponse(
+                    {
+                        "choices": [
+                            {
+                                "message": {
+                                    "content": "",
+                                    "tool_calls": [
+                                        {
+                                            "id": f"call-{index}",
+                                            "type": "function",
+                                            "function": {
+                                                "name": "list_upcoming_events",
+                                                "arguments": '{"days":7}',
+                                            },
+                                        }
+                                        for index in range(8)
+                                    ],
+                                }
+                            }
+                        ]
+                    }
+                )
+            return FakeResponse(
+                {"choices": [{"message": {"content": "已完成查询。"}}]}
+            )
+
+    monkeypatch.setattr(event_butler, "get_http_client", lambda: FakeClient())
+    reply = asyncio.run(
+        EventButlerService(
+            _profile(),
+            deep_agent_factory=lambda profile, toolkit: None,
+        ).chat(
+            user_id="user-a",
+            question="列出事件",
+            events=[_event("one")],
+            tags=_tags(),
+            now=NOW,
+        )
+    )
+
+    assert reply.content == "已完成查询。"
+    assistant = next(
+        message
+        for message in captured_payloads[1]["messages"]
+        if message.get("role") == "assistant"
+    )
+    assert len(assistant["tool_calls"]) == 6
+    tool_ids = [
+        message["tool_call_id"]
+        for message in captured_payloads[1]["messages"]
+        if message.get("role") == "tool"
+    ]
+    assert tool_ids == [call["id"] for call in assistant["tool_calls"]]
+
+
+def test_birthday_tool_collects_solar_and_lunar_records():
+    context = build_event_context(
+        user_id="user-a",
+        events=[_event("one")],
+        tags=_tags(),
+        now=NOW,
+    )
+    toolkit = EventAnalysisToolkit(context)
+    solar = toolkit.execute(
+        "create_birthday",
+        {"name": "小林", "birth_month": 12, "birth_day": 25},
+    )
+    lunar = toolkit.execute(
+        "create_birthday",
+        {
+            "name": "阿明",
+            "calendar_type": "lunar",
+            "birth_month": 8,
+            "birth_day": 15,
+            "is_leap_month": True,
+        },
+    )
+    assert solar["status"] == "created"
+    assert solar["reminder_time"] == "10:00"
+    assert lunar["calendar_type"] == "lunar"
+    assert lunar["is_leap_month"] is True
+    assert len(toolkit.created_birthdays.birthdays) == 2
+
+
+def test_butler_reply_exposes_created_birthdays():
+    class FakeService(EventButlerService):
+        async def _chat_openai_compatible(self, messages, toolkit, *, operation_id):
+            del messages, operation_id
+            result = toolkit.execute(
+                "create_birthday",
+                {"name": "小林", "birth_month": 12, "birth_day": 25},
+            )
+            assert result["status"] == "created"
+            return "已记录生日", ["create_birthday"]
+
+    reply = asyncio.run(
+        FakeService(
+            _profile(),
+            deep_agent_factory=lambda profile, toolkit: None,
+        ).chat(
+            user_id="user-a",
+            question="把图片里的生日记下来",
+            events=[_event("one")],
+            tags=_tags(),
+            now=NOW,
+        )
+    )
+    assert len(reply.created_birthdays) == 1
+    assert reply.created_birthdays[0].name == "小林"
+
+
 def test_injected_deepagent_runner_is_used_without_network():
     captured: dict[str, object] = {}
 
@@ -309,7 +435,7 @@ def test_injected_deepagent_runner_is_used_without_network():
 
     assert reply.engine == "deepagents"
     assert captured["profile"] == "profile-a"
-    assert captured["tool_count"] == 13
+    assert captured["tool_count"] == 14
     assert reply.warnings == ()
 
 

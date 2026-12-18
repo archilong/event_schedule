@@ -115,6 +115,7 @@ KNOWLEDGE_INSTRUCTIONS = """你是个人知识库页面的临时分析与操作�
 - 页面上下文里的 recent_notes 只是精简目录，适合定位笔记；需要依据正文得出具体结论时，调用 get_personal_knowledge_note 读取相关笔记。单次任务最多读取 5 篇。
 - 对“最近内容、主要主题、整体情况”等宽泛问题，优先调用 list_personal_knowledge 查看目录；对明确关键词或事实，调用 search_personal_knowledge 查找相关片段。
 - 如果关键词检索没有结果，不要反复改写关键词空搜；改用 list_personal_knowledge 按主题或最近更新时间定位笔记。
+- 同一检索已返回结果或提示 repeated 时，不得再次搜索；直接读取相关笔记并给出分析结论。
 - 回答必须基于实际目录、检索片段或正文，并标明来源笔记标题。清楚区分笔记中的事实与你的推断；证据不足时直接说明，不得编造。
 - 用户明确要求把当前结论保存成新笔记时，调用 create_personal_note。不要自动保存。
 - 不读取无关历史会话，不修改已有笔记，不调用当前技能之外的工具。
@@ -1173,6 +1174,7 @@ class PageToolbox:
         self.user_question = user_question
         self._pending_events: list[dict[str, Any]] = []
         self._knowledge_notes_read: set[str] = set()
+        self._knowledge_searches: dict[str, dict[str, Any]] = {}
         self._timezone = ZoneInfo(get_settings().app_timezone)
 
     def schemas(self) -> list[dict[str, Any]]:
@@ -1370,6 +1372,17 @@ class PageToolbox:
         if not query:
             raise PageAssistantToolError("检索问题不能为空。")
         top_k = _bounded_int(args.get("top_k"), default=6, minimum=1, maximum=12)
+        search_key = query.casefold()
+        previous = self._knowledge_searches.get(search_key)
+        if previous is not None:
+            return {
+                **previous,
+                "repeated": True,
+                "guidance": (
+                    "同一检索已经执行过，结果没有变化。请直接使用已有结果作答，"
+                    "不要再次搜索；若需要正文证据，请调用 get_personal_knowledge_note。"
+                ),
+            }
         result = await search_knowledge(
             self.session,
             self.task.user_id,
@@ -1379,10 +1392,28 @@ class PageToolbox:
         )
         payload = result.model_dump(mode="json")
         if not payload["hits"]:
+            overview = await run_in_session_thread(
+                self.session,
+                knowledge_overview,
+                self.session,
+                self.task.user_id,
+            )
+            payload["available_notes"] = [
+                {
+                    "note_id": card.note_id,
+                    "title": card.note_title,
+                    "summary": card.summary[:320],
+                    "topics": card.topics[:8],
+                    "updated_at": _revision(card.updated_at),
+                }
+                for card in overview.cards[:8]
+            ]
             payload["guidance"] = (
                 "未找到关键词命中的知识片段。若问题较宽泛，请调用 "
                 "list_personal_knowledge 查看最近笔记目录，不要反复改写关键词空搜。"
+                "available_notes 是当前知识库目录，可直接据此作答。"
             )
+        self._knowledge_searches[search_key] = payload
         return payload
 
     def _tool_list_personal_knowledge(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -2254,6 +2285,7 @@ class PageAssistantRunner:
 
                 if round_index >= PAGE_TASK_MAX_TOOL_ROUNDS:
                     raise PageAssistantModelError("页面助手操作步骤超过限制，已停止。")
+                tool_calls = list(tool_calls[:6])
                 messages.append(
                     {
                         "role": "assistant",
@@ -2261,7 +2293,7 @@ class PageAssistantRunner:
                         "tool_calls": tool_calls,
                     }
                 )
-                for call in tool_calls[:6]:
+                for call in tool_calls:
                     if is_disconnected is not None and await is_disconnected():
                         return
                     function = call.get("function") if isinstance(call, Mapping) else None

@@ -54,10 +54,10 @@ class Settings(BaseSettings):
     ai_tokens_per_point: int = 10_000
     ai_usage_retention_days: int = 90
     ai_quota_reservation_seconds: int = 600
-    app_update_version: str = "0.0.23"
+    app_update_version: str = "0.0.24"
     app_update_version_code: int = 30
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.23：页面临时 AI 支持选择或拍摄图片识别并直接创建生日记录；修复长任务等待后对话消失，任务过期时保留当前对话并提示重试。"
+    app_update_notes: str = "事件管家 0.0.24：修复事件管家上传图片时工具调用报错，支持通过图片创建生日记录；修复知识库 AI 重复检索并支持基于笔记正文分析；优化笔记与知识库界面布局。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

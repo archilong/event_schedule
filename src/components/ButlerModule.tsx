@@ -54,6 +54,7 @@ import {
   mergeLocalMessagePreviews,
   writeButlerCache,
 } from "../utils/butlerCache";
+import type { BirthdayItem } from "../utils/birthdays";
 import { AppleSelect, type ApplePickerOption } from "./ApplePicker";
 import { ButlerAvatarOrb, ButlerIcon } from "./ButlerIcon";
 
@@ -98,6 +99,7 @@ interface ButlerModuleProps {
   tags: Tag[];
   tagMap: Map<string, Tag>;
   onEventsCreated: (events: EventItem[]) => void;
+  onBirthdaysCreated?: (birthdays: BirthdayItem[]) => void;
   onNotesChanged?: () => void;
   onOpenNote?: (noteId: string) => void;
   onSelectEvent: (event: EventItem) => void;
@@ -245,6 +247,7 @@ export function ButlerModule({
   user,
   tagMap,
   onEventsCreated,
+  onBirthdaysCreated,
   onNotesChanged,
   onOpenNote,
   onSelectEvent,
@@ -607,6 +610,12 @@ export function ButlerModule({
           )
         ) {
           onNotesChanged?.();
+        }
+        const createdBirthdays = newlyReceivedAssistantMessages.flatMap(
+          (message) => message.created_birthdays ?? [],
+        );
+        if (createdBirthdays.length > 0) {
+          onBirthdaysCreated?.(createdBirthdays);
         }
         const warnings = newlyReceivedAssistantMessages.flatMap(
           (message) => message.warnings ?? [],
@@ -1097,6 +1106,13 @@ export function ButlerModule({
       }
       if (result.created_notes?.length || result.updated_notes?.length) {
         onNotesChanged?.();
+      }
+      const createdBirthdays = [
+        ...(result.created_birthdays ?? []),
+        ...(result.assistant_message?.created_birthdays ?? []),
+      ];
+      if (createdBirthdays.length > 0) {
+        onBirthdaysCreated?.(createdBirthdays);
       }
       if (result.warnings.length) {
         setMessage(result.warnings.join("；"));

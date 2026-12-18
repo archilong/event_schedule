@@ -313,6 +313,32 @@ function areCreatedEventsEqual(left: EventItem[] | undefined, right: EventItem[]
   return true;
 }
 
+function areCreatedBirthdaysEqual(left: ButlerMessage["created_birthdays"], right: ButlerMessage["created_birthdays"]): boolean {
+  const a = left ?? [];
+  const b = right ?? [];
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i];
+    const y = b[i];
+    if (
+      x.id !== y.id
+      || x.name !== y.name
+      || x.calendar_type !== y.calendar_type
+      || x.birth_month !== y.birth_month
+      || x.birth_day !== y.birth_day
+      || x.birth_year !== y.birth_year
+      || Boolean(x.is_leap_month) !== Boolean(y.is_leap_month)
+      || Boolean(x.reminder_enabled) !== Boolean(y.reminder_enabled)
+      || x.reminder_time !== y.reminder_time
+      || x.notes !== y.notes
+      || x.updated_at !== y.updated_at
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function areStringListsEqual(left: string[] | undefined, right: string[] | undefined): boolean {
   const a = left ?? [];
   const b = right ?? [];
@@ -357,6 +383,7 @@ export function areButlerMessagesEqual(
       || !areFilesEqual(a.files, b.files)
       || !areAttachmentsEqual(a.attachments, b.attachments)
       || !areCreatedEventsEqual(a.created_events, b.created_events)
+      || !areCreatedBirthdaysEqual(a.created_birthdays, b.created_birthdays)
       || !areStringListsEqual(a.warnings, b.warnings)
       || (a.turn_id ?? null) !== (b.turn_id ?? null)
       || (a.turn_created_at ?? null) !== (b.turn_created_at ?? null)

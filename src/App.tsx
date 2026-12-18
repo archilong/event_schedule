@@ -1418,11 +1418,11 @@ function App() {
 
   const openAssistant = useCallback((prompt?: string, autoSend = Boolean(prompt)) => {
     if (view === "butler") return;
-    setAssistantRequest({
-      id: Date.now(),
+    setAssistantRequest((current) => ({
+      id: (current?.id ?? 0) + 1,
       prompt,
       autoSend,
-    });
+    }));
   }, [view]);
 
   useEffect(() => {
@@ -1749,6 +1749,16 @@ function App() {
             tags={activeTags}
             tagMap={tagMap}
             onEventsCreated={upsertEvents}
+            onBirthdaysCreated={(items) => {
+              setBirthdays((current) => {
+                const byId = new Map(current.map((item) => [item.id, item]));
+                for (const item of items) byId.set(item.id, item);
+                return Array.from(byId.values());
+              });
+              if (authUser?.id) {
+                void mergeRemoteRecordsIntoLocal(authUser.id, { birthdays: items });
+              }
+            }}
             onSelectEvent={setSelectedEvent}
             renderCreateModal={renderButlerCreateModal}
             nativeBridge={EventScheduleNative}
@@ -1968,6 +1978,9 @@ function App() {
         models={models}
         context={assistantContext}
         openRequest={assistantRequest}
+        onOpenRequestHandled={(id) => {
+          setAssistantRequest((current) => current?.id === id ? null : current);
+        }}
         showOrb={view !== "notes"}
         backEventName={appBackEventName}
         onPrepareTask={preparePageAssistantTask}

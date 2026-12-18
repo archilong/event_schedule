@@ -45,6 +45,7 @@ interface FloatingAssistantProps {
   models: ModelProfile[];
   context: AssistantContext;
   openRequest: AssistantOpenRequest | null;
+  onOpenRequestHandled?: (id: number) => void;
   showOrb?: boolean;
   backEventName: string;
   onPrepareTask: () => Promise<PreparedPageAssistantTask>;
@@ -206,6 +207,7 @@ export function FloatingAssistant({
   models,
   context,
   openRequest,
+  onOpenRequestHandled,
   showOrb = true,
   backEventName,
   onPrepareTask,
@@ -703,7 +705,8 @@ export function FloatingAssistant({
         setDrafts((current) => ({ ...current, [contextKey]: openRequest.prompt ?? "" }));
       }
     }
-  }, [openRequest?.id]);
+    onOpenRequestHandled?.(openRequest.id);
+  }, [openRequest?.id, onOpenRequestHandled]);
 
   const runningSignature = useMemo(
     () => Object.entries(sessions)

@@ -132,7 +132,7 @@
 .notes-list-panel {
   display: flex;
   flex-direction: column;
-  padding: 10px;
+  padding: 8px;
   overflow: hidden;
 }
 
@@ -170,7 +170,7 @@
 
 .notes-list-item {
   width: 100%;
-  padding: 10px;
+  padding: 8px 9px;
   border: 0;
   border-radius: 11px;
   color: var(--ink);
@@ -348,8 +348,8 @@
 
 .note-rich-editor {
   flex: 1;
-  min-height: 180px;
-  padding: 20px 24px 40px;
+  min-height: 260px;
+  padding: 18px 20px 32px;
   overflow: auto;
   color: var(--ink);
   outline: 0;
@@ -1952,9 +1952,9 @@ button.nav-item.active.async-button-pending::after {
 
   .notes-list-item {
     flex: 0 0 auto;
-    width: min(66%, 230px);
+    width: min(52%, 190px);
     min-height: 0;
-    padding: 8px 10px;
+    padding: 7px 9px;
     scroll-snap-align: start;
   }
 
@@ -2004,7 +2004,7 @@ button.nav-item.active.async-button-pending::after {
   }
 
   .note-rich-editor {
-    min-height: 0;
+    min-height: 280px;
     padding: 14px 14px 24px;
     line-height: 1.7;
   }
