@@ -18,6 +18,7 @@ import {
   KeyRound,
   ListChecks,
   Loader2,
+  Library,
   Mic,
   Pencil,
   Plus,
@@ -101,7 +102,7 @@ const EventsModule = lazy(() => loadEventsModule().then((module) => ({ default: 
 const SettingsModule = lazy(() => loadSettingsModule().then((module) => ({ default: module.SettingsModule })));
 const NotesModule = lazy(() => loadNotesModule().then((module) => ({ default: module.NotesModule })));
 
-type View = "butler" | "notes" | "events" | "calendar" | "gantt" | "settings";
+type View = "butler" | "notes" | "knowledge" | "events" | "calendar" | "gantt" | "settings";
 type ThemeMode = "light" | "deep";
 type StatusFilter = "all" | "active" | "done" | "overdue";
 type EventQuickFilter = StatusFilter;
@@ -129,13 +130,14 @@ type NativePermissionStatus = {
   sdk: number;
 };
 
-type PrimaryView = Exclude<View, "settings" | "gantt">;
+type PrimaryView = Exclude<View, "settings" | "gantt" | "knowledge">;
 type FeatureVisibility = Record<PrimaryView, boolean>;
 type NavItem = { id: View; label: string; icon: ComponentType<{ size?: number }> };
 
 const navItems: NavItem[] = [
   { id: "butler", label: "事件管家", icon: ButlerIcon },
-  { id: "notes", label: "笔记", icon: FileText },
+  { id: "notes", label: "记录", icon: FileText },
+  { id: "knowledge", label: "知识库", icon: Library },
   { id: "events", label: "事件总览", icon: ListChecks },
   { id: "calendar", label: "事件日历", icon: CalendarDays },
   { id: "settings", label: "设置", icon: Settings },
@@ -143,7 +145,7 @@ const navItems: NavItem[] = [
 
 const featureItems: Array<NavItem & { id: PrimaryView }> = [
   { id: "butler", label: "事件管家", icon: ButlerIcon },
-  { id: "notes", label: "笔记", icon: FileText },
+  { id: "notes", label: "记录", icon: FileText },
   { id: "events", label: "事件总览", icon: ListChecks },
   { id: "calendar", label: "事件日历", icon: CalendarDays },
 ];
@@ -1122,7 +1124,12 @@ function App() {
 
   useEffect(() => {
     window.localStorage.setItem("event_schedule_features", JSON.stringify(featureVisibility));
-    if (view !== "settings" && view !== "gantt" && !featureVisibility[view]) {
+    if (
+      view !== "settings"
+      && view !== "gantt"
+      && view !== "knowledge"
+      && !featureVisibility[view]
+    ) {
       setView(primaryViews.find((id) => featureVisibility[id]) ?? "settings");
     }
     if (view === "gantt" && !featureVisibility.calendar) {
@@ -1290,12 +1297,16 @@ function App() {
   const displayedStats = useMemo(() => buildLocalStats(events), [events]);
   const showStats = view === "butler" || view === "events";
   const visibleNavItems = useMemo(
-    () => navItems.filter((item) => item.id === "settings" || (item.id !== "gantt" && featureVisibility[item.id])),
+    () => navItems.filter((item) => {
+      if (item.id === "settings") return true;
+      if (item.id === "knowledge") return featureVisibility.notes;
+      return item.id !== "gantt" && featureVisibility[item.id];
+    }),
     [featureVisibility],
   );
 
   useEffect(() => {
-    if (view !== "notes") {
+    if (view !== "notes" && view !== "knowledge") {
       setActiveNoteContext(null);
       setInitialNoteId(null);
     }
@@ -1398,7 +1409,12 @@ function App() {
         openAssistant?: boolean;
         openNotes?: boolean;
       }>).detail ?? {};
-      if (detail.openView === "events" || detail.openView === "notes" || detail.openView === "butler") {
+      if (
+        detail.openView === "events"
+        || detail.openView === "notes"
+        || detail.openView === "butler"
+        || detail.openView === "knowledge"
+      ) {
         startNavigation(() => setView(detail.openView as View));
       }
       if (detail.openNotes) startNavigation(() => setView("notes"));
@@ -1420,7 +1436,8 @@ function App() {
   const assistantContext = useMemo<AssistantContext>(() => {
     const labels: Record<View, string> = {
       butler: "事件管家",
-      notes: "笔记",
+      notes: "记录",
+      knowledge: "知识库",
       events: "事件总览",
       calendar: "事件日历",
       gantt: "时间轴",
@@ -1428,8 +1445,10 @@ function App() {
     };
     return {
       view,
-      pageKind: view === "notes" ? activeNoteContext?.mode ?? "notes" : undefined,
-      label: selectedEvent
+      pageKind: view === "knowledge" ? "knowledge" : view === "notes" ? activeNoteContext?.mode ?? "notes" : undefined,
+      label: view === "knowledge"
+        ? "个人知识库"
+        : selectedEvent
         ? `事件：${selectedEvent.title}`
         : view === "notes" && activeNoteContext?.mode === "knowledge"
           ? "个人知识库"
@@ -1466,6 +1485,15 @@ function App() {
   }, [view]);
 
   const preparePageAssistantTask = useCallback(async () => {
+    if (view === "knowledge") {
+      return {
+        view,
+        page_kind: "knowledge",
+        resource_id: null,
+        page_label: "个人知识库",
+        visible_event_ids: [] as string[],
+      };
+    }
     if (view === "notes" && activeNoteContext?.mode === "notes") {
       const bridge = notesAiBridgeRef.current;
       const saved = bridge ? await bridge.flush() : true;
@@ -1844,6 +1872,27 @@ function App() {
               onAnniversariesChanged={setAnniversaries}
             />
           )}
+          {view === "knowledge" && (
+            <NotesModule
+              accountId={authUser.id}
+              refreshToken={notesRefreshToken}
+              backEventName={appBackEventName}
+              initialNoteId={initialNoteId}
+              initialMode="knowledge"
+              knowledgeOnly
+              aiBridgeRef={notesAiBridgeRef}
+              aiBusy={view === "knowledge" && assistantBusyKeys.has(assistantContextKey)}
+              onActiveNoteChange={setActiveNoteContext}
+              onOpenAi={(prompt, autoSend = Boolean(prompt)) => openAssistant(prompt, autoSend)}
+              onNotesChanged={handleNotesChanged}
+              onNotesSynced={(notes) => {
+                if (!authUser?.id) return;
+                void mergeRemoteRecordsIntoLocal(authUser.id, { notes });
+              }}
+              onBirthdaysChanged={setBirthdays}
+              onAnniversariesChanged={setAnniversaries}
+            />
+          )}
           {view === "events" && (
             <EventsModule
               events={events}
@@ -2045,7 +2094,7 @@ function App() {
         onOpenRequestHandled={(id) => {
           setAssistantRequest((current) => current?.id === id ? null : current);
         }}
-        showOrb={view !== "notes"}
+        showOrb={view !== "notes" && view !== "knowledge"}
         backEventName={appBackEventName}
         onPrepareTask={preparePageAssistantTask}
         onNoteUpdated={handleAssistantNoteUpdated}

@@ -119,6 +119,122 @@
   min-height: 0;
 }
 
+.notes-layout-cards {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.notes-page-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.notes-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px;
+  align-content: start;
+  min-height: 0;
+  margin-top: 10px;
+  padding: 2px;
+  overflow: auto;
+}
+
+.notes-record-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 150px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  color: var(--ink);
+  background: var(--surface-subtle);
+  text-align: left;
+  transition: transform 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.notes-record-card:hover {
+  border-color: color-mix(in srgb, var(--blue) 35%, var(--line));
+  box-shadow: 0 8px 20px rgba(18, 27, 44, 0.08);
+  transform: translateY(-1px);
+}
+
+.notes-record-card.active {
+  border-color: color-mix(in srgb, var(--blue) 45%, var(--line));
+  background: var(--blue-soft);
+}
+
+.notes-record-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.notes-record-card-head strong {
+  overflow: hidden;
+  font-size: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.notes-record-card p {
+  display: -webkit-box;
+  margin: 9px 0 12px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.55;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+
+.notes-record-card-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: auto;
+  color: var(--faint);
+  font-size: 10px;
+}
+
+.note-editor-panel-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 1300;
+  width: 100%;
+  height: 100dvh;
+  border: 0;
+  border-radius: 0;
+  background: var(--panel);
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.note-editor-panel-fullscreen .note-editor-header {
+  padding-top: 12px;
+}
+
+.note-editor-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  min-height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--ink);
+  background: var(--surface-subtle);
+  font-size: 12px;
+  font-weight: 600;
+}
+
 .notes-list-panel,
 .note-editor-panel,
 .knowledge-panel {
@@ -490,6 +606,11 @@
   flex: 1;
   padding: 18px;
   overflow: auto;
+}
+
+.knowledge-panel-standalone {
+  flex: 1;
+  min-height: 0;
 }
 
 .knowledge-stats {
@@ -939,6 +1060,10 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
+.birthday-form-row-single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .birthday-check {
   display: flex;
   align-items: center;
@@ -1020,6 +1145,94 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
+}
+
+.birthday-wheel-field {
+  margin-bottom: 12px;
+}
+
+.wheel-date-picker {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  height: 220px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel);
+  user-select: none;
+}
+
+.wheel-column {
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+  height: 100%;
+}
+
+.wheel-column + .wheel-column::before {
+  position: absolute;
+  top: 18px;
+  bottom: 18px;
+  left: 0;
+  width: 1px;
+  content: "";
+  background: linear-gradient(transparent, var(--line), transparent);
+}
+
+.wheel-column-scroll {
+  height: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-snap-type: y mandatory;
+  scrollbar-width: none;
+  touch-action: pan-y;
+  mask-image: linear-gradient(to bottom, transparent 0%, rgba(0, 0, 0, 0.2) 12%, #000 30%, #000 70%, rgba(0, 0, 0, 0.2) 88%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, rgba(0, 0, 0, 0.2) 12%, #000 30%, #000 70%, rgba(0, 0, 0, 0.2) 88%, transparent 100%);
+}
+
+.wheel-column-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.wheel-column-padding {
+  height: 88px;
+}
+
+.wheel-option {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 44px;
+  color: var(--muted);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  line-height: 44px;
+  white-space: nowrap;
+  scroll-snap-align: center;
+  cursor: pointer;
+  transition: color 120ms ease, font-size 120ms ease, opacity 120ms ease;
+}
+
+.wheel-option.selected {
+  color: var(--ink);
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.wheel-selection-band {
+  position: absolute;
+  z-index: 2;
+  top: 50%;
+  right: 8px;
+  left: 8px;
+  height: 44px;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  background: linear-gradient(90deg, transparent, rgba(118, 118, 128, 0.06), transparent);
+  pointer-events: none;
+  transform: translateY(-50%);
 }
 
 .birthday-refresh {
@@ -1979,6 +2192,33 @@ button.nav-item.active.async-button-pending::after {
     grid-template-columns: 1fr;
     grid-template-rows: auto minmax(0, 1fr);
     gap: 8px;
+  }
+
+  .notes-card-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin-top: 8px;
+  }
+
+  .notes-record-card {
+    min-height: 132px;
+    padding: 11px;
+  }
+
+  .notes-record-card p {
+    margin: 7px 0 9px;
+    font-size: 11px;
+    -webkit-line-clamp: 3;
+  }
+
+  .note-editor-panel-fullscreen {
+    padding-top: env(safe-area-inset-top, 0px);
+  }
+
+  .note-editor-back {
+    min-height: 32px;
+    padding: 0 8px;
+    font-size: 11px;
   }
 
   .notes-list-panel {

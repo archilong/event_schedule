@@ -1,5 +1,6 @@
 import {
   ArchiveRestore,
+  ArrowLeft,
   Bold,
   BookOpen,
   Bot,
@@ -32,6 +33,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObjec
 import { createPortal } from "react-dom";
 import { API_BASE, api } from "../api";
 import { AppDialog, type AppDialogRequest } from "./AppDialog";
+import { WheelDatePicker } from "./WheelDatePicker";
 import { getCachedLocalWorkspace, subscribeLocalSync } from "../offlineSync";
 import type {
   KnowledgeCard,
@@ -60,6 +62,12 @@ import {
   type AnniversaryItem,
 } from "../utils/anniversaries";
 
+function clampDateDay(calendar: "solar" | "lunar", year: string, month: number, day: number) {
+  if (calendar === "lunar") return Math.min(day, 30);
+  const resolvedYear = year ? Number(year) : new Date().getFullYear();
+  return Math.min(day, new Date(resolvedYear, month, 0).getDate());
+}
+
 export interface ActiveNoteContext {
   id: string;
   title: string;
@@ -77,6 +85,8 @@ interface NotesModuleProps {
   refreshToken: number;
   backEventName?: string;
   initialNoteId?: string | null;
+  initialMode?: "notes" | "knowledge" | "birthdays" | "anniversaries";
+  knowledgeOnly?: boolean;
   aiBridgeRef?: MutableRefObject<NotesPageAiBridge | null>;
   aiBusy?: boolean;
   onActiveNoteChange?: (note: ActiveNoteContext | null) => void;
@@ -124,6 +134,8 @@ export function NotesModule({
   refreshToken,
   backEventName,
   initialNoteId = null,
+  initialMode = "notes",
+  knowledgeOnly = false,
   aiBridgeRef,
   aiBusy = false,
   onActiveNoteChange,
@@ -133,7 +145,8 @@ export function NotesModule({
   onBirthdaysChanged,
   onAnniversariesChanged,
 }: NotesModuleProps) {
-  const [mode, setMode] = useState<"notes" | "knowledge" | "birthdays" | "anniversaries">("notes");
+  const [mode, setMode] = useState<"notes" | "knowledge" | "birthdays" | "anniversaries">(initialMode);
+  const [editorOpen, setEditorOpen] = useState(false);
   const [notes, setNotes] = useState<NoteItem[]>([]);
   const [birthdays, setBirthdays] = useState<BirthdayItem[]>([]);
   const [anniversaries, setAnniversaries] = useState<AnniversaryItem[]>([]);
@@ -510,7 +523,7 @@ export function NotesModule({
       }
     };
     const onBack = (event: Event) => {
-      if (birthdaySaving || anniversarySaving) return;
+      if (editorOpen || birthdaySaving || anniversarySaving) return;
       event.preventDefault();
       if (birthdayEditorOpen) closeBirthdayEditor();
       if (anniversaryEditorOpen) closeAnniversaryEditor();
@@ -521,7 +534,7 @@ export function NotesModule({
       window.removeEventListener("keydown", onKeyDown);
       if (backEventName) window.removeEventListener(backEventName, onBack, true);
     };
-  }, [anniversaryEditorOpen, anniversarySaving, backEventName, birthdayEditorOpen, birthdaySaving]);
+  }, [anniversaryEditorOpen, anniversarySaving, backEventName, birthdayEditorOpen, birthdaySaving, editorOpen]);
 
   const applyNoteToEditor = (note: NoteItem | null) => {
     setSelectedId(note?.id ?? null);
@@ -681,19 +694,21 @@ export function NotesModule({
         setAnniversaries(cached.anniversaries);
         onBirthdaysChanged?.(cached.birthdays);
         onAnniversariesChanged?.(cached.anniversaries);
-        setMode(cached.mode);
+        setMode(knowledgeOnly ? "knowledge" : cached.mode === "knowledge" ? "notes" : cached.mode);
         setKnowledgeOverview(cached.knowledgeOverview);
         setKnowledgeQuery(cached.knowledgeQuery);
         setKnowledgeHits(cached.knowledgeHits);
-        const wanted = initialNoteId || cached.selectedNoteId;
-        const next = cached.notes.find((note) => note.id === wanted)
-          ?? cached.notes[0]
-          ?? null;
-        applyNoteToEditor(next);
+        if (initialNoteId && !knowledgeOnly) {
+          const next = cached.notes.find((note) => note.id === initialNoteId) ?? null;
+          if (next) {
+            applyNoteToEditor(next);
+            setEditorOpen(true);
+          }
+        }
         setLoading(false);
       }
       setCacheReady(true);
-      await loadNotes(initialNoteId || cached?.selectedNoteId || null, Boolean(cached));
+      await loadNotes(initialNoteId || null, Boolean(cached));
     })();
     return () => {
       cancelled = true;
@@ -716,7 +731,7 @@ export function NotesModule({
 
   useEffect(() => {
     if (!cacheReady) return;
-    persistCache({ selectedNoteId: selectedId, mode });
+    persistCache({ selectedNoteId: selectedId, mode: mode === "knowledge" ? "notes" : mode });
   }, [cacheReady, mode, persistCache, selectedId]);
 
   useEffect(() => {
@@ -775,10 +790,29 @@ export function NotesModule({
   }, [dirty, mode]);
 
   useEffect(() => {
+    if (!editorOpen) return undefined;
+    const handleBack = (event: Event) => {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (dirtyRef.current) {
+        void saveCurrentRef.current(true).then((saved) => {
+          if (saved) setEditorOpen(false);
+        });
+      } else {
+        setEditorOpen(false);
+      }
+    };
+    if (backEventName) window.addEventListener(backEventName, handleBack, true);
+    return () => {
+      if (backEventName) window.removeEventListener(backEventName, handleBack, true);
+    };
+  }, [backEventName, editorOpen]);
+
+  useEffect(() => {
     if (refreshToken <= 0 || dirty) return;
     void (async () => {
       await loadNotes(activeRef.current.id ?? initialNoteId);
-      if (mode === "knowledge") await loadKnowledgeOverview();
+      if (knowledgeOnly || mode === "knowledge") await loadKnowledgeOverview();
     })();
   }, [refreshToken]);
 
@@ -807,12 +841,12 @@ export function NotesModule({
   }, []);
 
   useEffect(() => {
-    if (!initialNoteId || handledInitialNoteRef.current === initialNoteId) return;
+    if (knowledgeOnly || !initialNoteId || handledInitialNoteRef.current === initialNoteId) return;
     const target = notes.find((note) => note.id === initialNoteId);
     if (!target) return;
     handledInitialNoteRef.current = initialNoteId;
-    if (selectedId !== initialNoteId) void selectNote(target);
-  }, [initialNoteId, notes]);
+    void openNoteEditorRef.current(target);
+  }, [initialNoteId, knowledgeOnly, notes]);
 
   useEffect(() => {
     if (mode === "birthdays") {
@@ -920,14 +954,25 @@ export function NotesModule({
   }, [aiBridgeRef]);
 
   useEffect(() => {
-    if (mode === "knowledge") void loadKnowledgeOverview();
-  }, [mode]);
+    if (knowledgeOnly || mode === "knowledge") void loadKnowledgeOverview();
+  }, [knowledgeOnly, mode]);
 
-  const selectNote = async (note: NoteItem) => {
+  const openNoteEditor = async (note: NoteItem) => {
     if (dirty) await saveCurrent(true);
     applyNoteToEditor(note);
     setRevisionsOpen(false);
-    setMode("notes");
+    if (!knowledgeOnly) setMode("notes");
+    setEditorOpen(true);
+  };
+  const openNoteEditorRef = useRef<(note: NoteItem) => Promise<void>>(async () => undefined);
+  openNoteEditorRef.current = openNoteEditor;
+
+  const closeNoteEditor = async () => {
+    if (dirty) {
+      const saved = await saveCurrent(true);
+      if (!saved) return;
+    }
+    setEditorOpen(false);
   };
 
   const createNewNote = async () => {
@@ -941,6 +986,7 @@ export function NotesModule({
       setNotes((current) => [created, ...current]);
       applyNoteToEditor(created);
       setMode("notes");
+      setEditorOpen(true);
       onNotesChanged?.();
       window.setTimeout(() => editorRef.current?.focus(), 0);
     } catch (error) {
@@ -1118,21 +1164,131 @@ export function NotesModule({
 
   return (
     <section className="notes-workspace">
+      {(mode === "notes" || mode === "knowledge") && editorOpen && selectedId ? (
+        <main className="note-editor-panel note-editor-panel-fullscreen">
+          <div className="note-editor-header">
+            <button className="note-editor-back" onClick={() => void closeNoteEditor()} aria-label="返回记录列表">
+              <ArrowLeft size={18} /> 返回
+            </button>
+            <input
+              className="note-title-input"
+              value={title}
+              disabled={aiBusy}
+              onChange={(event) => {
+                setTitle(event.target.value);
+                markDirty();
+              }}
+              placeholder="笔记标题"
+            />
+            <div className="note-editor-status">
+              {aiBusy ? <><Loader2 className="spin" size={14} /> AI 正在修改</> : saving ? <><Loader2 className="spin" size={14} /> 保存中</> : dirty ? <><Clock3 size={14} /> 待保存</> : <><Check size={14} /> 已保存</>}
+            </div>
+          </div>
+
+          <div className="note-editor-tools">
+            <div className="note-format-tools" aria-label="富文本工具栏">
+              <button title="加粗" disabled={aiBusy} onClick={() => runEditorCommand("bold")}><Bold size={16} /></button>
+              <button title="斜体" disabled={aiBusy} onClick={() => runEditorCommand("italic")}><Italic size={16} /></button>
+              <button title="二级标题" disabled={aiBusy} onClick={() => runEditorCommand("formatBlock", "h2")}><Heading2 size={17} /></button>
+              <button title="无序列表" disabled={aiBusy} onClick={() => runEditorCommand("insertUnorderedList")}><List size={17} /></button>
+              <button title="有序列表" disabled={aiBusy} onClick={() => runEditorCommand("insertOrderedList")}><ListOrdered size={17} /></button>
+              <button title="引用" disabled={aiBusy} onClick={() => runEditorCommand("formatBlock", "blockquote")}><Quote size={16} /></button>
+              <button title="代码块" disabled={aiBusy} onClick={() => runEditorCommand("formatBlock", "pre")}><Code2 size={16} /></button>
+              <button title="插入链接" disabled={aiBusy} onClick={insertLink}><Link2 size={16} /></button>
+              <button title="插入图片" onClick={openImagePicker} disabled={aiBusy || uploadingImage}>
+                {uploadingImage ? <Loader2 className="spin" size={16} /> : <ImagePlus size={16} />}
+              </button>
+              <input
+                ref={imageInputRef}
+                type="file"
+                accept="image/*"
+                hidden
+                onChange={(event) => void uploadImage(event.target.files?.[0])}
+              />
+            </div>
+            <div className="note-ai-tools">
+              <button disabled={aiBusy} onClick={() => askAi(`${activePrompt()}，润色语言并保持原意，直接更新这篇笔记。`)}><Bot size={15} /> 润色</button>
+              <button disabled={aiBusy} onClick={() => askAi(`${activePrompt()}，总结核心要点并直接追加到这篇笔记。`)}><Sparkles size={15} /> 总结</button>
+              <button disabled={aiBusy} onClick={() => askAi(`${activePrompt()}，提取其中的待办事项并创建事件。`)}><Check size={15} /> 提取待办</button>
+            </div>
+          </div>
+
+          <div
+            ref={editorRef}
+            className={`note-rich-editor ${aiBusy ? "is-ai-busy" : ""}`}
+            contentEditable={!aiBusy}
+            suppressContentEditableWarning
+            onInput={syncEditorHtml}
+            data-placeholder="开始记录想法、资料或会议内容…"
+          />
+
+          <div className="note-editor-footer">
+            <label className="note-tags-input">
+              <span>标签</span>
+              <input
+                value={tagsText}
+                disabled={aiBusy}
+                onChange={(event) => {
+                  setTagsText(event.target.value);
+                  markDirty();
+                }}
+                placeholder="工作，灵感，阅读（逗号分隔）"
+              />
+            </label>
+            <button
+              className={pinned ? "note-footer-toggle active" : "note-footer-toggle"}
+              disabled={aiBusy}
+              onClick={() => {
+                setPinned((value) => !value);
+                markDirty();
+              }}
+            >
+              {pinned ? <PinOff size={15} /> : <Pin size={15} />} {pinned ? "取消置顶" : "置顶"}
+            </button>
+            <button
+              className={knowledgeEnabled ? "note-footer-toggle active" : "note-footer-toggle"}
+              disabled={aiBusy}
+              onClick={() => {
+                setKnowledgeEnabled((value) => !value);
+                markDirty();
+              }}
+            >
+              <BookOpen size={15} /> {knowledgeEnabled ? "已加入知识库" : "加入知识库"}
+            </button>
+            {knowledgeEnabled && (
+              <button className="note-footer-toggle" onClick={() => void rebuildKnowledge()}>
+                <RefreshCw size={15} /> 重建知识
+              </button>
+            )}
+            <button className="note-footer-toggle" onClick={() => void openRevisions()}>
+              <ArchiveRestore size={15} /> 历史版本
+            </button>
+            <button className="note-footer-toggle danger" disabled={aiBusy} onClick={() => void deleteSelected()}>
+              <Trash2 size={15} /> 删除
+            </button>
+            <button className="note-save-button" onClick={() => void saveCurrent(false)} disabled={saving || aiBusy}>
+              {saving ? <Loader2 className="spin" size={15} /> : <Check size={15} />} 保存
+            </button>
+          </div>
+        </main>
+      ) : (
+        <>
       <div className="notes-topbar">
-        <div className="notes-mode-switch" role="tablist" aria-label="笔记、知识库、生日与纪念日">
-          <button className={mode === "notes" ? "active" : ""} onClick={() => setMode("notes")}>
-            <FileText size={16} /> 笔记
-          </button>
-          <button className={mode === "knowledge" ? "active" : ""} onClick={() => setMode("knowledge")}>
-            <BookOpen size={16} /> 知识库
-          </button>
-          <button className={mode === "birthdays" ? "active" : ""} onClick={() => setMode("birthdays")}>
-            <Cake size={16} /> 生日
-          </button>
-          <button className={mode === "anniversaries" ? "active" : ""} onClick={() => setMode("anniversaries")}>
-            <Heart size={16} /> 纪念日
-          </button>
-        </div>
+        {knowledgeOnly ? (
+          <div className="notes-page-title"><BookOpen size={18} /> 知识库</div>
+        ) : (
+          <div className="notes-mode-switch" role="tablist" aria-label="记录、生日与纪念日">
+            <button className={mode === "notes" ? "active" : ""} onClick={() => setMode("notes")}>
+              <FileText size={16} /> 记录
+            </button>
+            <button className={mode === "birthdays" ? "active" : ""} onClick={() => setMode("birthdays")}>
+              <Cake size={16} /> 生日
+            </button>
+            <button className={mode === "anniversaries" ? "active" : ""} onClick={() => setMode("anniversaries")}>
+              <Heart size={16} /> 纪念日
+            </button>
+          </div>
+        )}
         <div className="notes-top-actions">
           {message && <span className="notes-message">{message}</span>}
           <button className="notes-ai-button" onClick={() => askAi()}>
@@ -1140,6 +1296,7 @@ export function NotesModule({
           </button>
           <button
             className="notes-new-button"
+            hidden={knowledgeOnly}
             onClick={() => {
               if (mode === "birthdays") {
                 openCreateBirthday();
@@ -1150,42 +1307,42 @@ export function NotesModule({
               }
             }}
           >
-            <FilePlus2 size={16} /> {mode === "birthdays" ? "新建生日" : mode === "anniversaries" ? "新建纪念日" : "新建笔记"}
+            <FilePlus2 size={16} /> {mode === "birthdays" ? "新建生日" : mode === "anniversaries" ? "新建纪念日" : "新建记录"}
           </button>
         </div>
       </div>
 
       {mode === "notes" ? (
-        <div className="notes-layout">
-          <aside className="notes-list-panel">
+        <div className="notes-layout notes-layout-cards">
+          <section className="notes-list-panel">
             <label className="notes-search">
               <Search size={15} />
               <input
                 value={searchQuery}
                 onChange={(event) => setSearchQuery(event.target.value)}
-                placeholder="搜索笔记"
+                placeholder="搜索记录"
               />
             </label>
-            <div className="notes-list-scroll">
+            <div className="notes-card-grid">
               {loading ? (
-                <div className="notes-empty"><Loader2 className="spin" size={18} /> 正在加载笔记</div>
+                <div className="notes-empty"><Loader2 className="spin" size={18} /> 正在加载记录</div>
               ) : visibleNotes.length === 0 ? (
                 <div className="notes-empty">
                   <FileText size={24} />
-                  <span>{searchQuery ? "没有匹配的笔记" : "还没有笔记，点击右上角新建"}</span>
+                  <span>{searchQuery ? "没有匹配的记录" : "还没有记录，点击右上角新建"}</span>
                 </div>
               ) : visibleNotes.map((note) => (
                 <button
                   key={note.id}
-                  className={`notes-list-item ${note.id === selectedId ? "active" : ""}`}
-                  onClick={() => void selectNote(note)}
+                  className={`notes-record-card ${note.id === selectedId ? "active" : ""}`}
+                  onClick={() => void openNoteEditor(note)}
                 >
-                  <div className="notes-list-title">
+                  <div className="notes-record-card-head">
                     {note.pinned && <Pin size={13} />}
                     <strong>{note.title || "未命名笔记"}</strong>
                   </div>
-                  <p>{note.plain_text.slice(0, 72) || "空白笔记"}</p>
-                  <div className="notes-list-meta">
+                  <p>{note.plain_text.slice(0, 160) || "空白记录"}</p>
+                  <div className="notes-record-card-meta">
                     <span>{formatNoteTime(note.updated_at)}</span>
                     <span className={`knowledge-dot ${note.knowledge_status}`}>
                       {knowledgeStatusLabel(note.knowledge_status)}
@@ -1194,124 +1351,10 @@ export function NotesModule({
                 </button>
               ))}
             </div>
-          </aside>
-
-          <main className="note-editor-panel">
-            {selectedId ? (
-              <>
-                <div className="note-editor-header">
-                  <input
-                    className="note-title-input"
-                    value={title}
-                    disabled={aiBusy}
-                    onChange={(event) => {
-                      setTitle(event.target.value);
-                      markDirty();
-                    }}
-                    placeholder="笔记标题"
-                  />
-                  <div className="note-editor-status">
-                    {aiBusy ? <><Loader2 className="spin" size={14} /> AI 正在修改</> : saving ? <><Loader2 className="spin" size={14} /> 保存中</> : dirty ? <><Clock3 size={14} /> 待保存</> : <><Check size={14} /> 已保存</>}
-                  </div>
-                </div>
-
-                <div className="note-editor-tools">
-                  <div className="note-format-tools" aria-label="富文本工具栏">
-                    <button title="加粗" disabled={aiBusy} onClick={() => runEditorCommand("bold")}><Bold size={16} /></button>
-                    <button title="斜体" disabled={aiBusy} onClick={() => runEditorCommand("italic")}><Italic size={16} /></button>
-                    <button title="二级标题" disabled={aiBusy} onClick={() => runEditorCommand("formatBlock", "h2")}><Heading2 size={17} /></button>
-                    <button title="无序列表" disabled={aiBusy} onClick={() => runEditorCommand("insertUnorderedList")}><List size={17} /></button>
-                    <button title="有序列表" disabled={aiBusy} onClick={() => runEditorCommand("insertOrderedList")}><ListOrdered size={17} /></button>
-                    <button title="引用" disabled={aiBusy} onClick={() => runEditorCommand("formatBlock", "blockquote")}><Quote size={16} /></button>
-                    <button title="代码块" disabled={aiBusy} onClick={() => runEditorCommand("formatBlock", "pre")}><Code2 size={16} /></button>
-                    <button title="插入链接" disabled={aiBusy} onClick={insertLink}><Link2 size={16} /></button>
-                    <button title="插入图片" onClick={openImagePicker} disabled={aiBusy || uploadingImage}>
-                      {uploadingImage ? <Loader2 className="spin" size={16} /> : <ImagePlus size={16} />}
-                    </button>
-                    <input
-                      ref={imageInputRef}
-                      type="file"
-                      accept="image/*"
-                      hidden
-                      onChange={(event) => void uploadImage(event.target.files?.[0])}
-                    />
-                  </div>
-                  <div className="note-ai-tools">
-                    <button disabled={aiBusy} onClick={() => askAi(`${activePrompt()}，润色语言并保持原意，直接更新这篇笔记。`)}><Bot size={15} /> 润色</button>
-                    <button disabled={aiBusy} onClick={() => askAi(`${activePrompt()}，总结核心要点并直接追加到这篇笔记。`)}><Sparkles size={15} /> 总结</button>
-                    <button disabled={aiBusy} onClick={() => askAi(`${activePrompt()}，提取其中的待办事项并创建事件。`)}><Check size={15} /> 提取待办</button>
-                  </div>
-                </div>
-
-                <div
-                  ref={editorRef}
-                  className={`note-rich-editor ${aiBusy ? "is-ai-busy" : ""}`}
-                  contentEditable={!aiBusy}
-                  suppressContentEditableWarning
-                  onInput={syncEditorHtml}
-                  data-placeholder="开始记录想法、资料或会议内容…"
-                />
-
-                <div className="note-editor-footer">
-                  <label className="note-tags-input">
-                    <span>标签</span>
-                    <input
-                      value={tagsText}
-                      disabled={aiBusy}
-                      onChange={(event) => {
-                        setTagsText(event.target.value);
-                        markDirty();
-                      }}
-                      placeholder="工作，灵感，阅读（逗号分隔）"
-                    />
-                  </label>
-                  <button
-                    className={pinned ? "note-footer-toggle active" : "note-footer-toggle"}
-                    disabled={aiBusy}
-                    onClick={() => {
-                      setPinned((value) => !value);
-                      markDirty();
-                    }}
-                  >
-                    {pinned ? <PinOff size={15} /> : <Pin size={15} />} {pinned ? "取消置顶" : "置顶"}
-                  </button>
-                  <button
-                    className={knowledgeEnabled ? "note-footer-toggle active" : "note-footer-toggle"}
-                    disabled={aiBusy}
-                    onClick={() => {
-                      setKnowledgeEnabled((value) => !value);
-                      markDirty();
-                    }}
-                  >
-                    <BookOpen size={15} /> {knowledgeEnabled ? "已加入知识库" : "加入知识库"}
-                  </button>
-                  {knowledgeEnabled && (
-                    <button className="note-footer-toggle" onClick={() => void rebuildKnowledge()}>
-                      <RefreshCw size={15} /> 重建知识
-                    </button>
-                  )}
-                  <button className="note-footer-toggle" onClick={() => void openRevisions()}>
-                    <ArchiveRestore size={15} /> 历史版本
-                  </button>
-                  <button className="note-footer-toggle danger" disabled={aiBusy} onClick={() => void deleteSelected()}>
-                    <Trash2 size={15} /> 删除
-                  </button>
-                  <button className="note-save-button" onClick={() => void saveCurrent(false)} disabled={saving || aiBusy}>
-                    {saving ? <Loader2 className="spin" size={15} /> : <Check size={15} />} 保存
-                  </button>
-                </div>
-              </>
-            ) : (
-              <div className="notes-empty large">
-                <FileText size={36} />
-                <strong>选择或新建一篇笔记</strong>
-                <span>支持富文本、图片、AI 修改和个人知识库自动收录。</span>
-              </div>
-            )}
-          </main>
+          </section>
         </div>
       ) : mode === "knowledge" ? (
-        <div className="knowledge-panel">
+        <div className="knowledge-panel knowledge-panel-standalone">
           <div className="knowledge-stats">
             <div><strong>{knowledgeOverview?.note_count ?? 0}</strong><span>已收录笔记</span></div>
             <div><strong>{knowledgeOverview?.chunk_count ?? 0}</strong><span>知识块</span></div>
@@ -1359,7 +1402,7 @@ export function NotesModule({
                   key={`${hit.note_id}-${index}`}
                   onClick={() => {
                     const note = notes.find((item) => item.id === hit.note_id);
-                    if (note) void selectNote(note);
+                    if (note) void openNoteEditor(note);
                   }}
                 >
                   <div><strong>{hit.note_title}</strong><span>{hit.heading_path || "正文"}</span></div>
@@ -1393,7 +1436,7 @@ export function NotesModule({
                 key={card.id}
                 onClick={() => {
                   const note = notes.find((item) => item.id === card.note_id);
-                  if (note) void selectNote(note);
+                  if (note) void openNoteEditor(note);
                 }}
               >
                 <div className="knowledge-card-head">
@@ -1493,6 +1536,8 @@ export function NotesModule({
           </section>
         </div>
       )}
+        </>
+      )}
 
       {birthdayEditorOpen && createPortal(
         <div className="app-dialog-layer birthday-editor-layer" role="presentation" onClick={closeBirthdayEditor}>
@@ -1531,41 +1576,36 @@ export function NotesModule({
                   <span>朋友姓名</span>
                   <input ref={birthdayNameInputRef} value={birthdayName} onChange={(event) => setBirthdayName(event.target.value)} placeholder="例如：小林" maxLength={80} />
                 </label>
-                <div className="birthday-form-row">
+                <div className="birthday-form-row birthday-form-row-single">
                   <label className="birthday-field">
                     <span>历法</span>
                     <select value={birthdayCalendar} onChange={(event) => {
                       const next = event.target.value as BirthdayCalendarType;
                       setBirthdayCalendar(next);
                       setBirthdayLeapMonth(false);
-                      setBirthdayDay((day) => Math.min(day, next === "lunar" ? 30 : 31));
+                      setBirthdayDay((day) => clampDateDay(next, birthdayYear, birthdayMonth, day));
                     }}>
                       <option value="solar">阳历</option>
                       <option value="lunar">农历</option>
                     </select>
                   </label>
-                  <label className="birthday-field">
-                    <span>{birthdayCalendar === "lunar" ? "农历月份" : "月份"}</span>
-                    <select value={birthdayMonth} onChange={(event) => setBirthdayMonth(Number(event.target.value))}>
-                      {Array.from({ length: 12 }, (_, index) => (
-                        <option key={index + 1} value={index + 1}>{index + 1} 月</option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="birthday-field">
-                    <span>{birthdayCalendar === "lunar" ? "农历日期" : "日期"}</span>
-                    <select value={birthdayDay} onChange={(event) => setBirthdayDay(Number(event.target.value))}>
-                      {Array.from({ length: birthdayCalendar === "lunar" ? 30 : 31 }, (_, index) => (
-                        <option key={index + 1} value={index + 1}>{index + 1} 日</option>
-                      ))}
-                    </select>
-                  </label>
                 </div>
-                <div className="birthday-form-row">
-                  <label className="birthday-field">
-                    <span>出生年份（可选）</span>
-                    <input value={birthdayYear} onChange={(event) => setBirthdayYear(event.target.value.replace(/\D/g, "").slice(0, 4))} placeholder="例如 1995" inputMode="numeric" />
-                  </label>
+                <div className="birthday-field birthday-wheel-field">
+                  <span>{birthdayCalendar === "lunar" ? "农历日期（年份可不填）" : "阳历日期（年份可不填）"}</span>
+                  <WheelDatePicker
+                    calendar={birthdayCalendar}
+                    year={birthdayYear ? Number(birthdayYear) : null}
+                    month={birthdayMonth}
+                    day={birthdayDay}
+                    yearLabel="出生年份"
+                    onChange={(next) => {
+                      setBirthdayYear(next.year ? String(next.year) : "");
+                      setBirthdayMonth(next.month);
+                      setBirthdayDay(next.day);
+                    }}
+                  />
+                </div>
+                <div className="birthday-form-row birthday-form-row-single">
                   <label className="birthday-field">
                     <span>提醒时间（可选）</span>
                     <input type="time" value={birthdayReminderTime} disabled={!birthdayReminder} onChange={(event) => setBirthdayReminderTime(event.target.value)} />
@@ -1638,41 +1678,36 @@ export function NotesModule({
                   <span>纪念日名称</span>
                   <input ref={anniversaryNameInputRef} value={anniversaryName} onChange={(event) => setAnniversaryName(event.target.value)} placeholder="例如：结婚纪念日" maxLength={80} />
                 </label>
-                <div className="birthday-form-row">
+                <div className="birthday-form-row birthday-form-row-single">
                   <label className="birthday-field">
                     <span>历法</span>
                     <select value={anniversaryCalendar} onChange={(event) => {
                       const next = event.target.value as AnniversaryCalendarType;
                       setAnniversaryCalendar(next);
                       setAnniversaryLeapMonth(false);
-                      setAnniversaryDay((day) => Math.min(day, next === "lunar" ? 30 : 31));
+                      setAnniversaryDay((day) => clampDateDay(next, anniversaryYear, anniversaryMonth, day));
                     }}>
                       <option value="solar">阳历</option>
                       <option value="lunar">农历</option>
                     </select>
                   </label>
-                  <label className="birthday-field">
-                    <span>{anniversaryCalendar === "lunar" ? "农历月份" : "月份"}</span>
-                    <select value={anniversaryMonth} onChange={(event) => setAnniversaryMonth(Number(event.target.value))}>
-                      {Array.from({ length: 12 }, (_, index) => (
-                        <option key={index + 1} value={index + 1}>{index + 1} 月</option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="birthday-field">
-                    <span>{anniversaryCalendar === "lunar" ? "农历日期" : "日期"}</span>
-                    <select value={anniversaryDay} onChange={(event) => setAnniversaryDay(Number(event.target.value))}>
-                      {Array.from({ length: anniversaryCalendar === "lunar" ? 30 : 31 }, (_, index) => (
-                        <option key={index + 1} value={index + 1}>{index + 1} 日</option>
-                      ))}
-                    </select>
-                  </label>
                 </div>
-                <div className="birthday-form-row">
-                  <label className="birthday-field">
-                    <span>起始年份（可选）</span>
-                    <input value={anniversaryYear} onChange={(event) => setAnniversaryYear(event.target.value.replace(/\D/g, "").slice(0, 4))} placeholder="例如 2020" inputMode="numeric" />
-                  </label>
+                <div className="birthday-field birthday-wheel-field">
+                  <span>{anniversaryCalendar === "lunar" ? "农历日期（年份可不填）" : "阳历日期（年份可不填）"}</span>
+                  <WheelDatePicker
+                    calendar={anniversaryCalendar}
+                    year={anniversaryYear ? Number(anniversaryYear) : null}
+                    month={anniversaryMonth}
+                    day={anniversaryDay}
+                    yearLabel="起始年份"
+                    onChange={(next) => {
+                      setAnniversaryYear(next.year ? String(next.year) : "");
+                      setAnniversaryMonth(next.month);
+                      setAnniversaryDay(next.day);
+                    }}
+                  />
+                </div>
+                <div className="birthday-form-row birthday-form-row-single">
                   <label className="birthday-field">
                     <span>提醒时间（可选）</span>
                     <input type="time" value={anniversaryReminderTime} disabled={!anniversaryReminder} onChange={(event) => setAnniversaryReminderTime(event.target.value)} />

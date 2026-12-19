@@ -54,10 +54,10 @@ class Settings(BaseSettings):
     ai_tokens_per_point: int = 10_000
     ai_usage_retention_days: int = 90
     ai_quota_reservation_seconds: int = 600
-    app_update_version: str = "0.0.26"
-    app_update_version_code: int = 33
+    app_update_version: str = "0.0.28"
+    app_update_version_code: int = 35
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.26：新增纪念日功能，支持阳历/农历、提醒和日历展示；修复笔记编辑时自动同步导致光标跳动的问题；将笔记页签文案调整为“笔记”和“知识库”；继续保留事件详情白屏修复。"
+    app_update_notes: str = "事件管家 0.0.28：笔记模块更名为记录，知识库独立为导航入口；记录默认以卡片展示，点击进入全屏编辑并支持返回；生日和纪念日日期改为三列滚轮选择。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
