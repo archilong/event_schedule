@@ -147,6 +147,7 @@ export function NotesModule({
 }: NotesModuleProps) {
   const [mode, setMode] = useState<"notes" | "knowledge" | "birthdays" | "anniversaries">(initialMode);
   const [editorOpen, setEditorOpen] = useState(false);
+  const editorReturnModeRef = useRef<"notes" | "knowledge">("notes");
   const [notes, setNotes] = useState<NoteItem[]>([]);
   const [birthdays, setBirthdays] = useState<BirthdayItem[]>([]);
   const [anniversaries, setAnniversaries] = useState<AnniversaryItem[]>([]);
@@ -694,7 +695,7 @@ export function NotesModule({
         setAnniversaries(cached.anniversaries);
         onBirthdaysChanged?.(cached.birthdays);
         onAnniversariesChanged?.(cached.anniversaries);
-        setMode(knowledgeOnly ? "knowledge" : cached.mode === "knowledge" ? "notes" : cached.mode);
+        setMode(cached.mode);
         setKnowledgeOverview(cached.knowledgeOverview);
         setKnowledgeQuery(cached.knowledgeQuery);
         setKnowledgeHits(cached.knowledgeHits);
@@ -959,9 +960,10 @@ export function NotesModule({
 
   const openNoteEditor = async (note: NoteItem) => {
     if (dirty) await saveCurrent(true);
+    if (mode === "notes" || mode === "knowledge") editorReturnModeRef.current = mode;
     applyNoteToEditor(note);
     setRevisionsOpen(false);
-    if (!knowledgeOnly) setMode("notes");
+    setMode("notes");
     setEditorOpen(true);
   };
   const openNoteEditorRef = useRef<(note: NoteItem) => Promise<void>>(async () => undefined);
@@ -973,6 +975,7 @@ export function NotesModule({
       if (!saved) return;
     }
     setEditorOpen(false);
+    setMode(editorReturnModeRef.current);
   };
 
   const createNewNote = async () => {
@@ -1277,9 +1280,12 @@ export function NotesModule({
         {knowledgeOnly ? (
           <div className="notes-page-title"><BookOpen size={18} /> 知识库</div>
         ) : (
-          <div className="notes-mode-switch" role="tablist" aria-label="记录、生日与纪念日">
+          <div className="notes-mode-switch" role="tablist" aria-label="记录、知识库、生日与纪念日">
             <button className={mode === "notes" ? "active" : ""} onClick={() => setMode("notes")}>
               <FileText size={16} /> 记录
+            </button>
+            <button className={mode === "knowledge" ? "active" : ""} onClick={() => setMode("knowledge")}>
+              <BookOpen size={16} /> 知识库
             </button>
             <button className={mode === "birthdays" ? "active" : ""} onClick={() => setMode("birthdays")}>
               <Cake size={16} /> 生日

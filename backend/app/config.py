@@ -54,10 +54,10 @@ class Settings(BaseSettings):
     ai_tokens_per_point: int = 10_000
     ai_usage_retention_days: int = 90
     ai_quota_reservation_seconds: int = 600
-    app_update_version: str = "0.0.28"
-    app_update_version_code: int = 35
+    app_update_version: str = "0.0.29"
+    app_update_version_code: int = 36
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.28：笔记模块更名为记录，知识库独立为导航入口；记录默认以卡片展示，点击进入全屏编辑并支持返回；生日和纪念日日期改为三列滚轮选择。"
+    app_update_notes: str = "事件管家 0.0.29：知识库回到记录模块内部页签，不再占用主导航；记录卡片改为单列竖向排列，展示标题和开头内容。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

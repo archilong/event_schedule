@@ -134,7 +134,7 @@
 
 .notes-card-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   align-content: start;
   min-height: 0;
@@ -147,7 +147,7 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
-  min-height: 150px;
+  min-height: 0;
   padding: 14px;
   border: 1px solid var(--line);
   border-radius: 14px;
@@ -187,10 +187,10 @@
   margin: 9px 0 12px;
   overflow: hidden;
   color: var(--muted);
-  font-size: 12px;
-  line-height: 1.55;
+  font-size: 13px;
+  line-height: 1.6;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 4;
+  -webkit-line-clamp: 3;
 }
 
 .notes-record-card-meta {
@@ -2195,20 +2195,20 @@ button.nav-item.active.async-button-pending::after {
   }
 
   .notes-card-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 1fr);
     gap: 8px;
     margin-top: 8px;
   }
 
   .notes-record-card {
-    min-height: 132px;
-    padding: 11px;
+    min-height: 0;
+    padding: 12px 13px;
   }
 
   .notes-record-card p {
     margin: 7px 0 9px;
-    font-size: 11px;
-    -webkit-line-clamp: 3;
+    font-size: 12px;
+    -webkit-line-clamp: 2;
   }
 
   .note-editor-panel-fullscreen {
