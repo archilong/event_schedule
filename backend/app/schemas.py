@@ -717,6 +717,7 @@ class AIUsageTotalsRead(BaseModel):
     input_tokens: int = 0
     output_tokens: int = 0
     total_tokens: int = 0
+    points: float = 0
     cache_hit_tokens: int = 0
     estimated_calls: int = 0
     missing_calls: int = 0
@@ -752,6 +753,7 @@ class AIUsageRecentRead(BaseModel):
     input_tokens: int
     output_tokens: int
     total_tokens: int
+    points: float
     cache_hit_tokens: int
     reasoning_tokens: int
     usage_source: str

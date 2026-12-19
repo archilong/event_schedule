@@ -618,6 +618,17 @@ def _usage_totals(rows: list[AIUsageLog]) -> dict[str, int]:
     }
 
 
+def _tokens_to_points(tokens: int) -> float:
+    tokens_per_point = max(1, int(get_settings().ai_tokens_per_point))
+    return round(max(0, int(tokens)) / tokens_per_point, 2)
+
+
+def _usage_totals_with_points(rows: list[AIUsageLog]) -> dict[str, Any]:
+    totals = _usage_totals(rows)
+    totals["points"] = _tokens_to_points(totals["total_tokens"])
+    return totals
+
+
 def get_ai_usage_summary(
     user_id: str,
     *,
@@ -689,10 +700,10 @@ def get_ai_usage_summary(
             "remaining_points": round(remaining_tokens / tokens_per_point, 2),
             "exhausted": remaining_tokens <= 0,
         },
-        "period": _usage_totals(rows),
-        "today": _usage_totals(today_rows),
+        "period": _usage_totals_with_points(rows),
+        "today": _usage_totals_with_points(today_rows),
         "by_feature": [
-            {"feature": feature, **_usage_totals(feature_rows)}
+            {"feature": feature, **_usage_totals_with_points(feature_rows)}
             for feature, feature_rows in sorted(
                 by_feature.items(),
                 key=lambda item: sum(row.total_tokens for row in item[1]),
@@ -711,6 +722,7 @@ def get_ai_usage_summary(
                 "input_tokens": row.input_tokens,
                 "output_tokens": row.output_tokens,
                 "total_tokens": row.total_tokens,
+                "points": _tokens_to_points(row.total_tokens),
                 "cache_hit_tokens": row.cache_hit_tokens,
                 "reasoning_tokens": row.reasoning_tokens,
                 "usage_source": row.usage_source,

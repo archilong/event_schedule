@@ -104,6 +104,10 @@ def test_provider_usage_is_logged_and_combined_into_monthly_points(monkeypatch):
     assert summary["quota"]["remaining_tokens"] == 9_993_000
     assert summary["quota"]["used_points"] == 0.7
     assert summary["period"]["cache_hit_tokens"] == 2_000
+    assert summary["period"]["points"] == 0.7
+    assert summary["today"]["points"] == 0.7
+    assert summary["by_feature"][0]["points"] == 0.7
+    assert summary["recent"][0]["points"] == 0.7
     assert summary["by_feature"][0]["feature"] == "event_butler"
 
 
@@ -284,6 +288,8 @@ def test_ai_usage_endpoint_starts_each_account_with_monthly_quota(monkeypatch, t
             assert payload["quota"]["monthly_points"] == 1000
             assert payload["quota"]["limit_tokens"] == 10_000_000
             assert payload["quota"]["remaining_points"] == 1000
+            assert payload["period"]["points"] == 0
+            assert payload["today"]["points"] == 0
             assert payload["recent"] == []
             cleared = client.delete("/ai-usage/logs", headers=headers)
             assert cleared.status_code == 200

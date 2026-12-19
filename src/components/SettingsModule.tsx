@@ -620,7 +620,7 @@ const AI_USAGE_FEATURE_LABELS: Record<string, string> = {
   audio_transcription: "语音转写",
 };
 
-function formatTokenCount(value: number) {
+function formatCount(value: number) {
   return new Intl.NumberFormat("zh-CN").format(Math.max(0, Math.round(value)));
 }
 
@@ -689,8 +689,9 @@ function AIUsageSubpage({
   }
 
   const { quota, today, period, by_feature: byFeature, recent } = summary;
-  const committedRatio = quota.limit_tokens
-    ? Math.min(100, ((quota.used_tokens + quota.reserved_tokens) / quota.limit_tokens) * 100)
+  const committedPoints = Math.max(0, quota.monthly_points - quota.remaining_points);
+  const committedRatio = quota.monthly_points
+    ? Math.min(100, (committedPoints / quota.monthly_points) * 100)
     : 0;
 
   return (
@@ -730,37 +731,37 @@ function AIUsageSubpage({
           <span style={{ width: `${committedRatio}%` }} />
         </div>
         <div className="ai-usage-quota-meta">
-          <span>{formatTokenCount(quota.used_tokens)} / {formatTokenCount(quota.limit_tokens)} tokens</span>
+          <span>已用 {formatPoints(committedPoints)} 积分</span>
           <span>{quota.period_end ? `${new Date(quota.period_end).toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" })} 恢复` : ""}</span>
         </div>
         {quota.exhausted && (
           <p className="ai-usage-exhausted-note">本月积分已用完，AI 功能暂时停用，下月自动恢复。</p>
         )}
         <p className="ai-usage-rule-note">
-          1 积分对应 10,000 token，输入与输出合并计算；页面助手、事件管家、知识库提炼及向量检索共用本额度。
+          页面助手、事件管家、知识库提炼及向量检索共用本额度。
         </p>
       </div>
 
       <div className="ai-usage-stat-grid">
         <div className="ai-usage-stat">
           <span>今日调用</span>
-          <strong>{formatTokenCount(today.calls)}</strong>
-          <small>{formatTokenCount(today.total_tokens)} tokens</small>
+          <strong>{formatCount(today.calls)}</strong>
+          <small>消耗 {formatPoints(today.points)} 积分</small>
         </div>
         <div className="ai-usage-stat">
-          <span>{days} 天总用量</span>
-          <strong>{formatTokenCount(period.total_tokens)}</strong>
-          <small>{formatTokenCount(period.calls)} 次模型请求</small>
+          <span>{days} 天消耗</span>
+          <strong>{formatPoints(period.points)}</strong>
+          <small>积分 · {formatCount(period.calls)} 次模型请求</small>
         </div>
         <div className="ai-usage-stat">
-          <span>输入</span>
-          <strong>{formatTokenCount(period.input_tokens)}</strong>
-          <small>其中缓存命中 {formatTokenCount(period.cache_hit_tokens)}</small>
+          <span>今日消耗</span>
+          <strong>{formatPoints(today.points)}</strong>
+          <small>积分</small>
         </div>
         <div className="ai-usage-stat">
-          <span>输出</span>
-          <strong>{formatTokenCount(period.output_tokens)}</strong>
-          <small>估算 {period.estimated_calls} · 未知 {period.missing_calls}</small>
+          <span>本月已用</span>
+          <strong>{formatPoints(quota.used_points)}</strong>
+          <small>积分</small>
         </div>
       </div>
 
@@ -776,9 +777,9 @@ function AIUsageSubpage({
             <div className="ai-usage-feature-row" key={item.feature}>
               <div>
                 <strong>{AI_USAGE_FEATURE_LABELS[item.feature] ?? item.feature}</strong>
-                <small>{item.calls} 次 · 输入 {formatTokenCount(item.input_tokens)} · 输出 {formatTokenCount(item.output_tokens)}</small>
+                <small>{formatCount(item.calls)} 次调用</small>
               </div>
-              <span>{formatTokenCount(item.total_tokens)}</span>
+              <span>{formatPoints(item.points)} 积分</span>
             </div>
           ))}
         </div>
@@ -807,14 +808,8 @@ function AIUsageSubpage({
                 </small>
               </div>
               <div className="ai-usage-recent-tokens">
-                <strong>{formatTokenCount(item.total_tokens)}</strong>
-                <small>
-                  入 {formatTokenCount(item.input_tokens)} / 出 {formatTokenCount(item.output_tokens)}
-                  {item.cache_hit_tokens > 0 ? ` / 缓存 ${formatTokenCount(item.cache_hit_tokens)}` : ""}
-                </small>
-                {item.usage_source !== "provider" && (
-                  <span>{item.usage_source === "estimated" ? "供应商未返回，本地估算" : "用量未知"}</span>
-                )}
+                <strong>{formatPoints(item.points)} 积分</strong>
+                <small>本次消耗</small>
               </div>
             </div>
           ))}

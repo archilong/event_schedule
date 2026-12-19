@@ -281,6 +281,7 @@ export interface AIUsageTotals {
   input_tokens: number;
   output_tokens: number;
   total_tokens: number;
+  points: number;
   cache_hit_tokens: number;
   estimated_calls: number;
   missing_calls: number;
@@ -316,6 +317,7 @@ export interface AIUsageRecent {
   input_tokens: number;
   output_tokens: number;
   total_tokens: number;
+  points: number;
   cache_hit_tokens: number;
   reasoning_tokens: number;
   usage_source: "provider" | "estimated" | "missing" | string;

@@ -54,10 +54,10 @@ class Settings(BaseSettings):
     ai_tokens_per_point: int = 10_000
     ai_usage_retention_days: int = 90
     ai_quota_reservation_seconds: int = 600
-    app_update_version: str = "0.0.29"
-    app_update_version_code: int = 36
+    app_update_version: str = "0.0.30"
+    app_update_version_code: int = 37
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.29：知识库回到记录模块内部页签，不再占用主导航；记录卡片改为单列竖向排列，展示标题和开头内容。"
+    app_update_notes: str = "事件管家 0.0.30：AI 用量界面统一只显示积分，不再展示积分与 token 的换算关系；汇总、功能消耗和每条消息消耗均以积分展示。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
