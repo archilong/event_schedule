@@ -601,6 +601,7 @@ function comparableEvent(event: EventItem) {
     source_quote: event.source_quote ?? null,
     warnings: Array.isArray(event.warnings) ? event.warnings : [],
     notes: event.notes ?? null,
+    note_images: Array.isArray(event.note_images) ? event.note_images : [],
     timezone: event.timezone || "Asia/Shanghai",
   };
 }

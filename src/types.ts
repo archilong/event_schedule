@@ -34,6 +34,7 @@ export interface EventItem {
   source_quote: string | null;
   warnings: string[];
   notes: string | null;
+  note_images?: string[];
   timezone: string;
   created_at: string;
   updated_at: string;

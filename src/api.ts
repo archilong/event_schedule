@@ -23,6 +23,79 @@ const UPLOAD_TIMEOUT_MS = 120_000;
 export const API_REQUEST_ACTIVITY_EVENT = "event-schedule-api-request-activity";
 export const SYNC_FAILURE_EVENT = "event-schedule-sync-failure";
 
+function dataUrlToFile(dataUrl: string, index: number): File {
+  const match = /^data:([^;,]+);base64,(.*)$/i.exec(dataUrl);
+  const mimeType = match?.[1] || "image/jpeg";
+  const binary = match?.[2] || "";
+  let decoded: string;
+  try {
+    decoded = atob(binary);
+  } catch {
+    throw new Error("备注图片格式无效");
+  }
+  const bytes = new Uint8Array(decoded.length);
+  for (let offset = 0; offset < decoded.length; offset += 1) bytes[offset] = decoded.charCodeAt(offset);
+  const extension = mimeType.split("/")[1]?.replace("jpeg", "jpg") || "jpg";
+  return new File([bytes], `event-note-${Date.now()}-${index}.${extension}`, { type: mimeType });
+}
+
+async function uploadNoteAssetFile(file: File): Promise<NoteAsset> {
+  const form = new FormData();
+  form.append("file", file);
+  const response = await fetchWithTimeout(
+    "/notes/assets",
+    {
+      method: "POST",
+      headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+      body: form,
+    },
+    UPLOAD_TIMEOUT_MS,
+    0,
+  );
+  if (!response.ok) {
+    throw new ApiError(response.status, parseApiErrorMessage(await response.text(), response.statusText));
+  }
+  return response.json() as Promise<NoteAsset>;
+}
+
+async function materializeEventNoteImages(
+  images: string[] | undefined,
+  uploaded?: Map<string, string>,
+): Promise<string[] | undefined> {
+  if (!images) return undefined;
+  if (images.length > 4) throw new Error("事件备注最多添加 4 张图片");
+  const materialized: string[] = [];
+  for (let index = 0; index < images.length; index += 1) {
+    const image = images[index];
+    if (!image) continue;
+    if (image.startsWith("data:image/")) {
+      const existing = uploaded?.get(image);
+      if (existing) {
+        materialized.push(existing);
+        continue;
+      }
+      const asset = await uploadNoteAssetFile(dataUrlToFile(image, index));
+      uploaded?.set(image, asset.url);
+      materialized.push(asset.url);
+    } else {
+      materialized.push(image);
+    }
+  }
+  return materialized;
+}
+
+export async function prepareSyncSnapshotForUpload(snapshot: SyncSnapshot): Promise<SyncSnapshot> {
+  const uploaded = new Map<string, string>();
+  const events: SyncSnapshot["events"] = [];
+  for (const event of snapshot.events) {
+    events.push({
+      ...event,
+      note_images: await materializeEventNoteImages(event.note_images, uploaded) ?? [],
+    });
+  }
+  return { ...snapshot, events };
+}
+
 let requestSequence = 0;
 
 let authToken = window.localStorage.getItem("event_schedule_token") ?? "";
@@ -312,13 +385,22 @@ async function pushMutation(mutation: LocalMutation): Promise<unknown> {
     case "event.create":
       return request<EventItem>("/events", {
         method: "POST",
-        body: JSON.stringify({ ...mutation.entity, id: mutation.entity.id }),
+        body: JSON.stringify({
+          ...mutation.entity,
+          id: mutation.entity.id,
+          note_images: await materializeEventNoteImages(mutation.entity.note_images) ?? [],
+        }),
       });
-    case "event.update":
+    case "event.update": {
+      const noteImages = await materializeEventNoteImages(mutation.patch.note_images);
       return request<EventItem>(`/events/${encodeURIComponent(mutation.id)}`, {
         method: "PATCH",
-        body: JSON.stringify(mutation.patch),
+        body: JSON.stringify({
+          ...mutation.patch,
+          ...(noteImages !== undefined ? { note_images: noteImages } : {}),
+        }),
       });
+    }
     case "event.delete":
       return request(`/events/${encodeURIComponent(mutation.id)}`, { method: "DELETE" });
     case "event.permanentDelete":
@@ -438,12 +520,14 @@ export const api = {
   me: () => request<AuthUser>("/auth/me"),
   bootstrap: () => request<{ events: EventItem[]; tags: Tag[]; models: ModelProfile[]; birthdays: BirthdayItem[]; anniversaries: AnniversaryItem[]; stats: Stats }>("/bootstrap"),
   syncSnapshot: () => request<SyncSnapshot>("/sync/snapshot"),
-  putSyncSnapshot: (payload: SyncSnapshot) =>
-    request<{ status: string; events: number; tags: number; birthdays: number; anniversaries: number; notes: number }>("/sync/snapshot", {
+  putSyncSnapshot: async (payload: SyncSnapshot) => {
+    const prepared = await prepareSyncSnapshotForUpload(payload);
+    return request<{ status: string; events: number; tags: number; birthdays: number; anniversaries: number; notes: number }>("/sync/snapshot", {
       method: "PUT",
-      body: JSON.stringify(payload),
+      body: JSON.stringify(prepared),
       timeoutMs: 60_000,
-    }),
+    });
+  },
   logout: () => request<{ status: string }>("/auth/logout", { method: "POST" }),
   changePassword: (payload: { current_password: string; new_password: string }) =>
     request<{ status: string }>("/auth/password", { method: "POST", body: JSON.stringify(payload) }),
@@ -742,22 +826,7 @@ export const api = {
   restoreNoteRevision: (noteId: string, revisionId: string) =>
     request<NoteItem>(`/notes/${encodeURIComponent(noteId)}/revisions/${encodeURIComponent(revisionId)}/restore`, { method: "POST" }),
   uploadNoteAsset: async (file: File): Promise<NoteAsset> => {
-    const form = new FormData();
-    form.append("file", file);
-    const response = await fetchWithTimeout(
-      "/notes/assets",
-      {
-        method: "POST",
-        headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
-        body: form,
-      },
-      UPLOAD_TIMEOUT_MS,
-      0,
-    );
-    if (!response.ok) {
-      throw new ApiError(response.status, parseApiErrorMessage(await response.text(), response.statusText));
-    }
-    return response.json() as Promise<NoteAsset>;
+    return uploadNoteAssetFile(file);
   },
   knowledgeOverview: () => request<KnowledgeOverview>("/knowledge/overview"),
   searchKnowledge: (q: string, limit = 12) =>

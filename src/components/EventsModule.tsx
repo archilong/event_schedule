@@ -20,6 +20,7 @@ import {
 import type { MutableRefObject, PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
+import { API_BASE } from "../api";
 import type { EventItem, Tag } from "../types";
 import {
   readStoredEventDisplayMode,
@@ -28,6 +29,11 @@ import {
 } from "../utils/appHelpers";
 import { AppleSelect, type ApplePickerOption } from "./ApplePicker";
 import type { SettingsConfirmAction } from "./SettingsModule";
+
+function eventNoteImageUrl(value: string) {
+  if (/^(?:data:|blob:|https?:)/i.test(value)) return value;
+  return `${API_BASE.replace(/\/+$/, "")}${value.startsWith("/") ? value : `/${value}`}`;
+}
 
 export type EventQuickFilter = "all" | "active" | "done" | "overdue";
 export type EventSortMode = "urgency" | "deadline" | "remaining" | "created";
@@ -536,6 +542,13 @@ export function EventsModule({
                       )}
                       {event.title}
                     </h3>
+                    {event.note_images?.[0] && (
+                      <img
+                        className="apple-event-note-thumb"
+                        src={eventNoteImageUrl(event.note_images[0])}
+                        alt=""
+                      />
+                    )}
 
                     <div className="apple-event-meta-row">
                       <span className="apple-event-time">
@@ -786,6 +799,13 @@ export function EventsModule({
                           <span>备注</span>
                           <p>{event.notes}</p>
                         </div>
+                      )}
+                      {event.note_images?.[0] && (
+                        <img
+                          className="apple-portrait-note-thumb"
+                          src={eventNoteImageUrl(event.note_images[0])}
+                          alt=""
+                        />
                       )}
                     </div>
 

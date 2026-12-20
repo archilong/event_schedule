@@ -157,7 +157,7 @@ def _optional_regex(value: str) -> str | None:
     stripped = value.strip()
     return stripped or None
 
-app = FastAPI(title="事件管家 API", version="0.0.35")
+app = FastAPI(title="事件管家 API", version="0.0.36")
 
 app.add_middleware(
     CORSMiddleware,
@@ -2813,6 +2813,7 @@ def admin_create_user_event(
         source_quote=payload.source_quote,
         warnings_json=dumps_json(payload.warnings),
         notes=payload.notes,
+        note_images_json=dumps_json(payload.note_images),
         timezone=payload.timezone,
     )
     session.add(event)
@@ -2840,6 +2841,7 @@ def admin_update_user_event(
             raise HTTPException(status_code=404, detail="Tag not found")
     participants = data.pop("participants", None)
     warnings = data.pop("warnings", None)
+    note_images = data.pop("note_images", None)
     for key, value in data.items():
         setattr(event, key, value)
     if not event.reminder_enabled:
@@ -2848,6 +2850,8 @@ def admin_update_user_event(
         event.participants_json = dumps_json(participants)
     if warnings is not None:
         event.warnings_json = dumps_json(warnings)
+    if note_images is not None:
+        event.note_images_json = dumps_json(note_images)
     event.updated_at = utc_now()
     session.add(event)
     session.commit()
@@ -3027,6 +3031,7 @@ def create_event(payload: EventCreate, session: SessionDep, user: CurrentUser) -
         source_quote=payload.source_quote,
         warnings_json=dumps_json(payload.warnings),
         notes=payload.notes,
+        note_images_json=dumps_json(payload.note_images),
         timezone=payload.timezone,
     )
     session.add(event)
@@ -3106,6 +3111,7 @@ def update_event(event_id: str, payload: EventUpdate, session: SessionDep, user:
             raise HTTPException(status_code=404, detail="Tag not found")
     participants = data.pop("participants", None)
     warnings = data.pop("warnings", None)
+    note_images = data.pop("note_images", None)
     for key, value in data.items():
         setattr(event, key, value)
     if not event.reminder_enabled:
@@ -3114,6 +3120,8 @@ def update_event(event_id: str, payload: EventUpdate, session: SessionDep, user:
         event.participants_json = dumps_json(participants)
     if warnings is not None:
         event.warnings_json = dumps_json(warnings)
+    if note_images is not None:
+        event.note_images_json = dumps_json(note_images)
     event.updated_at = utc_now()
     session.add(event)
     session.commit()
@@ -3210,6 +3218,7 @@ def _snapshot_event_dict(event: Event, source_type: SourceType | None = None) ->
         "source_quote": event.source_quote,
         "warnings": loads_json(event.warnings_json, []),
         "notes": event.notes,
+        "note_images": loads_json(event.note_images_json, []),
         "timezone": event.timezone,
         "created_at": event.created_at.isoformat(),
         "updated_at": event.updated_at.isoformat(),
@@ -3272,6 +3281,19 @@ def _parse_snapshot_datetime(value: Any) -> Optional[datetime]:
         return ensure_aware(datetime.fromisoformat(str(value).replace("Z", "+00:00")))
     except ValueError:
         return None
+
+
+def _snapshot_note_images(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    images: list[str] = []
+    for item in value[:4]:
+        if not isinstance(item, str):
+            continue
+        address = item.strip()
+        if address.startswith(("/notes/assets/", "https://", "http://")):
+            images.append(address)
+    return images
 
 
 @app.put("/sync/snapshot")
@@ -3384,6 +3406,7 @@ def put_sync_snapshot(
             source_quote=item.get("source_quote"),
             warnings_json=dumps_json(item.get("warnings") or []),
             notes=item.get("notes"),
+            note_images_json=dumps_json(_snapshot_note_images(item.get("note_images"))),
             timezone=str(item.get("timezone") or "Asia/Shanghai"),
             created_at=_parse_snapshot_datetime(item.get("created_at")) or utc_now(),
             updated_at=_parse_snapshot_datetime(item.get("updated_at")) or utc_now(),

@@ -3365,6 +3365,18 @@ select {
   background: #fff6f5;
 }
 
+.agenda-event-with-image {
+  grid-template-columns: 10px 44px minmax(0, 1fr);
+}
+
+.agenda-event-note-thumb {
+  width: 44px;
+  height: 44px;
+  border-radius: 9px;
+  object-fit: cover;
+  background: var(--soft);
+}
+
 .agenda-event div {
   display: grid;
   gap: 4px;
@@ -5229,6 +5241,127 @@ button.nav-item.active.async-button-pending::after {
   border-radius: 8px;
   object-fit: contain;
   background: #fff;
+}
+
+.event-note-image-editor {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.event-note-field {
+  display: grid;
+  gap: 0;
+  min-width: 0;
+}
+
+.event-note-image-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.event-note-image-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 0 10px;
+  border: 1px solid color-mix(in srgb, var(--blue) 28%, var(--line));
+  border-radius: 10px;
+  color: var(--blue);
+  background: color-mix(in srgb, var(--blue) 8%, var(--panel));
+  cursor: pointer;
+}
+
+.event-note-image-add.is-disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.event-note-image-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.event-note-image-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
+  gap: 8px;
+}
+
+.event-note-image-item {
+  position: relative;
+  aspect-ratio: 1;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--soft);
+}
+
+.event-note-image-item > button:first-child {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: zoom-in;
+}
+
+.event-note-image-item img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.event-note-image-remove {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: #fff;
+  background: rgba(20, 24, 32, 0.72);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.event-note-image-message {
+  color: #c2413b;
+  font-size: 12px;
+}
+
+.apple-event-note-thumb,
+.apple-portrait-note-thumb {
+  display: block;
+  width: 100%;
+  max-height: 180px;
+  border-radius: 12px;
+  object-fit: cover;
+  background: var(--soft);
+}
+
+.apple-event-note-thumb {
+  margin-top: 8px;
+}
+
+.apple-portrait-note-thumb {
+  margin-top: 8px;
 }
 
 .image-preview-layer {

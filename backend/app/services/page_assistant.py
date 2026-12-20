@@ -1632,6 +1632,7 @@ class PageToolbox:
             "priority": event.priority.value,
             "location": event.location or "",
             "notes": (event.notes or "")[:1000],
+            "note_images": loads_json(event.note_images_json, []),
         }
 
     def _tool_list_page_events(self, args: dict[str, Any]) -> dict[str, Any]:

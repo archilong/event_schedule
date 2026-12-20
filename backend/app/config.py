@@ -54,10 +54,10 @@ class Settings(BaseSettings):
     ai_tokens_per_point: int = 10_000
     ai_usage_retention_days: int = 90
     ai_quota_reservation_seconds: int = 600
-    app_update_version: str = "0.0.35"
-    app_update_version_code: int = 42
+    app_update_version: str = "0.0.36"
+    app_update_version_code: int = 43
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.35：修复日历排版；收起日历时只保留星期标题和选中日期所在的一周，可下拉或点击按钮展开。"
+    app_update_notes: str = "事件管家 0.0.36：普通创建和编辑事件时，备注支持添加图片；图片先保存在本地，再在后台同步到云端，事件列表和详情均可查看。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

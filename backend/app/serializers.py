@@ -33,6 +33,7 @@ def read_event(event: Event, source_type: SourceType | None = None) -> EventRead
         source_quote=event.source_quote,
         warnings=list(loads_json(event.warnings_json, [])),
         notes=event.notes,
+        note_images=list(loads_json(event.note_images_json, [])),
         timezone=event.timezone,
         created_at=ensure_aware(event.created_at),
         updated_at=ensure_aware(event.updated_at),

@@ -315,6 +315,8 @@ def migrate_sqlite() -> None:
             connection.execute(text("ALTER TABLE event ADD COLUMN reminder_enabled BOOLEAN DEFAULT 0 NOT NULL"))
         if "reminder_at" not in event_columns:
             connection.execute(text("ALTER TABLE event ADD COLUMN reminder_at DATETIME"))
+        if "note_images_json" not in event_columns:
+            connection.execute(text("ALTER TABLE event ADD COLUMN note_images_json TEXT DEFAULT '[]' NOT NULL"))
         model_columns = {column["name"] for column in inspector.get_columns("modelprofile")}
         if "system_model_id" not in model_columns:
             connection.execute(text("ALTER TABLE modelprofile ADD COLUMN system_model_id VARCHAR"))

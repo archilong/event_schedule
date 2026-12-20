@@ -116,6 +116,7 @@ class Event(SQLModel, table=True):
     source_quote: Optional[str] = Field(default=None, sa_column=Column(Text))
     warnings_json: str = "[]"
     notes: Optional[str] = Field(default=None, sa_column=Column(Text))
+    note_images_json: str = Field(default="[]", sa_column=Column(Text))
     timezone: str = "Asia/Shanghai"
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)

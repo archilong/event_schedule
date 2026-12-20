@@ -17,6 +17,7 @@ import {
   Gauge,
   Heart,
   Image as ImageIcon,
+  ImagePlus,
   KeyRound,
   ListChecks,
   Loader2,
@@ -34,7 +35,7 @@ import { Capacitor, registerPlugin } from "@capacitor/core";
 import type { ComponentType, CSSProperties, PointerEvent as ReactPointerEvent, TouchEvent as ReactTouchEvent, WheelEvent as ReactWheelEvent } from "react";
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { createPortal } from "react-dom";
-import { API_REQUEST_ACTIVITY_EVENT, api, getStoredAuthUser, hasApiToken, isAuthError, setApiToken, SYNC_FAILURE_EVENT } from "./api";
+import { API_BASE, API_REQUEST_ACTIVITY_EVENT, api, getStoredAuthUser, hasApiToken, isAuthError, prepareSyncSnapshotForUpload, setApiToken, SYNC_FAILURE_EVENT } from "./api";
 import { fetchRemoteSnapshot, flushOfflineMutations, mergeRemoteRecordsIntoLocal, setActiveSyncUser } from "./api";
 import {
   createEmptyWorkspace,
@@ -103,6 +104,108 @@ const loadNotesModule = () => import("./components/NotesModule");
 const EventsModule = lazy(() => loadEventsModule().then((module) => ({ default: module.EventsModule })));
 const SettingsModule = lazy(() => loadSettingsModule().then((module) => ({ default: module.SettingsModule })));
 const NotesModule = lazy(() => loadNotesModule().then((module) => ({ default: module.NotesModule })));
+
+const MAX_EVENT_NOTE_IMAGES = 4;
+const MAX_EVENT_NOTE_IMAGE_BYTES = 10 * 1024 * 1024;
+
+function eventNoteImageUrl(value: string) {
+  if (!value) return "";
+  if (/^(?:data:|blob:|https?:)/i.test(value)) return value;
+  return `${API_BASE.replace(/\/+$/, "")}${value.startsWith("/") ? value : `/${value}`}`;
+}
+
+function EventNoteImageEditor({
+  images,
+  onChange,
+  disabled = false,
+}: {
+  images: string[];
+  onChange: (next: string[]) => void;
+  disabled?: boolean;
+}) {
+  const [message, setMessage] = useState<string | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const chooseImages = async (fileList: FileList | null) => {
+    const files = Array.from(fileList ?? []);
+    if (!files.length) return;
+    if (images.length + files.length > MAX_EVENT_NOTE_IMAGES) {
+      setMessage(`备注最多添加 ${MAX_EVENT_NOTE_IMAGES} 张图片`);
+      return;
+    }
+    const invalid = files.find((file) => !file.type.startsWith("image/") || file.size > MAX_EVENT_NOTE_IMAGE_BYTES);
+    if (invalid) {
+      setMessage("仅支持图片，单张图片不能超过 10MB");
+      return;
+    }
+    try {
+      const next = await Promise.all(files.map((file) => new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => typeof reader.result === "string" ? resolve(reader.result) : reject(new Error("图片读取失败"));
+        reader.onerror = () => reject(new Error("图片读取失败"));
+        reader.readAsDataURL(file);
+      })));
+      onChange([...images, ...next]);
+      setMessage(null);
+    } catch {
+      setMessage("图片读取失败，请重试");
+    }
+  };
+
+  return (
+    <div className="event-note-image-editor">
+      <div className="event-note-image-head">
+        <span>备注图片（{images.length}/{MAX_EVENT_NOTE_IMAGES}）</span>
+        <button
+          type="button"
+          className={disabled ? "event-note-image-add is-disabled" : "event-note-image-add"}
+          disabled={disabled}
+          onClick={() => fileInputRef.current?.click()}
+        >
+          <ImagePlus size={15} />
+          添加图片
+        </button>
+        <input
+          ref={fileInputRef}
+          className="event-note-image-input"
+          type="file"
+          accept="image/*"
+          multiple
+          disabled={disabled}
+          onChange={(change) => {
+            void chooseImages(change.target.files);
+            change.target.value = "";
+          }}
+        />
+      </div>
+      {images.length > 0 && (
+        <div className="event-note-image-grid">
+          {images.map((image, index) => (
+            <div className="event-note-image-item" key={`${image.slice(0, 48)}-${index}`}>
+              <button type="button" onClick={() => setPreviewUrl(eventNoteImageUrl(image))} title="查看图片">
+                <img src={eventNoteImageUrl(image)} alt={`备注图片 ${index + 1}`} />
+              </button>
+              <button
+                type="button"
+                className="event-note-image-remove"
+                aria-label="移除图片"
+                onClick={() => onChange(images.filter((_, itemIndex) => itemIndex !== index))}
+              >
+                ×
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+      {message && <small className="event-note-image-message">{message}</small>}
+      {previewUrl && createPortal(
+        <ImagePreviewModal imageUrl={previewUrl} title="备注图片" onClose={() => setPreviewUrl(null)} />,
+        document.body,
+      )}
+    </div>
+  );
+}
 
 type View = "butler" | "notes" | "events" | "calendar" | "gantt" | "settings";
 type ThemeMode = "light" | "deep";
@@ -683,7 +786,8 @@ function App() {
     userId: string,
     local: NonNullable<Awaited<ReturnType<typeof loadLocalWorkspace>>>,
   ) => {
-    await api.putSyncSnapshot(toSyncSnapshot(local));
+    const uploadSnapshot = await prepareSyncSnapshotForUpload(toSyncSnapshot(local));
+    await api.putSyncSnapshot(uploadSnapshot);
     const syncedRemote = await fetchRemoteSnapshot();
     const syncedLocal = workspaceFromRemote(syncedRemote, local);
     await replaceLocalWorkspace(userId, syncedLocal);
@@ -720,7 +824,8 @@ function App() {
       confirmLabel: "上传本地数据",
       secondaryLabel: "下载云端数据",
       onConfirm: async () => {
-        await api.putSyncSnapshot(toSyncSnapshot(localWorkspace));
+        const uploadSnapshot = await prepareSyncSnapshotForUpload(toSyncSnapshot(localWorkspace));
+        await api.putSyncSnapshot(uploadSnapshot);
         const syncedRemote = await fetchRemoteSnapshot();
         const syncedLocal = workspaceFromRemote(syncedRemote, localWorkspace);
         await replaceLocalWorkspace(userId, syncedLocal);
@@ -2678,6 +2783,7 @@ function EventOverviewCard({
         <span>优先级：{priorityLabel[event.priority]}</span>
         {event.location && <span>地点：{event.location}</span>}
         {event.notes && <span>备注：{event.notes}</span>}
+        {Boolean(event.note_images?.length) && <span>备注图片：{event.note_images?.length} 张</span>}
       </div>
       {!readOnly && onMarkDone && onTrash && (
         <div className="event-card-actions" onClick={(click) => click.stopPropagation()}>
@@ -2727,6 +2833,7 @@ function CreateEventModal({
   const [priority, setPriority] = useState<Priority>("normal");
   const [location, setLocation] = useState("");
   const [notes, setNotes] = useState("");
+  const [noteImages, setNoteImages] = useState<string[]>([]);
   const [reminderEnabled, setReminderEnabled] = useState(false);
   const [reminderAt, setReminderAt] = useState("");
   const [saving, setSaving] = useState(false);
@@ -2789,6 +2896,7 @@ function CreateEventModal({
         priority,
         location: location.trim() || null,
         notes: notes.trim() || null,
+        note_images: noteImages,
         confidence: 1,
         extraction_method: "manual",
         participants: [],
@@ -2916,10 +3024,13 @@ function CreateEventModal({
                 </div>
               )}
             </div>
-            <label className="wide">
-              备注
-              <textarea className="small-textarea" value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="可补充来源、要求或提醒信息" />
-            </label>
+            <div className="wide event-note-field">
+              <label>
+                备注
+                <textarea className="small-textarea" value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="可补充来源、要求或提醒信息" />
+              </label>
+              <EventNoteImageEditor images={noteImages} onChange={setNoteImages} disabled={saving} />
+            </div>
           </div>
           {message && <p className="warning-line">{message}</p>}
         </div>
@@ -3482,8 +3593,15 @@ function CalendarView({
           {selectedEvents.map((event) => {
             const tag = event.tag_id ? tagMap.get(event.tag_id) : null;
             return (
-              <button className={remainingSeconds(event) < 0 ? "agenda-event overdue" : "agenda-event"} key={event.id} onClick={() => onSelect(event)}>
+              <button
+                className={remainingSeconds(event) < 0 ? "agenda-event overdue agenda-event-with-image" : "agenda-event agenda-event-with-image"}
+                key={event.id}
+                onClick={() => onSelect(event)}
+              >
                 <span className="tag-dot" style={{ background: tag?.color ?? "#8f98a8" }} />
+                {event.note_images?.[0] && (
+                  <img className="agenda-event-note-thumb" src={eventNoteImageUrl(event.note_images[0])} alt="" />
+                )}
                 <div>
                   <strong><ImageSourceBadge event={event} />{event.title}</strong>
                   <span>{formatDateRange(event)} · {tag ? formatTagName(tag, tagMap) : "未分类"}</span>
@@ -4320,6 +4438,7 @@ function EventDrawer({
   const [reminderEnabled, setReminderEnabled] = useState(Boolean(event.reminder_enabled));
   const [reminderAt, setReminderAt] = useState(event.reminder_at ? toLocalInput(event.reminder_at) : "");
   const [notes, setNotes] = useState(event.notes ?? "");
+  const [noteImages, setNoteImages] = useState<string[]>(event.note_images ?? []);
   const [message, setMessage] = useState<string | null>(null);
   const [source, setSource] = useState<Source | null>(null);
   const [sourceImageUrl, setSourceImageUrl] = useState<string | null>(null);
@@ -4339,8 +4458,9 @@ function EventDrawer({
     setReminderEnabled(Boolean(event.reminder_enabled));
     setReminderAt(event.reminder_at ? toLocalInput(event.reminder_at) : "");
     setNotes(event.notes ?? "");
+    setNoteImages(event.note_images ?? []);
     setMessage(null);
-  }, [event.id, event.title, event.deadline_at, event.start_at, event.issued_at, event.tag_id, event.status, event.priority, event.reminder_enabled, event.reminder_at, event.notes, tagMap]);
+  }, [event.id, event.title, event.deadline_at, event.start_at, event.issued_at, event.tag_id, event.status, event.priority, event.reminder_enabled, event.reminder_at, event.notes, event.note_images, tagMap]);
 
   useEffect(() => {
     const onBack = (backEvent: Event) => {
@@ -4415,6 +4535,7 @@ function EventDrawer({
       status,
       priority,
       notes,
+      note_images: noteImages,
     };
     if (tagTouched) {
       payload.tag_id = tagId || null;
@@ -4555,10 +4676,13 @@ function EventDrawer({
             </div>
           )}
         </div>
-        <label>
-          备注
-          <textarea className="small-textarea drawer-notes" value={notes} onChange={(change) => setNotes(change.target.value)} />
-        </label>
+        <div className="event-note-field">
+          <label>
+            备注
+            <textarea className="small-textarea drawer-notes" value={notes} onChange={(change) => setNotes(change.target.value)} />
+          </label>
+          <EventNoteImageEditor images={noteImages} onChange={setNoteImages} />
+        </div>
         <div className="source-box">
           <strong>来源证据</strong>
           {sourceImageUrl && (

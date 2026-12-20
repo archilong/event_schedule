@@ -1,9 +1,27 @@
 from datetime import datetime
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.models import EventStatus, ExtractionMethod, Priority, SourceType
+
+
+def validate_event_note_images(value: list[str] | None) -> list[str] | None:
+    if value is None:
+        return None
+    if len(value) > 4:
+        raise ValueError("事件备注最多添加 4 张图片")
+    normalized: list[str] = []
+    for item in value:
+        if not isinstance(item, str):
+            raise ValueError("图片地址格式无效")
+        address = item.strip()
+        if not address:
+            continue
+        if not address.startswith(("/notes/assets/", "https://", "http://")):
+            raise ValueError("图片地址格式无效")
+        normalized.append(address)
+    return normalized
 
 
 class LoginRequest(BaseModel):
@@ -205,7 +223,13 @@ class EventCreate(BaseModel):
     source_quote: Optional[str] = None
     warnings: list[str] = Field(default_factory=list)
     notes: Optional[str] = None
+    note_images: list[str] = Field(default_factory=list)
     timezone: str = "Asia/Shanghai"
+
+    @field_validator("note_images")
+    @classmethod
+    def validate_note_images(cls, value: list[str]) -> list[str]:
+        return validate_event_note_images(value) or []
 
 
 class EventUpdate(BaseModel):
@@ -225,6 +249,12 @@ class EventUpdate(BaseModel):
     source_quote: Optional[str] = None
     warnings: Optional[list[str]] = None
     notes: Optional[str] = None
+    note_images: Optional[list[str]] = None
+
+    @field_validator("note_images")
+    @classmethod
+    def validate_note_images(cls, value: Optional[list[str]]) -> Optional[list[str]]:
+        return validate_event_note_images(value)
 
 
 class EventRead(BaseModel):
@@ -247,6 +277,7 @@ class EventRead(BaseModel):
     source_quote: Optional[str]
     warnings: list[str]
     notes: Optional[str]
+    note_images: list[str] = Field(default_factory=list)
     timezone: str
     created_at: datetime
     updated_at: datetime
