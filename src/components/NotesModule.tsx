@@ -57,6 +57,7 @@ import {
 } from "../utils/birthdays";
 import {
   anniversaryDateLabel,
+  anniversaryElapsedDays,
   daysUntilAnniversary,
   type AnniversaryCalendarType,
   type AnniversaryItem,
@@ -156,12 +157,12 @@ export function NotesModule({
   const [birthdayEditingId, setBirthdayEditingId] = useState<string | null>(null);
   const [birthdayName, setBirthdayName] = useState("");
   const [birthdayCalendar, setBirthdayCalendar] = useState<BirthdayCalendarType>("solar");
-  const [birthdayMonth, setBirthdayMonth] = useState(1);
-  const [birthdayDay, setBirthdayDay] = useState(1);
+  const [birthdayMonth, setBirthdayMonth] = useState(() => new Date().getMonth() + 1);
+  const [birthdayDay, setBirthdayDay] = useState(() => new Date().getDate());
   const [birthdayYear, setBirthdayYear] = useState("");
   const [birthdayLeapMonth, setBirthdayLeapMonth] = useState(false);
   const [birthdayReminder, setBirthdayReminder] = useState(true);
-  const [birthdayReminderTime, setBirthdayReminderTime] = useState("");
+  const [birthdayReminderTime, setBirthdayReminderTime] = useState("10:00");
   const [birthdayNotes, setBirthdayNotes] = useState("");
   const [birthdaySaving, setBirthdaySaving] = useState(false);
   const birthdayNameInputRef = useRef<HTMLInputElement | null>(null);
@@ -169,12 +170,12 @@ export function NotesModule({
   const [anniversaryEditingId, setAnniversaryEditingId] = useState<string | null>(null);
   const [anniversaryName, setAnniversaryName] = useState("");
   const [anniversaryCalendar, setAnniversaryCalendar] = useState<AnniversaryCalendarType>("solar");
-  const [anniversaryMonth, setAnniversaryMonth] = useState(1);
-  const [anniversaryDay, setAnniversaryDay] = useState(1);
-  const [anniversaryYear, setAnniversaryYear] = useState("");
+  const [anniversaryMonth, setAnniversaryMonth] = useState(() => new Date().getMonth() + 1);
+  const [anniversaryDay, setAnniversaryDay] = useState(() => new Date().getDate());
+  const [anniversaryYear, setAnniversaryYear] = useState(() => String(new Date().getFullYear()));
   const [anniversaryLeapMonth, setAnniversaryLeapMonth] = useState(false);
   const [anniversaryReminder, setAnniversaryReminder] = useState(true);
-  const [anniversaryReminderTime, setAnniversaryReminderTime] = useState("");
+  const [anniversaryReminderTime, setAnniversaryReminderTime] = useState("10:00");
   const [anniversaryNotes, setAnniversaryNotes] = useState("");
   const [anniversarySaving, setAnniversarySaving] = useState(false);
   const anniversaryNameInputRef = useRef<HTMLInputElement | null>(null);
@@ -293,15 +294,16 @@ export function NotesModule({
   };
 
   const resetBirthdayForm = () => {
+    const today = new Date();
     setBirthdayEditingId(null);
     setBirthdayName("");
     setBirthdayCalendar("solar");
-    setBirthdayMonth(1);
-    setBirthdayDay(1);
+    setBirthdayMonth(today.getMonth() + 1);
+    setBirthdayDay(today.getDate());
     setBirthdayYear("");
     setBirthdayLeapMonth(false);
     setBirthdayReminder(true);
-    setBirthdayReminderTime("");
+    setBirthdayReminderTime("10:00");
     setBirthdayNotes("");
   };
 
@@ -413,15 +415,16 @@ export function NotesModule({
   };
 
   const resetAnniversaryForm = () => {
+    const today = new Date();
     setAnniversaryEditingId(null);
     setAnniversaryName("");
     setAnniversaryCalendar("solar");
-    setAnniversaryMonth(1);
-    setAnniversaryDay(1);
-    setAnniversaryYear("");
+    setAnniversaryMonth(today.getMonth() + 1);
+    setAnniversaryDay(today.getDate());
+    setAnniversaryYear(String(today.getFullYear()));
     setAnniversaryLeapMonth(false);
     setAnniversaryReminder(true);
-    setAnniversaryReminderTime("");
+    setAnniversaryReminderTime("10:00");
     setAnniversaryNotes("");
   };
 
@@ -1464,7 +1467,6 @@ export function NotesModule({
             <div>
               <span className="birthday-kicker"><Cake size={15} /> 朋友生日</span>
               <h3>记住重要的人</h3>
-              <p>支持阳历和农历，生日当天会在日历中优先显示并提醒。</p>
             </div>
           </div>
 
@@ -1507,7 +1509,6 @@ export function NotesModule({
             <div>
               <span className="birthday-kicker anniversary-kicker"><Heart size={15} /> 重要纪念日</span>
               <h3>记录值得记住的日子</h3>
-              <p>支持阳历和农历，纪念日当天会在日历中显示并提醒。</p>
             </div>
           </div>
           <section className="birthday-list-card birthday-list-card-full">
@@ -1521,6 +1522,7 @@ export function NotesModule({
               <div className="birthday-empty"><Heart size={28} /><span>还没有纪念日</span><small>点击右上角“新建纪念日”添加后会显示在事件日历的对应日期。</small></div>
             ) : sortedAnniversaries.map((item) => {
               const days = daysUntilAnniversary(item);
+              const elapsedDays = anniversaryElapsedDays(item);
               return (
                 <article className="birthday-item anniversary-item" key={item.id}>
                   <div className="birthday-item-date"><strong>{item.anniversary_month}</strong><span>月</span></div>
@@ -1529,7 +1531,7 @@ export function NotesModule({
                       <strong>{item.name}</strong>
                       <span>{anniversaryDateLabel(item)}</span>
                     </div>
-                    <p>{days === 0 ? "就是今天" : days === 1 ? "明天" : days !== null ? `${days} 天后` : "日期待确认"}{item.notes ? ` · ${item.notes}` : ""}</p>
+                    <p>{elapsedDays !== null ? `已经${item.name}了${elapsedDays}天` : days === 0 ? "就是今天" : days === 1 ? "明天" : days !== null ? `${days} 天后` : "日期待确认"}{item.notes ? ` · ${item.notes}` : ""}</p>
                     <small>{item.reminder_enabled ? `每年提醒 · ${item.reminder_time}` : "不提醒"}</small>
                   </div>
                   <div className="birthday-item-actions">

@@ -43,9 +43,30 @@ export function anniversaryDateKey(value: Date) {
 
 export function anniversaryDateLabel(item: AnniversaryItem) {
   if (item.calendar_type === "lunar") {
-    return `农历 ${item.is_leap_month ? "闰" : ""}${LUNAR_MONTH_NAMES[item.anniversary_month - 1] ?? `${item.anniversary_month}月`}${LUNAR_DAY_NAMES[item.anniversary_day - 1] ?? `${item.anniversary_day}日`}`;
+    return `${item.is_leap_month ? "闰" : ""}${LUNAR_MONTH_NAMES[item.anniversary_month - 1] ?? `${item.anniversary_month}月`}${LUNAR_DAY_NAMES[item.anniversary_day - 1] ?? `${item.anniversary_day}日`}`;
   }
-  return `阳历 ${item.anniversary_month}月${item.anniversary_day}日`;
+  return `${item.anniversary_month}月${item.anniversary_day}日`;
+}
+
+export function anniversaryElapsedDays(item: AnniversaryItem, now = new Date()) {
+  let start: Date | null = null;
+  if (item.anniversary_year && item.calendar_type === "lunar") {
+    const resolved = lunarOccurrenceDate(item, item.anniversary_year);
+    start = resolved?.date ?? null;
+  } else if (item.anniversary_year) {
+    start = dateFromParts(item.anniversary_year, item.anniversary_month, item.anniversary_day);
+  } else {
+    const created = new Date(item.created_at);
+    if (Number.isFinite(created.getTime())) {
+      start = dateFromParts(created.getFullYear(), created.getMonth() + 1, created.getDate());
+    } else {
+      start = dateFromParts(now.getFullYear(), now.getMonth() + 1, now.getDate());
+    }
+  }
+  if (!start || !Number.isFinite(start.getTime())) return null;
+  const today = dateFromParts(now.getFullYear(), now.getMonth() + 1, now.getDate());
+  const elapsed = Math.floor((today.getTime() - start.getTime()) / 86_400_000);
+  return elapsed >= 0 ? elapsed : null;
 }
 
 function dateFromParts(year: number, month: number, day: number) {

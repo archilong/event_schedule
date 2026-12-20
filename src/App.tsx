@@ -71,6 +71,7 @@ import {
 } from "./utils/birthdays";
 import {
   anniversaryDateLabel,
+  anniversaryElapsedDays,
   anniversaryOccurrencesInYear,
   upcomingAnniversaryOccurrences,
   type AnniversaryItem,
@@ -525,7 +526,7 @@ function App() {
   }, []);
   const [view, setView] = useState<View>(() => {
     const stored = readStoredFeatureVisibility();
-    return primaryViews.find((id) => stored[id]) ?? "butler";
+    return stored.events ? "events" : (primaryViews.find((id) => stored[id]) ?? "events");
   });
   const [settingsSection, setSettingsSection] = useState<SettingsSection>(null);
   const [focusPermissionsToken, setFocusPermissionsToken] = useState(0);
@@ -2713,7 +2714,7 @@ function CreateEventModal({
     initialIssued.setHours(9, 0, 0, 0);
     initialDeadline.setHours(18, 0, 0, 0);
   } else {
-    initialDeadline.setDate(initialDeadline.getDate() + 1);
+    initialIssued.setHours(9, 0, 0, 0);
     initialDeadline.setHours(18, 0, 0, 0);
   }
 
@@ -2877,8 +2878,15 @@ function CreateEventModal({
                     type="checkbox"
                     checked={reminderEnabled}
                     onChange={(event) => {
-                      setReminderEnabled(event.target.checked);
-                      if (!event.target.checked) setReminderAt("");
+                      const enabled = event.target.checked;
+                      setReminderEnabled(enabled);
+                      if (!enabled) {
+                        setReminderAt("");
+                      } else if (!reminderAt) {
+                        const reminderDefault = new Date();
+                        reminderDefault.setHours(9, 0, 0, 0);
+                        setReminderAt(toLocalInput(reminderDefault.toISOString()));
+                      }
                     }}
                   />
                   <span />
@@ -3094,12 +3102,12 @@ function CalendarView({
   };
 
   const goToday = () => {
-    const today = new Date();
     const selected = new Date();
     selected.setHours(0, 0, 0, 0);
-    today.setDate(1);
-    today.setHours(0, 0, 0, 0);
-    setAnchorDate(today);
+    const anchor = new Date(selected);
+    anchor.setDate(1);
+    anchor.setHours(0, 0, 0, 0);
+    setAnchorDate(anchor);
     setSelectedDate(selected);
   };
 
@@ -3253,7 +3261,7 @@ function CalendarView({
               <span className="anniversary-agenda-icon"><Heart size={17} /></span>
               <div>
                 <strong>{occurrence.anniversary.name}</strong>
-                <span>{anniversaryDateLabel(occurrence.anniversary)}{occurrence.years ? ` · ${occurrence.years} 周年` : ""}{occurrence.leapFallback ? " · 无闰月按普通月" : ""}</span>
+                <span>{anniversaryElapsedDays(occurrence.anniversary) !== null ? `已经${occurrence.anniversary.name}了${anniversaryElapsedDays(occurrence.anniversary)}天` : anniversaryDateLabel(occurrence.anniversary)}{occurrence.leapFallback ? " · 无闰月按普通月" : ""}</span>
               </div>
             </button>
           ))}
@@ -3327,7 +3335,7 @@ function CalendarView({
               <span className="birthday-detail-icon anniversary-detail-icon"><Heart size={22} /></span>
               <div>
                 <h2>{selectedAnniversary.anniversary.name}</h2>
-                <p>{anniversaryDateLabel(selectedAnniversary.anniversary)}{selectedAnniversary.years ? ` · ${selectedAnniversary.years} 周年` : ""}{selectedAnniversary.leapFallback ? " · 今年没有对应闰月，按普通月提醒" : ""}</p>
+                <p>{anniversaryElapsedDays(selectedAnniversary.anniversary) !== null ? `已经${selectedAnniversary.anniversary.name}了${anniversaryElapsedDays(selectedAnniversary.anniversary)}天` : anniversaryDateLabel(selectedAnniversary.anniversary)}{selectedAnniversary.leapFallback ? " · 今年没有对应闰月，按普通月提醒" : ""}</p>
               </div>
               <button className="drawer-close" onClick={() => setSelectedAnniversary(null)} aria-label="关闭纪念日详情">×</button>
             </div>
@@ -4310,8 +4318,15 @@ function EventDrawer({
                 type="checkbox"
                 checked={reminderEnabled}
                 onChange={(change) => {
-                  setReminderEnabled(change.target.checked);
-                  if (!change.target.checked) setReminderAt("");
+                  const enabled = change.target.checked;
+                  setReminderEnabled(enabled);
+                  if (!enabled) {
+                    setReminderAt("");
+                  } else if (!reminderAt) {
+                    const reminderDefault = new Date();
+                    reminderDefault.setHours(9, 0, 0, 0);
+                    setReminderAt(toLocalInput(reminderDefault.toISOString()));
+                  }
                 }}
               />
               <span />
@@ -4710,7 +4725,7 @@ function buildReminderPlans(
       const more = titles.length > 4 ? ` 等 ${titles.length} 个` : "";
       plans.push({
         id: 900001 + offset,
-        title: `${offset === 0 ? "今日" : `${day.getMonth() + 1}/${day.getDate()}`}任务提醒：${agendaEvents.length} 个事件`,
+        title: `${offset === 0 ? "今日" : `${day.getMonth() + 1}月${day.getDate()}日`}任务提醒：${agendaEvents.length} 个事件`,
         body: `${preview}${more}`,
         at,
         rule: "todayAgendaDaily",

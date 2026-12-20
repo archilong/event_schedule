@@ -43,9 +43,9 @@ export function birthdayDateKey(value: Date) {
 
 export function birthdayDateLabel(birthday: BirthdayItem) {
   if (birthday.calendar_type === "lunar") {
-    return `农历 ${birthday.is_leap_month ? "闰" : ""}${LUNAR_MONTH_NAMES[birthday.birth_month - 1] ?? `${birthday.birth_month}月`}${LUNAR_DAY_NAMES[birthday.birth_day - 1] ?? `${birthday.birth_day}日`}`;
+    return `${birthday.is_leap_month ? "闰" : ""}${LUNAR_MONTH_NAMES[birthday.birth_month - 1] ?? `${birthday.birth_month}月`}${LUNAR_DAY_NAMES[birthday.birth_day - 1] ?? `${birthday.birth_day}日`}`;
   }
-  return `阳历 ${birthday.birth_month}月${birthday.birth_day}日`;
+  return `${birthday.birth_month}月${birthday.birth_day}日`;
 }
 
 function dateFromParts(year: number, month: number, day: number) {
