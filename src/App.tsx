@@ -2993,7 +2993,17 @@ function CalendarView({
   const [selectedAnniversary, setSelectedAnniversary] = useState<AnniversaryOccurrence | null>(null);
   const calendarSwipeRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
   const calendarSwipeClickRef = useRef(false);
+  const [calendarDragX, setCalendarDragX] = useState<number | null>(null);
+  const [calendarSettling, setCalendarSettling] = useState(false);
+  const calendarDragRef = useRef<{ startX: number; startY: number; pointerId: number; horizontal: boolean | null; lastX: number } | null>(null);
+  const calendarTransitionTimerRef = useRef<number | null>(null);
   const isWebCalendar = import.meta.env.MODE !== "android";
+
+  useEffect(() => () => {
+    if (calendarTransitionTimerRef.current !== null) {
+      window.clearTimeout(calendarTransitionTimerRef.current);
+    }
+  }, []);
 
   useEffect(() => {
     const handleBack = (event: Event) => {
@@ -3087,19 +3097,59 @@ function CalendarView({
     if (event.pointerType === "mouse") return;
     calendarSwipeClickRef.current = false;
     calendarSwipeRef.current = { x: event.clientX, y: event.clientY, pointerId: event.pointerId };
+    calendarDragRef.current = {
+      startX: event.clientX,
+      startY: event.clientY,
+      pointerId: event.pointerId,
+      horizontal: null,
+      lastX: event.clientX,
+    };
+    setCalendarSettling(false);
     event.currentTarget.setPointerCapture?.(event.pointerId);
   };
 
-  const handleCalendarPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const start = calendarSwipeRef.current;
-    calendarSwipeRef.current = null;
-    event.currentTarget.releasePointerCapture?.(event.pointerId);
-    if (!start || start.pointerId !== event.pointerId) return;
+  const handleCalendarPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = calendarDragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const deltaX = event.clientX - drag.startX;
+    const deltaY = event.clientY - drag.startY;
+    drag.lastX = event.clientX;
+    if (drag.horizontal === null) {
+      if (Math.max(Math.abs(deltaX), Math.abs(deltaY)) < 8) return;
+      drag.horizontal = Math.abs(deltaX) > Math.abs(deltaY);
+      if (!drag.horizontal) {
+        calendarDragRef.current = null;
+        setCalendarDragX(null);
+        return;
+      }
+    }
+    if (!drag.horizontal) return;
+    const maxDrag = Math.max(72, event.currentTarget.clientWidth * 0.34);
+    setCalendarDragX(Math.max(-maxDrag, Math.min(maxDrag, deltaX)));
+  };
 
-    const deltaX = event.clientX - start.x;
-    const deltaY = event.clientY - start.y;
-    if (Math.abs(deltaX) < 48 || Math.abs(deltaX) < Math.abs(deltaY) * 1.35) return;
+  const finishCalendarSwipe = (event: ReactPointerEvent<HTMLDivElement>, cancelled = false) => {
+    const drag = calendarDragRef.current;
+    calendarDragRef.current = null;
+    calendarSwipeRef.current = null;
+    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    setCalendarDragX(null);
+    if (!drag || drag.pointerId !== event.pointerId || !drag.horizontal) {
+      return;
+    }
+    const deltaX = drag.lastX - drag.startX;
+    if (cancelled || Math.abs(deltaX) < 42) return;
     calendarSwipeClickRef.current = true;
+    setCalendarSettling(true);
+    if (calendarTransitionTimerRef.current !== null) {
+      window.clearTimeout(calendarTransitionTimerRef.current);
+    }
+    calendarTransitionTimerRef.current = window.setTimeout(() => {
+      setCalendarSettling(false);
+      calendarTransitionTimerRef.current = null;
+    }, 260);
     moveMonth(deltaX < 0 ? 1 : -1);
   };
 
@@ -3192,13 +3242,13 @@ function CalendarView({
         />
       </div>
       <div
-        className={`wechat-calendar-grid month-slide-${monthDirection > 0 ? "next" : "prev"}`}
+        className={`wechat-calendar-grid month-slide-${monthDirection > 0 ? "next" : "prev"}${calendarDragX !== null ? " is-calendar-dragging" : ""}${calendarSettling ? " is-calendar-settling" : ""}`}
         key={`${anchorDate.getFullYear()}-${anchorDate.getMonth()}`}
+        style={calendarDragX !== null ? { transform: `translate3d(${calendarDragX}px, 0, 0)` } : undefined}
         onPointerDown={handleCalendarPointerDown}
-        onPointerUp={handleCalendarPointerUp}
-        onPointerCancel={() => {
-          calendarSwipeRef.current = null;
-        }}
+        onPointerMove={handleCalendarPointerMove}
+        onPointerUp={(event) => finishCalendarSwipe(event)}
+        onPointerCancel={(event) => finishCalendarSwipe(event, true)}
         onClickCapture={(event) => {
           if (!calendarSwipeClickRef.current) return;
           calendarSwipeClickRef.current = false;

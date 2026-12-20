@@ -30,7 +30,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
-import type { PointerEvent as ReactPointerEvent } from "react";
+import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { API_BASE, api } from "../api";
 import { AppDialog, type AppDialogRequest } from "./AppDialog";
@@ -90,11 +90,23 @@ function SwipeActionCard({
   children: ReactNode;
 }) {
   const open = openId === id;
-  const startRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
+  const ACTION_WIDTH = 126;
+  const startRef = useRef<{ x: number; y: number; baseOffset: number; pointerId: number; horizontal: boolean | null } | null>(null);
   const draggingRef = useRef(false);
+  const offsetRef = useRef(0);
+  const [dragOffset, setDragOffset] = useState<number | null>(null);
+  const visualOffset = dragOffset ?? (open ? -ACTION_WIDTH : 0);
+  const isDragging = dragOffset !== null;
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    startRef.current = { x: event.clientX, y: event.clientY, pointerId: event.pointerId };
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    startRef.current = {
+      x: event.clientX,
+      y: event.clientY,
+      baseOffset: open ? -ACTION_WIDTH : 0,
+      pointerId: event.pointerId,
+      horizontal: null,
+    };
     draggingRef.current = false;
   };
 
@@ -103,26 +115,58 @@ function SwipeActionCard({
     if (!start || start.pointerId !== event.pointerId) return;
     const deltaX = event.clientX - start.x;
     const deltaY = event.clientY - start.y;
-    if (Math.abs(deltaX) > Math.abs(deltaY) && Math.abs(deltaX) > 8) draggingRef.current = true;
+    if (start.horizontal === null) {
+      if (Math.max(Math.abs(deltaX), Math.abs(deltaY)) < 7) return;
+      start.horizontal = Math.abs(deltaX) > Math.abs(deltaY);
+      if (!start.horizontal) {
+        startRef.current = null;
+        return;
+      }
+      draggingRef.current = true;
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+    }
+    if (!start.horizontal) return;
+    const nextOffset = Math.max(-ACTION_WIDTH, Math.min(0, start.baseOffset + deltaX));
+    offsetRef.current = nextOffset;
+    setDragOffset(nextOffset);
   };
 
-  const handlePointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+  const finishPointer = (event: ReactPointerEvent<HTMLDivElement>, cancelled = false) => {
     const start = startRef.current;
     startRef.current = null;
-    if (!start || start.pointerId !== event.pointerId) return;
-    const deltaX = event.clientX - start.x;
-    const deltaY = event.clientY - start.y;
-    if (Math.abs(deltaX) > Math.abs(deltaY) && Math.abs(deltaX) > 32) {
-      draggingRef.current = true;
-      if (deltaX < 0) onOpenChange(id);
+    if (!start || start.pointerId !== event.pointerId) {
+      setDragOffset(null);
+      return;
     }
+    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    if (start.horizontal) {
+      const currentOffset = offsetRef.current;
+      if (cancelled) {
+        onOpenChange(open ? id : null);
+      } else if (currentOffset <= -ACTION_WIDTH * 0.42 || (event.clientX - start.x) < -28 && currentOffset < -18) {
+        onOpenChange(id);
+      } else if (currentOffset >= -ACTION_WIDTH * 0.22 || (event.clientX - start.x) > 28) {
+        onOpenChange(null);
+      }
+      window.setTimeout(() => {
+        draggingRef.current = false;
+      }, 0);
+    }
+    offsetRef.current = 0;
+    setDragOffset(null);
   };
 
   return (
-    <div className={`swipe-action-row ${open ? "is-open" : ""}`}>
+    <div
+      className={`swipe-action-row ${open ? "is-open" : ""}`}
+      style={{ "--swipe-offset": `${visualOffset}px` } as CSSProperties}
+      data-dragging={isDragging ? "true" : "false"}
+    >
       <div className="swipe-action-buttons" aria-hidden={!open}>
-        <button type="button" className="swipe-edit-button" onClick={() => { onOpenChange(null); onEdit(); }}>编辑</button>
-        <button type="button" className="swipe-delete-button" onClick={() => { onOpenChange(null); onDelete(); }}>删除</button>
+        <button type="button" className="swipe-edit-button" disabled={!open} onClick={() => { onOpenChange(null); onEdit(); }}>编辑</button>
+        <button type="button" className="swipe-delete-button" disabled={!open} onClick={() => { onOpenChange(null); onDelete(); }}>删除</button>
       </div>
       <div
         className={`swipe-action-content ${className}`}
@@ -138,8 +182,9 @@ function SwipeActionCard({
         }}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerCancel={() => { startRef.current = null; }}
+        onPointerUp={(event) => finishPointer(event)}
+        onPointerCancel={(event) => finishPointer(event, true)}
+        data-dragging={isDragging ? "true" : "false"}
         onClick={(event) => {
           if ((event.target as HTMLElement).closest(".swipe-action-buttons")) return;
           if (draggingRef.current) {
