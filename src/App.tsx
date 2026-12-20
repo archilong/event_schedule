@@ -3109,8 +3109,21 @@ function CalendarView({
   const calendarDragRef = useRef<{ startX: number; startY: number; pointerId: number; horizontal: boolean | null; lastX: number } | null>(null);
   const calendarTransitionTimerRef = useRef<number | null>(null);
   const [calendarCollapsed, setCalendarCollapsed] = useState(false);
-  const agendaTouchRef = useRef<{ startX: number; startY: number; scrollTop: number } | null>(null);
+  const agendaTouchRef = useRef<{
+    startX: number;
+    startY: number;
+    scrollTop: number;
+    startProgress: number;
+    currentProgress: number;
+    lastY: number;
+    axis: "vertical" | "horizontal" | null;
+    dragging: boolean;
+  } | null>(null);
+  const [calendarCollapseDragging, setCalendarCollapseDragging] = useState(false);
   const agendaListRef = useRef<HTMLDivElement | null>(null);
+  const agendaContainerRef = useRef<HTMLDivElement | null>(null);
+  const calendarCollapseBodyRef = useRef<HTMLDivElement | null>(null);
+  const calendarGridRef = useRef<HTMLDivElement | null>(null);
   const isWebCalendar = import.meta.env.MODE !== "android";
 
   useEffect(() => () => {
@@ -3118,6 +3131,23 @@ function CalendarView({
       window.clearTimeout(calendarTransitionTimerRef.current);
     }
   }, []);
+
+  useEffect(() => {
+    const element = agendaContainerRef.current;
+    if (!element) return undefined;
+    const preventAgendaScroll = (event: TouchEvent) => {
+      const gesture = agendaTouchRef.current;
+      if (!gesture || gesture.axis !== "vertical") return;
+      const touch = event.touches[0];
+      if (!touch) return;
+      const deltaY = touch.clientY - gesture.startY;
+      const canRestore = calendarCollapsed && gesture.scrollTop <= 0 && deltaY > 0;
+      const canCollapse = !calendarCollapsed && gesture.scrollTop <= 0 && deltaY < 0;
+      if ((canRestore || canCollapse) && event.cancelable) event.preventDefault();
+    };
+    element.addEventListener("touchmove", preventAgendaScroll, { passive: false });
+    return () => element.removeEventListener("touchmove", preventAgendaScroll);
+  }, [calendarCollapsed]);
 
   useEffect(() => {
     const handleBack = (event: Event) => {
@@ -3317,9 +3347,21 @@ function CalendarView({
     setSelectedDate(selected);
   };
 
-  const collapseCalendar = () => setCalendarCollapsed(true);
+  const applyCalendarCollapseProgress = (progress: number) => {
+    const value = String(progress);
+    calendarCollapseBodyRef.current?.style.setProperty("--calendar-collapse-progress", value);
+    calendarGridRef.current?.style.setProperty("--calendar-collapse-progress", value);
+  };
+
+  const collapseCalendar = () => {
+    applyCalendarCollapseProgress(1);
+    setCalendarCollapseDragging(false);
+    setCalendarCollapsed(true);
+  };
 
   const restoreCalendar = () => {
+    applyCalendarCollapseProgress(0);
+    setCalendarCollapseDragging(false);
     setCalendarCollapsed(false);
   };
 
@@ -3335,20 +3377,60 @@ function CalendarView({
           startX: touch.clientX,
           startY: touch.clientY,
           scrollTop: agendaListRef.current?.scrollTop ?? 0,
+          startProgress: calendarCollapsed ? 1 : 0,
+          currentProgress: calendarCollapsed ? 1 : 0,
+          lastY: touch.clientY,
+          axis: null,
+          dragging: false,
         }
       : null;
+    applyCalendarCollapseProgress(calendarCollapsed ? 1 : 0);
+  };
+
+  const handleAgendaTouchMove = (event: ReactTouchEvent<HTMLDivElement>) => {
+    const gesture = agendaTouchRef.current;
+    const touch = event.touches[0];
+    if (!gesture || !touch) return;
+    const deltaX = touch.clientX - gesture.startX;
+    const deltaY = touch.clientY - gesture.startY;
+    if (gesture.axis === null) {
+      if (Math.max(Math.abs(deltaX), Math.abs(deltaY)) < 8) return;
+      gesture.axis = Math.abs(deltaY) >= Math.abs(deltaX) ? "vertical" : "horizontal";
+    }
+    if (gesture.axis !== "vertical") return;
+    const canRestore = calendarCollapsed && gesture.scrollTop <= 0 && deltaY > 0;
+    const canCollapse = !calendarCollapsed && gesture.scrollTop <= 0 && deltaY < 0;
+    if (!canRestore && !canCollapse) return;
+    if (event.cancelable) event.preventDefault();
+    const range = Math.max(90, Math.min(150, window.innerHeight * 0.18));
+    const nextProgress = Math.max(0, Math.min(1, gesture.startProgress - deltaY / range));
+    gesture.currentProgress = nextProgress;
+    gesture.lastY = touch.clientY;
+    applyCalendarCollapseProgress(nextProgress);
+    if (!gesture.dragging) {
+      gesture.dragging = true;
+      setCalendarCollapseDragging(true);
+    }
   };
 
   const handleAgendaTouchEnd = (event: ReactTouchEvent<HTMLDivElement>) => {
-    const start = agendaTouchRef.current;
+    const gesture = agendaTouchRef.current;
     agendaTouchRef.current = null;
     const touch = event.changedTouches[0];
-    if (!start || !touch) return;
-    const deltaX = touch.clientX - start.startX;
-    const deltaY = touch.clientY - start.startY;
-    if (Math.abs(deltaX) > Math.abs(deltaY)) return;
-    if (!calendarCollapsed && deltaY < -30) collapseCalendar();
-    if (calendarCollapsed && deltaY > 30 && start.scrollTop <= 0) restoreCalendar();
+    if (!gesture || !touch) return;
+    if (gesture.axis !== "vertical") {
+      setCalendarCollapseDragging(false);
+      applyCalendarCollapseProgress(calendarCollapsed ? 1 : 0);
+      return;
+    }
+    const deltaY = touch.clientY - gesture.startY;
+    const velocity = gesture.lastY - touch.clientY;
+    const shouldCommit = !calendarCollapsed
+      ? gesture.currentProgress >= 0.3 || deltaY < -42 || velocity < -12
+      : gesture.currentProgress <= 0.7 || (deltaY > 36 && gesture.scrollTop <= 0);
+    setCalendarCollapseDragging(false);
+    if (shouldCommit) collapseCalendar();
+    else restoreCalendar();
   };
 
   return (
@@ -3445,9 +3527,13 @@ function CalendarView({
           compact
         />
       </div>
-      <div className="calendar-collapse-body">
+      <div
+        ref={calendarCollapseBodyRef}
+        className={`calendar-collapse-body${calendarCollapseDragging ? " is-collapse-dragging" : ""}`}
+      >
         <div
-          className={`wechat-calendar-grid${calendarSliding ? " is-calendar-sliding" : ""}${calendarCollapsed ? " is-calendar-collapsed" : ""}`}
+          ref={calendarGridRef}
+          className={`wechat-calendar-grid${calendarSliding ? " is-calendar-sliding" : ""}${calendarCollapsed ? " is-calendar-collapsed" : ""}${calendarCollapseDragging ? " is-collapse-dragging" : ""}`}
           style={{ "--calendar-track-x": `${calendarTrackX}%` } as CSSProperties}
           onPointerDown={handleCalendarPointerDown}
           onPointerMove={handleCalendarPointerMove}
@@ -3542,10 +3628,13 @@ function CalendarView({
         </div>
       </div>
       <div
+        ref={agendaContainerRef}
         className="calendar-day-agenda"
         onWheel={handleAgendaWheel}
         onTouchStart={handleAgendaTouchStart}
+        onTouchMove={handleAgendaTouchMove}
         onTouchEnd={handleAgendaTouchEnd}
+        onTouchCancel={handleAgendaTouchEnd}
       >
         <div className="calendar-agenda-head">
           <h3 title={formatAgendaDate(selectedDate)}>{formatAgendaDate(selectedDate)}</h3>
@@ -4717,6 +4806,25 @@ function EventDrawer({
 }
 
 function ImagePreviewModal({ imageUrl, title, onClose }: { imageUrl: string; title: string; onClose: () => void }) {
+  const [scale, setScale] = useState(1);
+  const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const pointersRef = useRef(new Map<number, { x: number; y: number }>());
+  const pinchRef = useRef<{ distance: number; scale: number } | null>(null);
+  const panRef = useRef<{ pointerId: number; startX: number; startY: number; offsetX: number; offsetY: number } | null>(null);
+  const MIN_SCALE = 0.5;
+  const MAX_SCALE = 5;
+
+  const clampScale = (value: number) => Math.max(MIN_SCALE, Math.min(MAX_SCALE, value));
+  const setZoom = (value: number) => {
+    const next = clampScale(value);
+    setScale(next);
+    if (next <= 1) setOffset({ x: 0, y: 0 });
+  };
+  const resetView = () => {
+    setScale(1);
+    setOffset({ x: 0, y: 0 });
+  };
+
   useEffect(() => {
     const onBack = (event: Event) => {
       event.preventDefault();
@@ -4727,15 +4835,97 @@ function ImagePreviewModal({ imageUrl, title, onClose }: { imageUrl: string; tit
     return () => window.removeEventListener(appBackEventName, onBack, true);
   }, [onClose]);
 
+  useEffect(() => {
+    resetView();
+  }, [imageUrl]);
+
+  const pointerDistance = () => {
+    const values = Array.from(pointersRef.current.values());
+    if (values.length < 2) return 0;
+    return Math.hypot(values[0].x - values[1].x, values[0].y - values[1].y);
+  };
+
+  const handleStagePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    if (pointersRef.current.size === 2) {
+      pinchRef.current = { distance: Math.max(1, pointerDistance()), scale };
+      panRef.current = null;
+      return;
+    }
+    if (pointersRef.current.size === 1 && scale > 1) {
+      panRef.current = {
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+        offsetX: offset.x,
+        offsetY: offset.y,
+      };
+    }
+  };
+
+  const handleStagePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!pointersRef.current.has(event.pointerId)) return;
+    pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (pointersRef.current.size >= 2 && pinchRef.current) {
+      const distance = pointerDistance();
+      if (distance > 0) setZoom(pinchRef.current.scale * (distance / pinchRef.current.distance));
+      return;
+    }
+    const pan = panRef.current;
+    if (!pan || pan.pointerId !== event.pointerId || scale <= 1) return;
+    setOffset({
+      x: pan.offsetX + event.clientX - pan.startX,
+      y: pan.offsetY + event.clientY - pan.startY,
+    });
+  };
+
+  const finishStagePointer = (event: ReactPointerEvent<HTMLDivElement>) => {
+    pointersRef.current.delete(event.pointerId);
+    if (pointersRef.current.size < 2) pinchRef.current = null;
+    if (panRef.current?.pointerId === event.pointerId) panRef.current = null;
+    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  };
+
+  const handleStageWheel = (event: ReactWheelEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setZoom(scale * (event.deltaY < 0 ? 1.16 : 1 / 1.16));
+  };
+
   return (
-    <div className="image-preview-layer" role="dialog" aria-modal="true" onClick={onClose}>
+    <div className="image-preview-layer" role="dialog" aria-modal="true">
+      <button type="button" className="image-preview-backdrop" aria-label="关闭图片预览" onClick={onClose} />
       <div className="image-preview-shell" onClick={(event) => event.stopPropagation()}>
         <div className="image-preview-header">
           <strong>{title}</strong>
-          <button className="drawer-close image-preview-close" onClick={onClose}>×</button>
+          <button className="drawer-close image-preview-close" onClick={onClose} aria-label="关闭图片预览">×</button>
         </div>
-        <div className="image-preview-stage">
-          <img src={imageUrl} alt={title} />
+        <div
+          className="image-preview-stage"
+          onPointerDown={handleStagePointerDown}
+          onPointerMove={handleStagePointerMove}
+          onPointerUp={finishStagePointer}
+          onPointerCancel={finishStagePointer}
+          onWheel={handleStageWheel}
+          onDoubleClick={() => (scale > 1 ? resetView() : setZoom(2))}
+        >
+          <img
+            src={imageUrl}
+            alt={title}
+            draggable={false}
+            style={{ transform: `translate3d(${offset.x}px, ${offset.y}px, 0) scale(${scale})` }}
+          />
+          <button type="button" className="image-preview-stage-backdrop" aria-label="关闭图片预览" onClick={onClose} />
+        </div>
+        <div className="image-preview-toolbar" aria-label="图片缩放控制">
+          <button type="button" disabled={scale <= MIN_SCALE} onClick={() => setZoom(scale / 1.25)} aria-label="缩小图片">−</button>
+          <button type="button" className="image-preview-scale" disabled={scale === 1 && offset.x === 0 && offset.y === 0} onClick={resetView} title="恢复原始大小">
+            {Math.round(scale * 100)}%
+          </button>
+          <button type="button" disabled={scale >= MAX_SCALE} onClick={() => setZoom(scale * 1.25)} aria-label="放大图片">+</button>
         </div>
       </div>
     </div>
