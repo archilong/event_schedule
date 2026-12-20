@@ -3100,6 +3100,24 @@ select {
   user-select: none;
 }
 
+.wechat-calendar-grid.month-slide-next {
+  animation: calendar-month-next 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.wechat-calendar-grid.month-slide-prev {
+  animation: calendar-month-prev 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes calendar-month-next {
+  from { opacity: 0; transform: translateX(22px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+@keyframes calendar-month-prev {
+  from { opacity: 0; transform: translateX(-22px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
 .wechat-weekday {
   display: grid;
   place-items: center;

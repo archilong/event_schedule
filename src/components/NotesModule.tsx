@@ -29,7 +29,8 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
+import type { PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { API_BASE, api } from "../api";
 import { AppDialog, type AppDialogRequest } from "./AppDialog";
@@ -67,6 +68,96 @@ function clampDateDay(calendar: "solar" | "lunar", year: string, month: number, 
   if (calendar === "lunar") return Math.min(day, 30);
   const resolvedYear = year ? Number(year) : new Date().getFullYear();
   return Math.min(day, new Date(resolvedYear, month, 0).getDate());
+}
+
+function SwipeActionCard({
+  id,
+  openId,
+  onOpenChange,
+  onEdit,
+  onDelete,
+  onView,
+  className,
+  children,
+}: {
+  id: string;
+  openId: string | null;
+  onOpenChange: (id: string | null) => void;
+  onEdit: () => void;
+  onDelete: () => void;
+  onView: () => void;
+  className: string;
+  children: ReactNode;
+}) {
+  const open = openId === id;
+  const startRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
+  const draggingRef = useRef(false);
+
+  const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    startRef.current = { x: event.clientX, y: event.clientY, pointerId: event.pointerId };
+    draggingRef.current = false;
+  };
+
+  const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const start = startRef.current;
+    if (!start || start.pointerId !== event.pointerId) return;
+    const deltaX = event.clientX - start.x;
+    const deltaY = event.clientY - start.y;
+    if (Math.abs(deltaX) > Math.abs(deltaY) && Math.abs(deltaX) > 8) draggingRef.current = true;
+  };
+
+  const handlePointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const start = startRef.current;
+    startRef.current = null;
+    if (!start || start.pointerId !== event.pointerId) return;
+    const deltaX = event.clientX - start.x;
+    const deltaY = event.clientY - start.y;
+    if (Math.abs(deltaX) > Math.abs(deltaY) && Math.abs(deltaX) > 32) {
+      draggingRef.current = true;
+      if (deltaX < 0) onOpenChange(id);
+    }
+  };
+
+  return (
+    <div className={`swipe-action-row ${open ? "is-open" : ""}`}>
+      <div className="swipe-action-buttons" aria-hidden={!open}>
+        <button type="button" className="swipe-edit-button" onClick={() => { onOpenChange(null); onEdit(); }}>编辑</button>
+        <button type="button" className="swipe-delete-button" onClick={() => { onOpenChange(null); onDelete(); }}>删除</button>
+      </div>
+      <div
+        className={`swipe-action-content ${className}`}
+        role="button"
+        tabIndex={0}
+        aria-label={open ? "收起操作" : "查看详情"}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            if (open) onOpenChange(null);
+            else onView();
+          }
+        }}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={() => { startRef.current = null; }}
+        onClick={(event) => {
+          if ((event.target as HTMLElement).closest(".swipe-action-buttons")) return;
+          if (draggingRef.current) {
+            draggingRef.current = false;
+            event.preventDefault();
+            return;
+          }
+          if (open) {
+            onOpenChange(null);
+            return;
+          }
+          onView();
+        }}
+      >
+        {children}
+      </div>
+    </div>
+  );
 }
 
 export interface ActiveNoteContext {
@@ -147,6 +238,7 @@ export function NotesModule({
   onAnniversariesChanged,
 }: NotesModuleProps) {
   const [mode, setMode] = useState<"notes" | "knowledge" | "birthdays" | "anniversaries">(initialMode);
+  const [modeDirection, setModeDirection] = useState(1);
   const [editorOpen, setEditorOpen] = useState(false);
   const editorReturnModeRef = useRef<"notes" | "knowledge">("notes");
   const [notes, setNotes] = useState<NoteItem[]>([]);
@@ -200,6 +292,10 @@ export function NotesModule({
   const [editorRevision, setEditorRevision] = useState(0);
   const [cacheReady, setCacheReady] = useState(false);
   const [dialog, setDialog] = useState<AppDialogRequest | null>(null);
+  const [openSwipeId, setOpenSwipeId] = useState<string | null>(null);
+  const [noteDetail, setNoteDetail] = useState<NoteItem | null>(null);
+  const [birthdayDetail, setBirthdayDetail] = useState<BirthdayItem | null>(null);
+  const [anniversaryDetail, setAnniversaryDetail] = useState<AnniversaryItem | null>(null);
   const editorRef = useRef<HTMLDivElement | null>(null);
   const pendingEditorHtmlRef = useRef<string | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
@@ -258,6 +354,13 @@ export function NotesModule({
   const showMessage = (value: string) => {
     setMessage(value);
     window.setTimeout(() => setMessage((current) => current === value ? null : current), 2600);
+  };
+
+  const switchMode = (next: "notes" | "knowledge" | "birthdays" | "anniversaries") => {
+    if (next === mode) return;
+    const order = ["notes", "knowledge", "birthdays", "anniversaries"];
+    setModeDirection(order.indexOf(next) >= order.indexOf(mode) ? 1 : -1);
+    setMode(next);
   };
 
   const persistCache = useCallback((patch: Partial<NotesLocalCache>) => {
@@ -1284,16 +1387,16 @@ export function NotesModule({
           <div className="notes-page-title"><BookOpen size={18} /> 知识库</div>
         ) : (
           <div className="notes-mode-switch" role="tablist" aria-label="记录、知识库、生日与纪念日">
-            <button className={mode === "notes" ? "active" : ""} onClick={() => setMode("notes")}>
+            <button className={mode === "notes" ? "active" : ""} onClick={() => switchMode("notes")}>
               <FileText size={16} /> 记录
             </button>
-            <button className={mode === "knowledge" ? "active" : ""} onClick={() => setMode("knowledge")}>
+            <button className={mode === "knowledge" ? "active" : ""} onClick={() => switchMode("knowledge")}>
               <BookOpen size={16} /> 知识库
             </button>
-            <button className={mode === "birthdays" ? "active" : ""} onClick={() => setMode("birthdays")}>
+            <button className={mode === "birthdays" ? "active" : ""} onClick={() => switchMode("birthdays")}>
               <Cake size={16} /> 生日
             </button>
-            <button className={mode === "anniversaries" ? "active" : ""} onClick={() => setMode("anniversaries")}>
+            <button className={mode === "anniversaries" ? "active" : ""} onClick={() => switchMode("anniversaries")}>
               <Heart size={16} /> 纪念日
             </button>
           </div>
@@ -1301,7 +1404,7 @@ export function NotesModule({
         <div className="notes-top-actions">
           {message && <span className="notes-message">{message}</span>}
           <button className="notes-ai-button" onClick={() => askAi()}>
-            <Sparkles size={16} /> 问 AI
+            <Sparkles size={16} /> AI
           </button>
           <button
             className="notes-new-button"
@@ -1321,6 +1424,7 @@ export function NotesModule({
         </div>
       </div>
 
+      <div className={`notes-mode-stage ${modeDirection > 0 ? "from-right" : "from-left"}`} key={mode}>
       {mode === "notes" ? (
         <div className="notes-layout notes-layout-cards">
           <section className="notes-list-panel">
@@ -1341,10 +1445,32 @@ export function NotesModule({
                   <span>{searchQuery ? "没有匹配的记录" : "还没有记录，点击右上角新建"}</span>
                 </div>
               ) : visibleNotes.map((note) => (
-                <button
+                <SwipeActionCard
                   key={note.id}
+                  id={note.id}
+                  openId={openSwipeId}
+                  onOpenChange={setOpenSwipeId}
+                  onEdit={() => void openNoteEditor(note)}
+                  onDelete={() => {
+                    setOpenSwipeId(null);
+                    setSelectedId(note.id);
+                    setDialog({
+                      title: "删除笔记",
+                      message: `确认删除《${note.title || "未命名笔记"}》吗？`,
+                      confirmLabel: "删除",
+                      tone: "danger",
+                      onConfirm: async () => {
+                        await api.deleteNote(note.id);
+                        const remaining = notes.filter((item) => item.id !== note.id);
+                        setNotes(remaining);
+                        if (selectedId === note.id) applyNoteToEditor(remaining[0] ?? null);
+                        onNotesChanged?.();
+                        showMessage("笔记已删除");
+                      },
+                    });
+                  }}
+                  onView={() => setNoteDetail(note)}
                   className={`notes-record-card ${note.id === selectedId ? "active" : ""}`}
-                  onClick={() => void openNoteEditor(note)}
                 >
                   <div className="notes-record-card-head">
                     {note.pinned && <Pin size={13} />}
@@ -1357,7 +1483,7 @@ export function NotesModule({
                       {knowledgeStatusLabel(note.knowledge_status)}
                     </span>
                   </div>
-                </button>
+                </SwipeActionCard>
               ))}
             </div>
           </section>
@@ -1439,26 +1565,49 @@ export function NotesModule({
           </div>
 
           <div className="knowledge-cards">
-            {(knowledgeOverview?.cards ?? []).map((card: KnowledgeCard) => (
-              <button
-                className="knowledge-card"
-                key={card.id}
-                onClick={() => {
-                  const note = notes.find((item) => item.id === card.note_id);
-                  if (note) void openNoteEditor(note);
-                }}
-              >
-                <div className="knowledge-card-head">
-                  <strong>{card.note_title}</strong>
-                  <span className={card.status}>{knowledgeStatusLabel(card.status)}</span>
-                </div>
-                <p>{card.summary || "等待生成摘要"}</p>
-                <div className="knowledge-card-tags">
-                  {card.topics.map((topic) => <span key={topic}>{topic}</span>)}
-                </div>
-                <small>{formatNoteTime(card.updated_at)}</small>
-              </button>
-            ))}
+            {(knowledgeOverview?.cards ?? []).map((card: KnowledgeCard) => {
+              const note = notes.find((item) => item.id === card.note_id) ?? null;
+              return (
+                <SwipeActionCard
+                  key={card.id}
+                  id={card.id}
+                  openId={openSwipeId}
+                  onOpenChange={setOpenSwipeId}
+                  onEdit={() => { if (note) void openNoteEditor(note); }}
+                  onDelete={() => {
+                    setOpenSwipeId(null);
+                    if (!note) return;
+                    setSelectedId(note.id);
+                    setDialog({
+                      title: "删除笔记",
+                      message: `确认删除《${note.title || "未命名笔记"}》吗？`,
+                      confirmLabel: "删除",
+                      tone: "danger",
+                      onConfirm: async () => {
+                        await api.deleteNote(note.id);
+                        const remaining = notes.filter((item) => item.id !== note.id);
+                        setNotes(remaining);
+                        if (selectedId === note.id) applyNoteToEditor(remaining[0] ?? null);
+                        onNotesChanged?.();
+                        showMessage("笔记已删除");
+                      },
+                    });
+                  }}
+                  onView={() => { if (note) setNoteDetail(note); }}
+                  className="knowledge-card"
+                >
+                  <div className="knowledge-card-head">
+                    <strong>{card.note_title}</strong>
+                    <span className={card.status}>{knowledgeStatusLabel(card.status)}</span>
+                  </div>
+                  <p>{card.summary || "等待生成摘要"}</p>
+                  <div className="knowledge-card-tags">
+                    {card.topics.map((topic) => <span key={topic}>{topic}</span>)}
+                  </div>
+                  <small>{formatNoteTime(card.updated_at)}</small>
+                </SwipeActionCard>
+              );
+            })}
           </div>
         </div>
       ) : mode === "birthdays" ? (
@@ -1484,7 +1633,16 @@ export function NotesModule({
             ) : sortedBirthdays.map((item) => {
               const days = daysUntilBirthday(item);
               return (
-                <article className="birthday-item" key={item.id}>
+                <SwipeActionCard
+                  key={item.id}
+                  id={item.id}
+                  openId={openSwipeId}
+                  onOpenChange={setOpenSwipeId}
+                  onEdit={() => editBirthday(item)}
+                  onDelete={() => { setOpenSwipeId(null); void removeBirthday(item); }}
+                  onView={() => setBirthdayDetail(item)}
+                  className="birthday-item"
+                >
                   <div className="birthday-item-date"><strong>{item.birth_month}</strong><span>月</span></div>
                   <div className="birthday-item-main">
                     <div className="birthday-item-head">
@@ -1494,11 +1652,7 @@ export function NotesModule({
                     <p>{days === 0 ? "今天生日" : days === 1 ? "明天生日" : days !== null ? `${days} 天后` : "日期待确认"}{item.birth_year ? ` · ${new Date().getFullYear() - item.birth_year} 岁` : ""}{item.notes ? ` · ${item.notes}` : ""}</p>
                     <small>{item.reminder_enabled ? `每年提醒 · ${item.reminder_time}` : "不提醒"}</small>
                   </div>
-                  <div className="birthday-item-actions">
-                    <button title="编辑生日" onClick={() => editBirthday(item)}><Edit3 size={15} /></button>
-                    <button className="danger" title="删除生日" onClick={() => void removeBirthday(item)}><Trash2 size={15} /></button>
-                  </div>
-                </article>
+                </SwipeActionCard>
               );
             })}
           </section>
@@ -1524,7 +1678,16 @@ export function NotesModule({
               const days = daysUntilAnniversary(item);
               const elapsedDays = anniversaryElapsedDays(item);
               return (
-                <article className="birthday-item anniversary-item" key={item.id}>
+                <SwipeActionCard
+                  key={item.id}
+                  id={item.id}
+                  openId={openSwipeId}
+                  onOpenChange={setOpenSwipeId}
+                  onEdit={() => editAnniversary(item)}
+                  onDelete={() => { setOpenSwipeId(null); void removeAnniversary(item); }}
+                  onView={() => setAnniversaryDetail(item)}
+                  className="birthday-item anniversary-item"
+                >
                   <div className="birthday-item-date"><strong>{item.anniversary_month}</strong><span>月</span></div>
                   <div className="birthday-item-main">
                     <div className="birthday-item-head">
@@ -1534,16 +1697,13 @@ export function NotesModule({
                     <p>{elapsedDays !== null ? `已经${item.name}了${elapsedDays}天` : days === 0 ? "就是今天" : days === 1 ? "明天" : days !== null ? `${days} 天后` : "日期待确认"}{item.notes ? ` · ${item.notes}` : ""}</p>
                     <small>{item.reminder_enabled ? `每年提醒 · ${item.reminder_time}` : "不提醒"}</small>
                   </div>
-                  <div className="birthday-item-actions">
-                    <button title="编辑纪念日" onClick={() => editAnniversary(item)}><Edit3 size={15} /></button>
-                    <button className="danger" title="删除纪念日" onClick={() => void removeAnniversary(item)}><Trash2 size={15} /></button>
-                  </div>
-                </article>
+                </SwipeActionCard>
               );
             })}
           </section>
         </div>
       )}
+      </div>
         </>
       )}
 
@@ -1746,6 +1906,78 @@ export function NotesModule({
                 </button>
               </div>
             </form>
+          </section>
+        </div>,
+        document.body,
+      )}
+
+      {noteDetail && createPortal(
+        <div className="card-detail-layer" role="presentation" onClick={() => setNoteDetail(null)}>
+          <section className="card-detail-sheet" role="dialog" aria-modal="true" aria-label={noteDetail.title || "记录详情"} onClick={(event) => event.stopPropagation()}>
+            <div className="card-detail-head">
+              <div>
+                <span className="birthday-kicker"><FileText size={15} /> 记录</span>
+                <h2>{noteDetail.title || "未命名笔记"}</h2>
+                <p>{formatNoteTime(noteDetail.updated_at)} · {knowledgeStatusLabel(noteDetail.knowledge_status)}</p>
+              </div>
+              <button type="button" className="app-dialog-close" aria-label="关闭" onClick={() => setNoteDetail(null)}><X size={18} /></button>
+            </div>
+            <div className="card-detail-body">
+              <p className="card-detail-text">{noteDetail.plain_text.slice(0, 1200) || "空白记录"}</p>
+              {noteDetail.tags.length > 0 && <div className="knowledge-card-tags">{noteDetail.tags.map((tag) => <span key={tag}>{tag}</span>)}</div>}
+            </div>
+            <div className="app-dialog-actions">
+              <button type="button" className="app-dialog-secondary" onClick={() => setNoteDetail(null)}>关闭</button>
+              <button type="button" className="app-dialog-primary" onClick={() => { const item = noteDetail; setNoteDetail(null); void openNoteEditor(item); }}>编辑</button>
+            </div>
+          </section>
+        </div>,
+        document.body,
+      )}
+
+      {birthdayDetail && createPortal(
+        <div className="card-detail-layer" role="presentation" onClick={() => setBirthdayDetail(null)}>
+          <section className="card-detail-sheet" role="dialog" aria-modal="true" aria-label={birthdayDetail.name} onClick={(event) => event.stopPropagation()}>
+            <div className="card-detail-head">
+              <div>
+                <span className="birthday-kicker"><Cake size={15} /> 生日</span>
+                <h2>{birthdayDetail.name}</h2>
+                <p>{birthdayDateLabel(birthdayDetail)}</p>
+              </div>
+              <button type="button" className="app-dialog-close" aria-label="关闭" onClick={() => setBirthdayDetail(null)}><X size={18} /></button>
+            </div>
+            <div className="card-detail-body">
+              <p className="card-detail-text">{birthdayDetail.reminder_enabled ? `每年提醒 · ${birthdayDetail.reminder_time}` : "不提醒"}</p>
+              {birthdayDetail.notes && <p className="card-detail-text">{birthdayDetail.notes}</p>}
+            </div>
+            <div className="app-dialog-actions">
+              <button type="button" className="app-dialog-secondary" onClick={() => setBirthdayDetail(null)}>关闭</button>
+              <button type="button" className="app-dialog-primary" onClick={() => { const item = birthdayDetail; setBirthdayDetail(null); editBirthday(item); }}>编辑</button>
+            </div>
+          </section>
+        </div>,
+        document.body,
+      )}
+
+      {anniversaryDetail && createPortal(
+        <div className="card-detail-layer" role="presentation" onClick={() => setAnniversaryDetail(null)}>
+          <section className="card-detail-sheet" role="dialog" aria-modal="true" aria-label={anniversaryDetail.name} onClick={(event) => event.stopPropagation()}>
+            <div className="card-detail-head">
+              <div>
+                <span className="birthday-kicker anniversary-kicker"><Heart size={15} /> 纪念日</span>
+                <h2>{anniversaryDetail.name}</h2>
+                <p>{anniversaryDateLabel(anniversaryDetail)}{anniversaryElapsedDays(anniversaryDetail) !== null ? ` · 已经${anniversaryDetail.name}了${anniversaryElapsedDays(anniversaryDetail)}天` : ""}</p>
+              </div>
+              <button type="button" className="app-dialog-close" aria-label="关闭" onClick={() => setAnniversaryDetail(null)}><X size={18} /></button>
+            </div>
+            <div className="card-detail-body">
+              <p className="card-detail-text">{anniversaryDetail.reminder_enabled ? `每年提醒 · ${anniversaryDetail.reminder_time}` : "不提醒"}</p>
+              {anniversaryDetail.notes && <p className="card-detail-text">{anniversaryDetail.notes}</p>}
+            </div>
+            <div className="app-dialog-actions">
+              <button type="button" className="app-dialog-secondary" onClick={() => setAnniversaryDetail(null)}>关闭</button>
+              <button type="button" className="app-dialog-primary" onClick={() => { const item = anniversaryDetail; setAnniversaryDetail(null); editAnniversary(item); }}>编辑</button>
+            </div>
           </section>
         </div>,
         document.body,

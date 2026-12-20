@@ -2977,6 +2977,7 @@ function CalendarView({
   const [tagFilter, setTagFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("active");
   const [createDate, setCreateDate] = useState<Date | null>(null);
+  const [monthDirection, setMonthDirection] = useState(1);
   const [selectedDate, setSelectedDate] = useState(() => {
     const today = new Date();
     today.setHours(0, 0, 0, 0);
@@ -3065,6 +3066,7 @@ function CalendarView({
   const monthTitle = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "long" }).format(anchorDate);
 
   const moveMonth = (offset: number) => {
+    setMonthDirection(offset >= 0 ? 1 : -1);
     setAnchorDate((current) => {
       const next = new Date(current);
       next.setMonth(next.getMonth() + offset);
@@ -3190,7 +3192,8 @@ function CalendarView({
         />
       </div>
       <div
-        className="wechat-calendar-grid"
+        className={`wechat-calendar-grid month-slide-${monthDirection > 0 ? "next" : "prev"}`}
+        key={`${anchorDate.getFullYear()}-${anchorDate.getMonth()}`}
         onPointerDown={handleCalendarPointerDown}
         onPointerUp={handleCalendarPointerUp}
         onPointerCancel={() => {

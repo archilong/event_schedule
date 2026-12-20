@@ -54,10 +54,10 @@ class Settings(BaseSettings):
     ai_tokens_per_point: int = 10_000
     ai_usage_retention_days: int = 90
     ai_quota_reservation_seconds: int = 600
-    app_update_version: str = "0.0.31"
-    app_update_version_code: int = 38
+    app_update_version: str = "0.0.32"
+    app_update_version_code: int = 39
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.31：所有日期默认显示当天；纪念日展示已经累计的天数；日期只显示几月几号和农历月份，不显示阳历/农历前缀；生日和纪念日移除附加提示；打开 APP 默认进入事件总览。"
+    app_update_notes: str = "事件管家 0.0.32：记录四个子模块与日历月份切换加入滑动动画；右上角问 AI 简化为 AI；记录卡片支持左滑露出编辑和删除，点击卡片弹窗查看详情。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
