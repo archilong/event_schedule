@@ -3101,19 +3101,17 @@ select {
 }
 
 .calendar-collapse-body > .wechat-calendar-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-template-rows: 22px minmax(0, 1fr);
   height: 252px;
   min-height: 0;
   overflow: hidden;
 }
 
-.calendar-collapsed .calendar-collapse-body {
-  max-height: 0;
-  opacity: 0;
-  pointer-events: none;
-}
-
 .wechat-calendar-grid {
   display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
   grid-template-rows: 22px minmax(0, 1fr);
   flex: 0 0 auto;
   padding: 4px 0 8px;
@@ -3122,6 +3120,14 @@ select {
   user-select: none;
   overflow: hidden;
   --calendar-offset: 0;
+}
+
+.wechat-calendar-grid.is-calendar-collapsed {
+  grid-template-rows: 22px 72px;
+}
+
+.wechat-calendar-grid.is-calendar-collapsed .wechat-weekday {
+  min-height: 0;
 }
 
 .wechat-weekday {
@@ -3137,6 +3143,15 @@ select {
   min-height: 0;
   overflow: hidden;
   touch-action: pan-y;
+}
+
+.calendar-week-strip {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
+  overflow: hidden;
 }
 
 .calendar-months-track {
@@ -3163,7 +3178,9 @@ select {
 .calendar-month-week {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-template-rows: minmax(0, 1fr);
   min-height: 0;
+  overflow: hidden;
 }
 
 .wechat-calendar-day,
@@ -3175,7 +3192,14 @@ select {
 .wechat-calendar-day {
   display: grid;
   place-items: center;
-  gap: 2px;
+  align-content: center;
+  gap: 0;
+  min-width: 0;
+  height: 100%;
+  max-height: 100%;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
   border: 0;
   border-radius: 8px;
   color: var(--ink);
@@ -3244,8 +3268,49 @@ select {
   transition: padding-top 300ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+.calendar-collapsed .calendar-collapse-body {
+  max-height: 94px;
+}
+
+.calendar-collapsed .calendar-collapse-body > .wechat-calendar-grid {
+  height: 94px;
+}
+
+.calendar-collapsed .calendar-collapse-body > .wechat-calendar-grid .wechat-calendar-day {
+  height: 100%;
+}
+
 .calendar-collapsed .calendar-day-agenda {
   padding-top: 3px;
+}
+
+.calendar-collapsed .calendar-agenda-head {
+  gap: 6px;
+}
+
+.calendar-collapsed .calendar-agenda-head h3 {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 17px;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.calendar-collapsed .calendar-agenda-actions {
+  gap: 5px;
+}
+
+.calendar-collapsed .calendar-agenda-actions .secondary-button {
+  min-height: 32px;
+  padding: 0 8px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.calendar-collapsed .calendar-restore-button {
+  padding: 0 7px;
 }
 
 .calendar-agenda-head {
@@ -5743,13 +5808,33 @@ button.nav-item.active.async-button-pending::after {
     overflow: hidden;
   }
 
+  .wechat-calendar-grid.is-calendar-collapsed {
+    grid-template-rows: 18px 64px;
+  }
+
+  .wechat-calendar-grid.is-calendar-collapsed .wechat-weekday {
+    min-height: 0;
+  }
+
+  .calendar-collapsed .calendar-collapse-body {
+    max-height: 82px;
+  }
+
+  .calendar-collapsed .calendar-collapse-body > .wechat-calendar-grid {
+    height: 82px;
+  }
+
   .wechat-weekday {
     min-height: 18px;
     font-size: 11px;
   }
 
   .wechat-calendar-day {
-    min-height: 38px;
+    min-height: 0;
+  }
+
+  .calendar-collapsed .calendar-collapse-body > .wechat-calendar-grid .wechat-calendar-day {
+    min-height: 0;
   }
 
   .wechat-day-number {
@@ -6209,7 +6294,7 @@ button.nav-item.active.async-button-pending::after {
   }
 
   .wechat-calendar-day {
-    min-height: 33px;
+    min-height: 0;
   }
 
   .wechat-day-number {
@@ -6438,7 +6523,7 @@ body.gantt-fullscreen-active .timeline-panel.gantt-fullscreen .timeline-bar.sele
 
   .web-app-shell .calendar-panel.calendar-collapsed {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto auto minmax(0, 1fr);
+    grid-template-rows: auto auto auto minmax(0, 1fr);
   }
 
   .web-app-shell .calendar-appbar,
@@ -6448,27 +6533,43 @@ body.gantt-fullscreen-active .timeline-panel.gantt-fullscreen .timeline-bar.sele
 
   .web-app-shell .wechat-calendar-grid {
     align-self: start;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
     grid-template-rows: 22px minmax(0, 1fr);
     height: auto;
     min-height: 0;
     padding: 2px 0 8px;
   }
 
+  .web-app-shell .wechat-calendar-grid.is-calendar-collapsed {
+    grid-template-rows: 22px 72px;
+    height: 94px;
+  }
+
   .web-app-shell .calendar-collapse-body {
-    height: 100%;
-    max-height: none;
+    height: auto;
+    max-height: 252px;
     align-self: stretch;
     min-height: 0;
-    transition: height 320ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease;
   }
 
   .web-app-shell .calendar-collapsed .calendar-collapse-body {
-    height: 0;
+    height: auto;
+    max-height: 94px;
+  }
+
+  .web-app-shell .calendar-collapsed .calendar-collapse-body > .wechat-calendar-grid {
+    height: 94px;
+  }
+
+  .web-app-shell .calendar-collapsed .calendar-collapse-body > .wechat-calendar-grid .wechat-weekday {
+    min-height: 0;
   }
 
   .web-app-shell .calendar-collapsed .calendar-day-agenda {
     grid-column: 1 / -1;
-    grid-row: 3;
+    grid-row: 3 / -1;
+    align-self: stretch;
+    height: auto;
   }
 
   .web-app-shell .wechat-calendar-day,

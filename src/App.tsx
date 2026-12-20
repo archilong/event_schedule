@@ -2993,7 +2993,7 @@ function CalendarView({
   const [selectedBirthday, setSelectedBirthday] = useState<BirthdayOccurrence | null>(null);
   const [selectedAnniversary, setSelectedAnniversary] = useState<AnniversaryOccurrence | null>(null);
   const calendarSwipeClickRef = useRef(false);
-  const [calendarDragOffset, setCalendarDragOffset] = useState(0);
+  const [calendarTrackX, setCalendarTrackX] = useState(-100 / 3);
   const [calendarSliding, setCalendarSliding] = useState(false);
   const calendarDragRef = useRef<{ startX: number; startY: number; pointerId: number; horizontal: boolean | null; lastX: number } | null>(null);
   const calendarTransitionTimerRef = useRef<number | null>(null);
@@ -3086,6 +3086,19 @@ function CalendarView({
   const selectedEvents = eventsByDate.get(dateKey(selectedDate)) ?? [];
   const selectedBirthdays = birthdaysByDate.get(dateKey(selectedDate)) ?? [];
   const selectedAnniversaries = anniversariesByDate.get(dateKey(selectedDate)) ?? [];
+  const selectedWeekDays = useMemo(
+    () => {
+      const weekStart = new Date(selectedDate);
+      weekStart.setDate(weekStart.getDate() - weekStart.getDay());
+      weekStart.setHours(0, 0, 0, 0);
+      return Array.from({ length: 7 }, (_, index) => {
+        const day = new Date(weekStart);
+        day.setDate(weekStart.getDate() + index);
+        return day;
+      });
+    },
+    [selectedDate],
+  );
   const monthTitle = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "long" }).format(anchorDate);
 
   const moveMonth = (offset: number) => {
@@ -3104,13 +3117,13 @@ function CalendarView({
   const animateCalendarMonth = (offset: number) => {
     if (calendarSliding) return;
     setCalendarSliding(true);
-    setCalendarDragOffset(offset > 0 ? -1 : 1);
+    setCalendarTrackX((-100 + (offset > 0 ? 100 : -100)) / 3);
     if (calendarTransitionTimerRef.current !== null) {
       window.clearTimeout(calendarTransitionTimerRef.current);
     }
     calendarTransitionTimerRef.current = window.setTimeout(() => {
       moveMonth(offset);
-      setCalendarDragOffset(0);
+      setCalendarTrackX(-100 / 3);
       setCalendarSliding(false);
       calendarTransitionTimerRef.current = null;
     }, 300);
@@ -3118,7 +3131,7 @@ function CalendarView({
 
   const handleCalendarPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.pointerType === "mouse" && event.button !== 0) return;
-    if (calendarSliding) return;
+    if (calendarSliding || calendarCollapsed) return;
     calendarSwipeClickRef.current = false;
     calendarDragRef.current = {
       startX: event.clientX,
@@ -3147,7 +3160,8 @@ function CalendarView({
     if (!drag.horizontal) return;
     const width = Math.max(1, event.currentTarget.clientWidth);
     const resistance = deltaX < 0 ? 1 : 0.9;
-    setCalendarDragOffset(Math.max(-1, Math.min(1, (deltaX / width) * resistance)));
+    const clampedRatio = Math.max(-1, Math.min(1, (deltaX / width) * resistance));
+    setCalendarTrackX(-100 / 3 + clampedRatio * 100 / 3);
   };
 
   const finishCalendarSwipe = (event: ReactPointerEvent<HTMLDivElement>, cancelled = false) => {
@@ -3163,20 +3177,20 @@ function CalendarView({
     const ratio = (drag.lastX - drag.startX) / width;
     if (cancelled || Math.abs(ratio) < 0.16) {
       setCalendarSliding(true);
-      setCalendarDragOffset(0);
+      setCalendarTrackX(-100 / 3);
       window.setTimeout(() => setCalendarSliding(false), 300);
       return;
     }
     calendarSwipeClickRef.current = true;
     const direction = ratio < 0 ? 1 : -1;
     setCalendarSliding(true);
-    setCalendarDragOffset(ratio < 0 ? -1 : 1);
+    setCalendarTrackX(ratio < 0 ? -200 / 3 : 0);
     if (calendarTransitionTimerRef.current !== null) {
       window.clearTimeout(calendarTransitionTimerRef.current);
     }
     calendarTransitionTimerRef.current = window.setTimeout(() => {
       moveMonth(direction);
-      setCalendarDragOffset(0);
+      setCalendarTrackX(-100 / 3);
       setCalendarSliding(false);
       calendarTransitionTimerRef.current = null;
     }, 300);
@@ -3320,10 +3334,10 @@ function CalendarView({
           compact
         />
       </div>
-      <div className="calendar-collapse-body" aria-hidden={calendarCollapsed}>
+      <div className="calendar-collapse-body">
         <div
-          className={`wechat-calendar-grid${calendarSliding ? " is-calendar-sliding" : ""}`}
-          style={{ "--calendar-track-x": `${(-100 + calendarDragOffset * 100) / 3}%` } as CSSProperties}
+          className={`wechat-calendar-grid${calendarSliding ? " is-calendar-sliding" : ""}${calendarCollapsed ? " is-calendar-collapsed" : ""}`}
+          style={{ "--calendar-track-x": `${calendarTrackX}%` } as CSSProperties}
           onPointerDown={handleCalendarPointerDown}
           onPointerMove={handleCalendarPointerMove}
           onPointerUp={(event) => finishCalendarSwipe(event)}
@@ -3338,55 +3352,82 @@ function CalendarView({
           {["日", "一", "二", "三", "四", "五", "六"].map((day) => (
             <div className="wechat-weekday" key={day}>{day}</div>
           ))}
-          <div className="calendar-months-viewport">
-            <div className="calendar-months-track">
-              {calendarMonths.map((month) => {
-                const monthDays = buildCurrentMonthCalendarDays(month.date);
+          {calendarCollapsed ? (
+            <div className="calendar-week-strip" role="group" aria-label="选中日期所在的一周">
+              {selectedWeekDays.map((day) => {
+                const dayEvents = eventsByDate.get(dateKey(day)) ?? [];
+                const dayBirthdays = birthdaysByDate.get(dateKey(day)) ?? [];
+                const dayAnniversaries = anniversariesByDate.get(dateKey(day)) ?? [];
+                const today = isSameDay(day, new Date());
+                const selected = isSameDay(day, selectedDate);
                 return (
-                  <div
-                    className="calendar-month-page"
-                    key={`${month.date.getFullYear()}-${month.date.getMonth()}`}
-                    aria-hidden={month.offset !== 0}
+                  <button
+                    className={["wechat-calendar-day", today ? "today" : "", selected ? "selected" : ""].filter(Boolean).join(" ")}
+                    key={day.toISOString()}
+                    onClick={() => {
+                      const nextSelected = new Date(day);
+                      nextSelected.setHours(0, 0, 0, 0);
+                      setSelectedDate(nextSelected);
+                    }}
                   >
-                    {Array.from({ length: 6 }, (_, weekIndex) => (
-                      <div className="calendar-month-week" key={weekIndex}>
-                        {Array.from({ length: 7 }, (_, weekday) => {
-                          const index = weekIndex * 7 + weekday;
-                          const day = monthDays[index];
-                          if (!day) return <span className="wechat-calendar-empty" key={`blank-${index}`} />;
-                          const dayEvents = eventsByDate.get(dateKey(day)) ?? [];
-                          const dayBirthdays = birthdaysByDate.get(dateKey(day)) ?? [];
-                          const dayAnniversaries = anniversariesByDate.get(dateKey(day)) ?? [];
-                          const today = isSameDay(day, new Date());
-                          const selected = isSameDay(day, selectedDate);
-                          const outsideMonth = day.getMonth() !== month.date.getMonth() || day.getFullYear() !== month.date.getFullYear();
-                          return (
-                            <button
-                              className={["wechat-calendar-day", outsideMonth ? "muted-day" : "", today ? "today" : "", selected ? "selected" : ""].filter(Boolean).join(" ")}
-                              key={day.toISOString()}
-                              tabIndex={month.offset === 0 ? 0 : -1}
-                              onClick={() => {
-                                if (month.offset !== 0) return;
-                                const nextSelected = new Date(day);
-                                nextSelected.setHours(0, 0, 0, 0);
-                                setSelectedDate(nextSelected);
-                              }}
-                            >
-                              <span className="wechat-day-number">{day.getDate()}</span>
-                              <span className="wechat-day-sub">{today ? "今天" : formatShortWeekday(day)}</span>
-                              {dayEvents.length > 0 && <span className="deadline-dot" aria-label={`${dayEvents.length} 个截止事件`} />}
-                              {dayBirthdays.length > 0 && <span className="birthday-dot" aria-label={`${dayBirthdays.length} 个生日`} />}
-                              {dayAnniversaries.length > 0 && <span className="anniversary-dot" aria-label={`${dayAnniversaries.length} 个纪念日`} />}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    ))}
-                  </div>
+                    <span className="wechat-day-number">{day.getDate()}</span>
+                    {dayEvents.length > 0 && <span className="deadline-dot" aria-label={`${dayEvents.length} 个截止事件`} />}
+                    {dayBirthdays.length > 0 && <span className="birthday-dot" aria-label={`${dayBirthdays.length} 个生日`} />}
+                    {dayAnniversaries.length > 0 && <span className="anniversary-dot" aria-label={`${dayAnniversaries.length} 个纪念日`} />}
+                  </button>
                 );
               })}
             </div>
-          </div>
+          ) : (
+            <div className="calendar-months-viewport">
+              <div className="calendar-months-track">
+                {calendarMonths.map((month) => {
+                  const monthDays = buildCurrentMonthCalendarDays(month.date);
+                  return (
+                    <div
+                      className="calendar-month-page"
+                      key={`${month.date.getFullYear()}-${month.date.getMonth()}`}
+                      aria-hidden={month.offset !== 0}
+                    >
+                      {Array.from({ length: 6 }, (_, weekIndex) => (
+                        <div className="calendar-month-week" key={weekIndex}>
+                          {Array.from({ length: 7 }, (_, weekday) => {
+                            const index = weekIndex * 7 + weekday;
+                            const day = monthDays[index];
+                            if (!day) return <span className="wechat-calendar-empty" key={`blank-${index}`} />;
+                            const dayEvents = eventsByDate.get(dateKey(day)) ?? [];
+                            const dayBirthdays = birthdaysByDate.get(dateKey(day)) ?? [];
+                            const dayAnniversaries = anniversariesByDate.get(dateKey(day)) ?? [];
+                            const today = isSameDay(day, new Date());
+                            const selected = isSameDay(day, selectedDate);
+                            const outsideMonth = day.getMonth() !== month.date.getMonth() || day.getFullYear() !== month.date.getFullYear();
+                            return (
+                              <button
+                                className={["wechat-calendar-day", outsideMonth ? "muted-day" : "", today ? "today" : "", selected ? "selected" : ""].filter(Boolean).join(" ")}
+                                key={day.toISOString()}
+                                tabIndex={month.offset === 0 ? 0 : -1}
+                                onClick={() => {
+                                  if (month.offset !== 0) return;
+                                  const nextSelected = new Date(day);
+                                  nextSelected.setHours(0, 0, 0, 0);
+                                  setSelectedDate(nextSelected);
+                                }}
+                              >
+                                <span className="wechat-day-number">{day.getDate()}</span>
+                                {dayEvents.length > 0 && <span className="deadline-dot" aria-label={`${dayEvents.length} 个截止事件`} />}
+                                {dayBirthdays.length > 0 && <span className="birthday-dot" aria-label={`${dayBirthdays.length} 个生日`} />}
+                                {dayAnniversaries.length > 0 && <span className="anniversary-dot" aria-label={`${dayAnniversaries.length} 个纪念日`} />}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
       </div>
       <div
@@ -3396,7 +3437,7 @@ function CalendarView({
         onTouchEnd={handleAgendaTouchEnd}
       >
         <div className="calendar-agenda-head">
-          <h3>{formatAgendaDate(selectedDate)}</h3>
+          <h3 title={formatAgendaDate(selectedDate)}>{formatAgendaDate(selectedDate)}</h3>
           <div className="calendar-agenda-actions">
             <CloudRefreshButton refresh={refresh} />
             {calendarCollapsed && (

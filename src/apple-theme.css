@@ -165,8 +165,9 @@ body {
 
 /* Calendar Red Dot Fix: keep red dot strictly on deadline dates with zero text overlap */
 .wechat-calendar-day {
-  padding: 4px 0 12px;
-  min-height: 58px;
+  padding: 0;
+  height: 100%;
+  min-height: 0;
 }
 
 .wechat-day-number {
