@@ -112,3 +112,43 @@ def test_image_model_output_can_use_evidence_to_apply_early_morning_rule():
     ai._adjust_model_drafts_for_early_morning(drafts, "", source)
     assert drafts[0].deadline_at.astimezone(ZoneInfo("Asia/Shanghai")).day == 21
     assert "已将“明天”按今天处理" in drafts[0].warnings[0]
+
+
+def test_image_model_output_without_evidence_does_not_shift_tomorrow():
+    source = datetime(2026, 12, 20, 18, 30, tzinfo=timezone.utc)
+    drafts = ai.drafts_from_model_output(
+        {
+            "events": [
+                {
+                    "title": "提交报告",
+                    "deadline_at": "2026-12-22T15:00:00+08:00",
+                }
+            ]
+        }
+    )
+    ai._adjust_model_drafts_for_early_morning(drafts, "", source)
+    assert drafts[0].deadline_at.astimezone(ZoneInfo("Asia/Shanghai")).day == 22
+
+
+def test_slash_and_dash_dates_are_treated_as_explicit_dates():
+    from app.services.relative_dates import has_explicit_date
+
+    assert has_explicit_date("明天 12/22 交作业")
+    assert has_explicit_date("明天 12-22 交作业")
+    assert not has_explicit_date("明天 15:30 交作业")
+
+
+def test_butler_create_event_collector_supports_fixed_offset_timezone():
+    from datetime import timedelta
+
+    source = datetime(2026, 12, 20, 18, 30, tzinfo=timezone.utc)
+    collector = event_butler.CreatedEventCollector(
+        timezone(timedelta(hours=8)),
+        source,
+        "明天下午3点提醒我提交报告",
+    )
+    result = collector.create_event(
+        title="提交报告",
+        deadline_at="2026-12-22T15:00:00+08:00",
+    )
+    assert result["deadline_at"].startswith("2026-12-21T15:00:00")

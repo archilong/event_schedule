@@ -1,3 +1,4 @@
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from app.config import get_settings
@@ -73,24 +74,29 @@ def ensure_builtin_holidays(session: Session, user: User) -> int:
             session.add(matching_custom)
             existing_keys.add(key)
             continue
-        session.add(
-            Holiday(
-                id=f"builtin-{user.id[:24]}-{key}",
-                user_id=user.id,
-                name=name,
-                calendar_type=calendar_type,
-                month=month,
-                day=day,
-                is_leap_month=False,
-                builtin_key=key,
-                reminder_enabled=True,
-                reminder_time="10:00",
-                show_on_calendar=True,
-                notes="",
-            )
+        holiday = Holiday(
+            id=f"builtin-{user.id[:24]}-{key}",
+            user_id=user.id,
+            name=name,
+            calendar_type=calendar_type,
+            month=month,
+            day=day,
+            is_leap_month=False,
+            builtin_key=key,
+            reminder_enabled=True,
+            reminder_time="10:00",
+            show_on_calendar=True,
+            notes="",
         )
-        existing_keys.add(key)
-        created += 1
+        try:
+            with session.begin_nested():
+                session.add(holiday)
+                session.flush()
+            existing_keys.add(key)
+            created += 1
+        except IntegrityError:
+            # Concurrent request already initialized this built-in holiday.
+            existing_keys.add(key)
     return created
 
 

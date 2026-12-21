@@ -3024,7 +3024,11 @@ def create_event(payload: EventCreate, session: SessionDep, user: CurrentUser) -
             if existing.user_id != user.id:
                 raise HTTPException(status_code=409, detail="事件 ID 已被其他账户使用")
             return _read_event_with_source(existing, session)
-    if payload.reminder_enabled and payload.reminder_at is not None and payload.reminder_at > payload.deadline_at:
+    if (
+        payload.reminder_enabled
+        and payload.reminder_at is not None
+        and ensure_aware(payload.reminder_at) > ensure_aware(payload.deadline_at)
+    ):
         raise HTTPException(status_code=422, detail="提醒时间不能晚于截止时间")
     issued_at = datetime.now(timezone.utc)
     event = Event(
@@ -3188,8 +3192,7 @@ def stats(session: SessionDep, user: CurrentUser) -> StatsRead:
 
 @app.get("/bootstrap", response_model=BootstrapRead)
 def bootstrap(session: SessionDep, user: CurrentUser) -> BootstrapRead:
-    ensure_builtin_holidays(session, user)
-    if session.new or session.dirty:
+    if ensure_builtin_holidays(session, user) or session.new or session.dirty:
         session.commit()
     events = list(session.exec(select(Event).where(Event.user_id == user.id)).all())
     events.sort(key=lambda event: (-urgency_for(event)[1], ensure_aware(event.deadline_at)))
@@ -3255,8 +3258,7 @@ def _snapshot_event_dict(event: Event, source_type: SourceType | None = None) ->
 
 @app.get("/sync/snapshot", response_model=SyncSnapshotRead)
 def get_sync_snapshot(session: SessionDep, user: CurrentUser) -> SyncSnapshotRead:
-    ensure_builtin_holidays(session, user)
-    if session.new or session.dirty:
+    if ensure_builtin_holidays(session, user) or session.new or session.dirty:
         session.commit()
     events = session.exec(select(Event).where(Event.user_id == user.id)).all()
     source_ids = {event.source_id for event in events if event.source_id}
@@ -3352,7 +3354,8 @@ def put_sync_snapshot(
     session.exec(sql_delete(Event).where(Event.user_id == user.id))
     session.exec(sql_delete(Birthday).where(Birthday.user_id == user.id))
     session.exec(sql_delete(Anniversary).where(Anniversary.user_id == user.id))
-    session.exec(sql_delete(Holiday).where(Holiday.user_id == user.id))
+    if payload.holidays is not None:
+        session.exec(sql_delete(Holiday).where(Holiday.user_id == user.id))
     session.exec(sql_delete(Tag).where(Tag.user_id == user.id))
 
     tag_ids = {
@@ -3515,37 +3518,46 @@ def put_sync_snapshot(
             created_at=_parse_snapshot_datetime(item.get("created_at")) or utc_now(),
             updated_at=_parse_snapshot_datetime(item.get("updated_at")) or utc_now(),
         ))
-    for item in payload.holidays:
-        if not item.get("id") or not item.get("name"):
-            continue
-        calendar_type = "lunar" if item.get("calendar_type") == "lunar" else "solar"
-        holiday_month = int(item.get("month") or 1)
-        holiday_day = int(item.get("day") or 1)
-        if not (1 <= holiday_month <= 12 and 1 <= holiday_day <= (30 if calendar_type == "lunar" else 31)):
-            continue
-        if calendar_type == "solar" and holiday_month in (2, 4, 6, 9, 11):
-            if holiday_day > (29 if holiday_month == 2 else 30):
+    if payload.holidays is not None:
+        seen_holiday_ids: set[str] = set()
+        for item in payload.holidays:
+            if not item.get("id") or not item.get("name"):
                 continue
-        reminder_time = str(item.get("reminder_time") or "10:00")[:5]
-        if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", reminder_time):
-            reminder_time = "10:00"
-        session.add(Holiday(
-            id=str(item["id"])[:64],
-            user_id=user.id,
-            name=str(item["name"])[:80],
-            calendar_type=calendar_type,
-            month=holiday_month,
-            day=holiday_day,
-            is_leap_month=bool(item.get("is_leap_month")) if calendar_type == "lunar" else False,
-            builtin_key=str(item["builtin_key"])[:64] if item.get("builtin_key") else None,
-            reminder_enabled=bool(item.get("reminder_enabled", True)),
-            reminder_time=reminder_time,
-            show_on_calendar=bool(item.get("show_on_calendar", True)),
-            notes=str(item.get("notes") or "")[:2000],
-            deleted_at=_parse_snapshot_datetime(item.get("deleted_at")),
-            created_at=_parse_snapshot_datetime(item.get("created_at")) or utc_now(),
-            updated_at=_parse_snapshot_datetime(item.get("updated_at")) or utc_now(),
-        ))
+            holiday_id = str(item["id"])[:64]
+            if holiday_id in seen_holiday_ids:
+                continue
+            calendar_type = "lunar" if item.get("calendar_type") == "lunar" else "solar"
+            try:
+                holiday_month = int(item.get("month") or 1)
+                holiday_day = int(item.get("day") or 1)
+            except (TypeError, ValueError):
+                continue
+            if not (1 <= holiday_month <= 12 and 1 <= holiday_day <= (30 if calendar_type == "lunar" else 31)):
+                continue
+            if calendar_type == "solar" and holiday_month in (2, 4, 6, 9, 11):
+                if holiday_day > (29 if holiday_month == 2 else 30):
+                    continue
+            reminder_time = str(item.get("reminder_time") or "10:00")[:5]
+            if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", reminder_time):
+                reminder_time = "10:00"
+            session.add(Holiday(
+                id=holiday_id,
+                user_id=user.id,
+                name=str(item["name"])[:80],
+                calendar_type=calendar_type,
+                month=holiday_month,
+                day=holiday_day,
+                is_leap_month=bool(item.get("is_leap_month")) if calendar_type == "lunar" else False,
+                builtin_key=str(item["builtin_key"])[:64] if item.get("builtin_key") else None,
+                reminder_enabled=bool(item.get("reminder_enabled", True)),
+                reminder_time=reminder_time,
+                show_on_calendar=bool(item.get("show_on_calendar", True)),
+                notes=str(item.get("notes") or "")[:2000],
+                deleted_at=_parse_snapshot_datetime(item.get("deleted_at")),
+                created_at=_parse_snapshot_datetime(item.get("created_at")) or utc_now(),
+                updated_at=_parse_snapshot_datetime(item.get("updated_at")) or utc_now(),
+            ))
+            seen_holiday_ids.add(holiday_id)
     session.flush()
     ensure_builtin_holidays(session, user)
     for item in payload.notes:
@@ -3582,7 +3594,7 @@ def put_sync_snapshot(
         "tags": len(payload.tags),
         "birthdays": len(payload.birthdays),
         "anniversaries": len(payload.anniversaries),
-        "holidays": len(payload.holidays),
+        "holidays": len(payload.holidays or []),
         "notes": len(payload.notes),
     }
 
@@ -3966,8 +3978,7 @@ def delete_anniversary(anniversary_id: str, session: SessionDep, user: CurrentUs
 
 @app.get("/holidays", response_model=list[HolidayRead])
 def list_holidays(session: SessionDep, user: CurrentUser) -> list[HolidayRead]:
-    ensure_builtin_holidays(session, user)
-    if session.new or session.dirty:
+    if ensure_builtin_holidays(session, user) or session.new or session.dirty:
         session.commit()
     items = session.exec(
         select(Holiday)

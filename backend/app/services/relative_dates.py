@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, tzinfo
 import re
 from zoneinfo import ZoneInfo
 
@@ -6,9 +6,15 @@ from zoneinfo import ZoneInfo
 EARLY_MORNING_CUTOFF_HOUR = 6
 
 
-def is_early_morning(value: datetime, timezone_name: str = "Asia/Shanghai") -> bool:
+def _resolve_zone(timezone_or_name: str | tzinfo | None) -> tzinfo:
+    if isinstance(timezone_or_name, tzinfo):
+        return timezone_or_name
+    return ZoneInfo(timezone_or_name or "Asia/Shanghai")
+
+
+def is_early_morning(value: datetime, timezone_name: str | tzinfo = "Asia/Shanghai") -> bool:
     """Return whether a local timestamp falls in the early-morning window."""
-    local_zone = ZoneInfo(timezone_name)
+    local_zone = _resolve_zone(timezone_name)
     local_value = value.astimezone(local_zone) if value.tzinfo else value.replace(tzinfo=local_zone)
     return local_value.hour < EARLY_MORNING_CUTOFF_HOUR
 
@@ -17,7 +23,7 @@ def adjust_event_datetime(
     value: datetime,
     reference_time: datetime,
     *,
-    timezone_name: str = "Asia/Shanghai",
+    timezone_name: str | tzinfo = "Asia/Shanghai",
     source_text: str = "",
     require_tomorrow_keyword: bool = True,
 ) -> datetime:
@@ -28,7 +34,7 @@ def adjust_event_datetime(
         return value
     if has_explicit_date(source_text):
         return value
-    local_zone = ZoneInfo(timezone_name)
+    local_zone = _resolve_zone(timezone_name)
     reference_local = (
         reference_time.astimezone(local_zone)
         if reference_time.tzinfo
@@ -50,7 +56,7 @@ def shift_event_datetime(
     value: datetime,
     reference_time: datetime,
     *,
-    timezone_name: str = "Asia/Shanghai",
+    timezone_name: str | tzinfo = "Asia/Shanghai",
     source_text: str = "",
     require_tomorrow_keyword: bool = True,
 ) -> datetime:
@@ -65,7 +71,12 @@ def shift_event_datetime(
 
 
 def has_explicit_date(text: str) -> bool:
-    return bool(re.search(r"(?:\d{4}\s*[-/年]\s*\d{1,2}|\d{1,2}\s*月\s*\d{1,2})", text))
+    return bool(
+        re.search(
+            r"(?:\d{4}\s*[-/年]\s*\d{1,2}|\d{1,2}\s*月\s*\d{1,2}|(?<!\d)(?:0?[1-9]|1[0-2])\s*[-/]\s*(?:0?[1-9]|[12]\d|3[01])(?!\d))",
+            text,
+        )
+    )
 
 
 def has_tomorrow_keyword(text: str) -> bool:

@@ -2256,7 +2256,25 @@ class PageToolbox:
         calendar_type = "lunar" if _safe_text(args.get("calendar_type"), 16) == "lunar" else "solar"
         month = _bounded_int(args.get("month"), default=1, minimum=1, maximum=12)
         day = _bounded_int(args.get("day"), default=1, minimum=1, maximum=30 if calendar_type == "lunar" else 31)
+        is_leap_month = bool(args.get("is_leap_month")) if calendar_type == "lunar" else False
         reminder_time = self._validate_holiday_values(calendar_type, month, day, str(args.get("reminder_time") or "10:00"))
+        duplicate = self.session.exec(
+            select(Holiday).where(
+                Holiday.user_id == self.task.user_id,
+                Holiday.deleted_at == None,  # noqa: E711
+                Holiday.name == name,
+                Holiday.calendar_type == calendar_type,
+                Holiday.month == month,
+                Holiday.day == day,
+                Holiday.is_leap_month == is_leap_month,
+            )
+        ).first()
+        if duplicate:
+            return {
+                "status": "duplicate",
+                "summary": f"已存在相同节日「{duplicate.name}」，请确认是否改为更新。",
+                "holiday": self._holiday_payload(duplicate),
+            }
         now = utc_now()
         item = Holiday(
             user_id=self.task.user_id,
@@ -2264,7 +2282,7 @@ class PageToolbox:
             calendar_type=calendar_type,
             month=month,
             day=day,
-            is_leap_month=bool(args.get("is_leap_month")) if calendar_type == "lunar" else False,
+            is_leap_month=is_leap_month,
             builtin_key=None,
             reminder_enabled=bool(args.get("reminder_enabled", True)),
             reminder_time=reminder_time,
@@ -2276,7 +2294,8 @@ class PageToolbox:
         self.session.add(item)
         self.session.commit()
         self.session.refresh(item)
-        summary = f"已添加节日「{item.name}」（{item.month}月{item.day}日）"
+        date_prefix = f"农历{'闰' if item.is_leap_month else ''}" if item.calendar_type == "lunar" else "阳历"
+        summary = f"已添加节日「{item.name}」（{date_prefix}{item.month}月{item.day}日）"
         self._emit_holiday("created", item, summary)
         return {"status": "created", "summary": summary, "holiday": self._holiday_payload(item)}
 
@@ -2843,8 +2862,14 @@ class PageAssistantRunner:
                     called_tools.append(name or "unknown")
                     for event in toolbox.drain_events():
                         yield event
-                    for warning in toolbox.drain_warnings():
-                        result = {**result, "notice": warning}
+                    warnings = toolbox.drain_warnings()
+                    if warnings:
+                        unique_warnings = list(dict.fromkeys(warnings))
+                        result = {
+                            **result,
+                            "notice": "；".join(unique_warnings),
+                            "notices": unique_warnings,
+                        }
                     serialized_result = json.dumps(
                         result,
                         ensure_ascii=False,

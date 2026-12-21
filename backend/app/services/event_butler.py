@@ -663,7 +663,7 @@ class CreatedEventCollector:
             parsed_deadline = shift_event_datetime(
                 parsed_deadline,
                 self._reference_time,
-                timezone_name=str(self._default_tz),
+                timezone_name=self._default_tz,
                 source_text=self._source_text,
             )
         parsed_start = _parse_iso_datetime(start_at, self._default_tz) if start_at else None
@@ -671,7 +671,7 @@ class CreatedEventCollector:
             parsed_start = shift_event_datetime(
                 parsed_start,
                 self._reference_time,
-                timezone_name=str(self._default_tz),
+                timezone_name=self._default_tz,
                 source_text=self._source_text,
             )
         if parsed_start and parsed_deadline < parsed_start:
@@ -682,7 +682,7 @@ class CreatedEventCollector:
             parsed_reminder = shift_event_datetime(
                 parsed_reminder,
                 self._reference_time,
-                timezone_name=str(self._default_tz),
+                timezone_name=self._default_tz,
                 source_text=self._source_text,
             )
         clean_priority = str(priority or "normal").strip().lower()

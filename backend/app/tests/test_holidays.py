@@ -161,3 +161,38 @@ def test_existing_account_bootstrap_and_snapshot_seed_builtin_holidays(tmp_path)
     finally:
         main.app.dependency_overrides.pop(main.get_session, None)
         client.close()
+
+
+def test_snapshot_omitting_holidays_preserves_existing_holidays(tmp_path):
+    client = _client_with_user(tmp_path)
+    try:
+        custom = client.post(
+            "/holidays",
+            json={
+                "name": "我的纪念节",
+                "calendar_type": "solar",
+                "month": 6,
+                "day": 18,
+                "reminder_time": "09:15",
+            },
+        )
+        assert custom.status_code == 200, custom.text
+        custom_id = custom.json()["id"]
+
+        uploaded = client.put(
+            "/sync/snapshot",
+            json={
+                "events": [],
+                "tags": [],
+                "birthdays": [],
+                "anniversaries": [],
+                "notes": [],
+                "preferences": {"knowledge_auto_refine": True},
+            },
+        )
+        assert uploaded.status_code == 200, uploaded.text
+        holiday_ids = {item["id"] for item in client.get("/sync/snapshot").json()["holidays"]}
+        assert custom_id in holiday_ids
+    finally:
+        main.app.dependency_overrides.pop(main.get_session, None)
+        client.close()

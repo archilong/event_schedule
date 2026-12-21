@@ -472,11 +472,15 @@ def _apply_rule_deadline_corrections(drafts: list[ExtractedEventDraft], content:
             source_text=text,
             require_tomorrow_keyword=True,
         )
+        local_zone = ZoneInfo(get_settings().app_timezone)
         if adjusted_model_deadline != model_deadline:
             draft.deadline_at = adjusted_model_deadline
             draft.warnings.append("当前处于凌晨，已将“明天”按今天处理。")
             draft.can_create = True
-        elif early_morning_tomorrow and normalized_rule.date() != model_deadline.date():
+        elif (
+            early_morning_tomorrow
+            and normalized_rule.astimezone(local_zone).date() != model_deadline.astimezone(local_zone).date()
+        ):
             draft.deadline_at = rule_deadline
             draft.warnings.append("当前处于凌晨，已将“明天”按今天处理。")
             draft.can_create = True
@@ -629,9 +633,9 @@ def _adjust_model_drafts_for_early_morning(
             source_text = evidence_text
         else:
             source_text = ""
-        if has_explicit_date(source_text):
+        if not source_text or not has_tomorrow_keyword(source_text):
             continue
-        if source_text and not has_tomorrow_keyword(source_text):
+        if has_explicit_date(source_text):
             continue
         if draft.deadline_at is not None:
             adjusted = adjust_event_datetime(
@@ -639,7 +643,7 @@ def _adjust_model_drafts_for_early_morning(
                 source_time,
                 timezone_name=get_settings().app_timezone,
                 source_text=source_text,
-                require_tomorrow_keyword=False,
+                require_tomorrow_keyword=True,
             )
             if adjusted != draft.deadline_at:
                 draft.deadline_at = adjusted
@@ -651,7 +655,7 @@ def _adjust_model_drafts_for_early_morning(
                 source_time,
                 timezone_name=get_settings().app_timezone,
                 source_text=source_text,
-                require_tomorrow_keyword=False,
+                require_tomorrow_keyword=True,
             )
 
 

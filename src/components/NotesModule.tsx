@@ -36,8 +36,9 @@ import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { API_BASE, api } from "../api";
 import { AppDialog, type AppDialogRequest } from "./AppDialog";
+import { AppleSegmentSelect } from "./ApplePicker";
 import { WheelDatePicker } from "./WheelDatePicker";
-import { getCachedLocalWorkspace, subscribeLocalSync } from "../offlineSync";
+import { getCachedLocalSyncMeta, getCachedLocalWorkspace, subscribeLocalSync } from "../offlineSync";
 import type {
   KnowledgeCard,
   KnowledgeOverview,
@@ -714,6 +715,39 @@ export function NotesModule({
     });
   };
 
+  const mergeHolidaysWithPending = (remoteItems: HolidayItem[]) => {
+    const localItemsNow = getCachedLocalWorkspace(accountId)?.holidays ?? [];
+    const queuedHolidayIds = new Set(
+      (getCachedLocalSyncMeta(accountId)?.queue ?? [])
+        .map((entry) => entry.mutation)
+        .filter((mutation): mutation is Extract<typeof mutation, { kind: "holiday.create" | "holiday.update" | "holiday.delete" | "holiday.restore" }> =>
+          mutation.kind === "holiday.create"
+          || mutation.kind === "holiday.update"
+          || mutation.kind === "holiday.delete"
+          || mutation.kind === "holiday.restore")
+        .map((mutation) => mutation.kind === "holiday.create" ? mutation.entity.id : mutation.id),
+    );
+    const localById = new Map(localItemsNow.map((item) => [item.id, item]));
+    const merged = remoteItems.map((remote) => (
+      queuedHolidayIds.has(remote.id) ? (localById.get(remote.id) ?? remote) : remote
+    ));
+    const remoteIds = new Set(remoteItems.map((item) => item.id));
+    for (const item of localItemsNow) {
+      if (!remoteIds.has(item.id) && (queuedHolidayIds.has(item.id) || item.id.startsWith("local-"))) {
+        merged.push(item);
+      }
+    }
+    return merged;
+  };
+
+  const applyHolidaysUpdate = (updater: (current: HolidayItem[]) => HolidayItem[]) => {
+    setHolidays((current) => {
+      const next = updater(current);
+      onHolidaysChanged?.(next);
+      return next;
+    });
+  };
+
   const loadHolidays = async () => {
     const localItems = getCachedLocalWorkspace(accountId)?.holidays;
     if (localItems?.length) {
@@ -723,12 +757,7 @@ export function NotesModule({
     setHolidaysLoading(true);
     try {
       const result = await api.holidays();
-      const localItemsNow = getCachedLocalWorkspace(accountId)?.holidays ?? [];
-      const pendingIds = new Set(localItemsNow.filter((item) => item.id.startsWith("local-")).map((item) => item.id));
-      const merged = [
-        ...result,
-        ...localItemsNow.filter((item) => pendingIds.has(item.id) && !result.some((remote) => remote.id === item.id)),
-      ];
+      const merged = mergeHolidaysWithPending(result);
       if (result.length) await api.mergeHolidaysToLocal(result);
       setHolidays(merged);
       onHolidaysChanged?.(merged);
@@ -805,16 +834,17 @@ export function NotesModule({
       deleted_at: null,
     };
     setHolidaySaving(true);
-    const editing = Boolean(holidayEditingId);
+    const editingId = holidayEditingId;
+    const editing = Boolean(editingId);
     try {
-      const saved = holidayEditingId
-        ? await api.updateHoliday(holidayEditingId, payload)
+      const saved = editingId
+        ? await api.updateHoliday(editingId, payload)
         : await api.createHoliday(payload);
-      const next = holidayEditingId
-        ? holidays.map((item) => item.id === saved.id ? saved : item)
-        : [...holidays, saved];
-      setHolidays(next);
-      onHolidaysChanged?.(next);
+      applyHolidaysUpdate((current) => (
+        editingId
+          ? current.map((item) => item.id === saved.id ? saved : item)
+          : [...current, saved]
+      ));
       setHolidayEditorOpen(false);
       resetHolidayForm();
       showMessage(editing ? "节日已更新" : "节日已添加");
@@ -828,11 +858,10 @@ export function NotesModule({
   const archiveHoliday = async (item: HolidayItem) => {
     try {
       await api.deleteHoliday(item.id);
-      const next = holidays.map((entry) => entry.id === item.id
-        ? { ...entry, deleted_at: new Date().toISOString(), updated_at: new Date().toISOString() }
-        : entry);
-      setHolidays(next);
-      onHolidaysChanged?.(next);
+      const now = new Date().toISOString();
+      applyHolidaysUpdate((current) => current.map((entry) => entry.id === item.id
+        ? { ...entry, deleted_at: now, updated_at: now }
+        : entry));
       showMessage("节日已移入归档");
     } catch (error) {
       showMessage(error instanceof Error ? error.message : "归档节日失败");
@@ -842,11 +871,10 @@ export function NotesModule({
   const restoreHoliday = async (item: HolidayItem) => {
     try {
       await api.restoreHoliday(item.id);
-      const next = holidays.map((entry) => entry.id === item.id
-        ? { ...entry, deleted_at: null, updated_at: new Date().toISOString() }
-        : entry);
-      setHolidays(next);
-      onHolidaysChanged?.(next);
+      const now = new Date().toISOString();
+      applyHolidaysUpdate((current) => current.map((entry) => entry.id === item.id
+        ? { ...entry, deleted_at: null, updated_at: now }
+        : entry));
       showMessage("节日已恢复");
     } catch (error) {
       showMessage(error instanceof Error ? error.message : "恢复节日失败");
@@ -857,11 +885,10 @@ export function NotesModule({
     try {
       const restored = await Promise.all(archivedHolidays.map((item) => api.restoreHoliday(item.id)));
       const restoredIds = new Set(restored.map((item) => item.id));
-      const next = holidays.map((entry) => restoredIds.has(entry.id)
-        ? { ...entry, deleted_at: null, updated_at: new Date().toISOString() }
-        : entry);
-      setHolidays(next);
-      onHolidaysChanged?.(next);
+      const now = new Date().toISOString();
+      applyHolidaysUpdate((current) => current.map((entry) => restoredIds.has(entry.id)
+        ? { ...entry, deleted_at: null, updated_at: now }
+        : entry));
       showMessage("归档节日已全部恢复");
     } catch (error) {
       showMessage(error instanceof Error ? error.message : "恢复节日失败");
@@ -871,9 +898,7 @@ export function NotesModule({
   const updateHolidayFlags = async (item: HolidayItem, patch: Partial<Pick<HolidayItem, "reminder_enabled" | "show_on_calendar">>) => {
     try {
       const saved = await api.updateHoliday(item.id, patch);
-      const next = holidays.map((entry) => entry.id === item.id ? saved : entry);
-      setHolidays(next);
-      onHolidaysChanged?.(next);
+      applyHolidaysUpdate((current) => current.map((entry) => entry.id === item.id ? saved : entry));
     } catch (error) {
       showMessage(error instanceof Error ? error.message : "更新节日设置失败");
     }
@@ -1276,12 +1301,7 @@ export function NotesModule({
     void (async () => {
       try {
         const result = await api.holidays();
-        const localItems = getCachedLocalWorkspace(accountId)?.holidays ?? [];
-        const pendingIds = new Set(localItems.filter((item) => item.id.startsWith("local-")).map((item) => item.id));
-        const merged = [
-          ...result,
-          ...localItems.filter((item) => pendingIds.has(item.id) && !result.some((remote) => remote.id === item.id)),
-        ];
+        const merged = mergeHolidaysWithPending(result);
         if (result.length) await api.mergeHolidaysToLocal(result);
         setHolidays(merged);
         onHolidaysChanged?.(merged);
@@ -1426,6 +1446,7 @@ export function NotesModule({
         knowledge_enabled: true,
       });
       setNotes((current) => [created, ...current]);
+      editorReturnModeRef.current = mode === "knowledge" ? "knowledge" : "notes";
       applyNoteToEditor(created);
       setMode("notes");
       setEditorOpen(true);
@@ -1840,6 +1861,16 @@ export function NotesModule({
         </div>
       ) : mode === "knowledge" ? (
         <div className="knowledge-panel knowledge-panel-standalone">
+          {!knowledgeOnly && (
+            <button
+              type="button"
+              className="knowledge-back-button"
+              onClick={() => switchMode("notes")}
+            >
+              <ArrowLeft size={16} />
+              <span>返回记录</span>
+            </button>
+          )}
           <div className="knowledge-stats">
             <div><strong>{knowledgeOverview?.note_count ?? 0}</strong><span>已收录笔记</span></div>
             <div><strong>{knowledgeOverview?.chunk_count ?? 0}</strong><span>知识块</span></div>
@@ -2236,18 +2267,22 @@ export function NotesModule({
                   <input ref={birthdayNameInputRef} value={birthdayName} onChange={(event) => setBirthdayName(event.target.value)} placeholder="例如：小林" maxLength={80} />
                 </label>
                 <div className="birthday-form-row birthday-form-row-single">
-                  <label className="birthday-field">
+                  <div className="birthday-field">
                     <span>历法</span>
-                    <select value={birthdayCalendar} onChange={(event) => {
-                      const next = event.target.value as BirthdayCalendarType;
-                      setBirthdayCalendar(next);
-                      setBirthdayLeapMonth(false);
-                      setBirthdayDay((day) => clampDateDay(next, birthdayYear, birthdayMonth, day));
-                    }}>
-                      <option value="solar">阳历</option>
-                      <option value="lunar">农历</option>
-                    </select>
-                  </label>
+                    <AppleSegmentSelect<BirthdayCalendarType>
+                      value={birthdayCalendar}
+                      ariaLabel="生日历法"
+                      options={[
+                        { value: "solar", label: "阳历" },
+                        { value: "lunar", label: "农历" },
+                      ]}
+                      onChange={(next) => {
+                        setBirthdayCalendar(next);
+                        setBirthdayLeapMonth(false);
+                        setBirthdayDay((day) => clampDateDay(next, birthdayYear, birthdayMonth, day));
+                      }}
+                    />
+                  </div>
                 </div>
                 <div className="birthday-field birthday-wheel-field">
                   <span>{birthdayCalendar === "lunar" ? "农历日期（年份可不填）" : "阳历日期（年份可不填）"}</span>
@@ -2338,18 +2373,22 @@ export function NotesModule({
                   <input ref={anniversaryNameInputRef} value={anniversaryName} onChange={(event) => setAnniversaryName(event.target.value)} placeholder="例如：结婚纪念日" maxLength={80} />
                 </label>
                 <div className="birthday-form-row birthday-form-row-single">
-                  <label className="birthday-field">
+                  <div className="birthday-field">
                     <span>历法</span>
-                    <select value={anniversaryCalendar} onChange={(event) => {
-                      const next = event.target.value as AnniversaryCalendarType;
-                      setAnniversaryCalendar(next);
-                      setAnniversaryLeapMonth(false);
-                      setAnniversaryDay((day) => clampDateDay(next, anniversaryYear, anniversaryMonth, day));
-                    }}>
-                      <option value="solar">阳历</option>
-                      <option value="lunar">农历</option>
-                    </select>
-                  </label>
+                    <AppleSegmentSelect<AnniversaryCalendarType>
+                      value={anniversaryCalendar}
+                      ariaLabel="纪念日历法"
+                      options={[
+                        { value: "solar", label: "阳历" },
+                        { value: "lunar", label: "农历" },
+                      ]}
+                      onChange={(next) => {
+                        setAnniversaryCalendar(next);
+                        setAnniversaryLeapMonth(false);
+                        setAnniversaryDay((day) => clampDateDay(next, anniversaryYear, anniversaryMonth, day));
+                      }}
+                    />
+                  </div>
                 </div>
                 <div className="birthday-field birthday-wheel-field">
                   <span>{anniversaryCalendar === "lunar" ? "农历日期（年份可不填）" : "阳历日期（年份可不填）"}</span>
@@ -2464,18 +2503,22 @@ export function NotesModule({
                   <input ref={holidayNameInputRef} value={holidayName} onChange={(event) => setHolidayName(event.target.value)} placeholder="例如：端午节" maxLength={80} />
                 </label>
                 <div className="birthday-form-row birthday-form-row-single">
-                  <label className="birthday-field">
+                  <div className="birthday-field">
                     <span>历法</span>
-                    <select value={holidayCalendar} onChange={(event) => {
-                      const next = event.target.value as HolidayCalendarType;
-                      setHolidayCalendar(next);
-                      setHolidayLeapMonth(false);
-                      setHolidayDay((day) => clampDateDay(next, "", holidayMonth, day));
-                    }}>
-                      <option value="solar">阳历</option>
-                      <option value="lunar">农历</option>
-                    </select>
-                  </label>
+                    <AppleSegmentSelect<HolidayCalendarType>
+                      value={holidayCalendar}
+                      ariaLabel="节日历法"
+                      options={[
+                        { value: "solar", label: "阳历" },
+                        { value: "lunar", label: "农历" },
+                      ]}
+                      onChange={(next) => {
+                        setHolidayCalendar(next);
+                        setHolidayLeapMonth(false);
+                        setHolidayDay((day) => clampDateDay(next, "", holidayMonth, day));
+                      }}
+                    />
+                  </div>
                 </div>
                 <div className="birthday-field birthday-wheel-field">
                   <span>{holidayCalendar === "lunar" ? "农历日期" : "阳历日期"}</span>

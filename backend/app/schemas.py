@@ -788,7 +788,7 @@ class SyncSnapshotWrite(BaseModel):
     tags: list[dict[str, Any]] = Field(default_factory=list)
     birthdays: list[dict[str, Any]] = Field(default_factory=list)
     anniversaries: list[dict[str, Any]] = Field(default_factory=list)
-    holidays: list[dict[str, Any]] = Field(default_factory=list)
+    holidays: Optional[list[dict[str, Any]]] = None
     notes: list[dict[str, Any]] = Field(default_factory=list)
     preferences: dict[str, Any] = Field(default_factory=dict)
 

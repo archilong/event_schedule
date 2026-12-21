@@ -1368,7 +1368,7 @@ function TagEditorDialog({
         aria-label={title}
         onClick={(event) => event.stopPropagation()}
       >
-        <button type="button" className="app-dialog-close" onClick={onClose} aria-label="关闭">
+        <button type="button" className="app-dialog-close" disabled={saving} onClick={onClose} aria-label="关闭">
           <X size={16} />
         </button>
         <div className="app-dialog-icon">
@@ -1503,6 +1503,11 @@ function AppleTagsSubpage({
       return (childrenByParent.get(parent.id) ?? []).some((child) => child.name.toLowerCase().includes(normalizedQuery));
     });
   }, [childrenByParent, normalizedQuery, parents]);
+
+  const filteredOrphanChildren = useMemo(() => {
+    if (!normalizedQuery) return orphanChildren;
+    return orphanChildren.filter((child) => child.name.toLowerCase().includes(normalizedQuery));
+  }, [normalizedQuery, orphanChildren]);
 
   const visibleChildren = (parent: Tag) => {
     const children = childrenByParent.get(parent.id) ?? [];
@@ -1745,7 +1750,7 @@ function AppleTagsSubpage({
             );
           })}
 
-          {orphanChildren.map((child) => (
+          {filteredOrphanChildren.map((child) => (
             <div className="apple-group-card apple-tag-card" key={child.id}>
               <div className="apple-tag-card-head">
                 <div className="apple-tag-head-main as-static">
@@ -1777,7 +1782,7 @@ function AppleTagsSubpage({
             </div>
           ))}
 
-          {!filteredParents.length && !orphanChildren.length && (
+          {!filteredParents.length && !filteredOrphanChildren.length && (
             <div className="empty-state apple-empty">
               <TagIcon size={30} />
               <strong>{normalizedQuery ? "没有匹配的标签" : "暂无标签"}</strong>

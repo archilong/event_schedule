@@ -844,9 +844,19 @@ function App() {
     const localHolidayReminder = localWorkspace.preferences?.holiday_reminder_enabled !== false;
     const remoteHolidayCalendar = remote.preferences?.holiday_calendar_enabled !== false;
     const localHolidayCalendar = localWorkspace.preferences?.holiday_calendar_enabled !== false;
-    const preferenceNote = localPreference === remotePreference
-      ? ""
-      : `\n\n“知识库自动提炼”设置不一致：本地为${localPreference ? "开启" : "关闭"}，云端为${remotePreference ? "开启" : "关闭"}，将随本次选择一并生效。`;
+    const preferenceDiffs: string[] = [];
+    if (localPreference !== remotePreference) {
+      preferenceDiffs.push(`“知识库自动提炼”：本地${localPreference ? "开启" : "关闭"} / 云端${remotePreference ? "开启" : "关闭"}`);
+    }
+    if (localHolidayReminder !== remoteHolidayReminder) {
+      preferenceDiffs.push(`“节日提醒”：本地${localHolidayReminder ? "开启" : "关闭"} / 云端${remoteHolidayReminder ? "开启" : "关闭"}`);
+    }
+    if (localHolidayCalendar !== remoteHolidayCalendar) {
+      preferenceDiffs.push(`“节日日历显示”：本地${localHolidayCalendar ? "开启" : "关闭"} / 云端${remoteHolidayCalendar ? "开启" : "关闭"}`);
+    }
+    const preferenceNote = preferenceDiffs.length
+      ? `\n\n以下偏好设置不一致，将随本次选择一并生效：\n- ${preferenceDiffs.join("\n- ")}`
+      : "";
     syncDialogOpenRef.current = true;
     setSyncDialog({
       title: "发现本地与云端数据不一致",
@@ -3728,7 +3738,7 @@ function CalendarView({
           {["日", "一", "二", "三", "四", "五", "六"].map((day) => (
             <div className="wechat-weekday" key={day}>{day}</div>
           ))}
-          <div className="calendar-months-viewport">
+          <div className="calendar-months-viewport" aria-hidden={showWeekStrip}>
               <div className="calendar-months-track">
                 {calendarMonths.map((month) => {
                   const monthDays = buildCurrentMonthCalendarDays(month.date);
@@ -3736,7 +3746,7 @@ function CalendarView({
                     <div
                       className="calendar-month-page"
                       key={`${month.date.getFullYear()}-${month.date.getMonth()}`}
-                      aria-hidden={month.offset !== 0}
+                      aria-hidden={showWeekStrip || month.offset !== 0}
                     >
                       {Array.from({ length: 6 }, (_, weekIndex) => (
                         <div className="calendar-month-week" key={weekIndex}>
@@ -3755,9 +3765,9 @@ function CalendarView({
                               <button
                                 className={["wechat-calendar-day", outsideMonth ? "muted-day" : "", today ? "today" : "", selected ? "selected" : ""].filter(Boolean).join(" ")}
                                 key={day.toISOString()}
-                                tabIndex={month.offset === 0 ? 0 : -1}
+                                tabIndex={!showWeekStrip && month.offset === 0 ? 0 : -1}
                                 onClick={() => {
-                                  if (month.offset !== 0) return;
+                                  if (showWeekStrip || month.offset !== 0) return;
                                   const nextSelected = new Date(day);
                                   nextSelected.setHours(0, 0, 0, 0);
                                   setSelectedDate(nextSelected);
@@ -3778,7 +3788,7 @@ function CalendarView({
                 })}
               </div>
           </div>
-          <div className="calendar-week-strip" role="group" aria-label="选中日期所在的一周">
+          <div className="calendar-week-strip" role="group" aria-label="选中日期所在的一周" aria-hidden={!showWeekStrip}>
             {selectedWeekDays.map((day) => {
               const dayEvents = eventsByDate.get(dateKey(day)) ?? [];
               const dayBirthdays = birthdaysByDate.get(dateKey(day)) ?? [];
@@ -3790,7 +3800,9 @@ function CalendarView({
                 <button
                   className={["wechat-calendar-day", today ? "today" : "", selected ? "selected" : ""].filter(Boolean).join(" ")}
                   key={day.toISOString()}
+                  tabIndex={showWeekStrip ? 0 : -1}
                   onClick={() => {
+                    if (!showWeekStrip) return;
                     const nextSelected = new Date(day);
                     nextSelected.setHours(0, 0, 0, 0);
                     setSelectedDate(nextSelected);
@@ -5450,7 +5462,7 @@ function buildReminderPlans(
   if (holidayReminderEnabled) {
     for (const holiday of holidays) {
       if (holiday.deleted_at || !holiday.reminder_enabled) continue;
-      for (const occurrence of upcomingHolidayOccurrences(holiday, 1, new Date(now))) {
+      for (const occurrence of upcomingHolidayOccurrences(holiday, 2, new Date(now))) {
         const at = reminderDateOnDay(occurrence.date, holiday.reminder_time || "10:00");
         if (at.getTime() <= now) continue;
         plans.push({
@@ -5461,6 +5473,7 @@ function buildReminderPlans(
           rule: "holiday",
           eventTitles: [holiday.name],
         });
+        break;
       }
     }
   }
