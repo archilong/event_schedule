@@ -1401,6 +1401,148 @@ body {
   gap: 8px;
 }
 
+/* Tags overview and editor */
+.apple-tag-overview {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.apple-tag-stat {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: 70px;
+  padding: 10px 6px;
+  border-radius: 16px;
+  border: 0.5px solid var(--line);
+  background: var(--panel);
+}
+
+.apple-tag-stat strong {
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--ink);
+}
+
+.apple-tag-stat span {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.apple-tag-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.apple-tag-search {
+  flex: 1;
+  min-width: 0;
+}
+
+.apple-tag-new-btn {
+  flex: 0 0 auto;
+  min-height: 38px;
+}
+
+@keyframes apple-tag-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.apple-tag-head-main.as-static {
+  cursor: default;
+}
+
+.apple-tag-detail-summary {
+  align-items: center;
+}
+
+.apple-tag-detail-summary > div:first-of-type {
+  flex: 1;
+  min-width: 0;
+}
+
+.apple-tag-detail-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.apple-compact-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 34px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--blue-soft);
+  color: var(--blue);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.tag-editor-color {
+  display: grid;
+  gap: 8px;
+  margin-top: 14px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.tag-editor-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.tag-editor-swatch {
+  width: 28px;
+  height: 28px;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  cursor: pointer;
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+}
+
+.tag-editor-swatch.active {
+  border-color: var(--panel);
+  box-shadow: 0 0 0 2px var(--blue);
+}
+
+.tag-editor-swatch:active {
+  transform: scale(0.94);
+}
+
+@media (max-width: 520px) {
+  .apple-tag-overview {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .apple-tag-toolbar {
+    flex-wrap: wrap;
+  }
+
+  .apple-tag-new-btn {
+    width: 100%;
+  }
+}
+
 .apple-chip {
   display: inline-flex;
   align-items: center;

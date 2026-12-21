@@ -20,6 +20,7 @@ import {
   Pencil,
   Plus,
   RotateCcw,
+  Search,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
@@ -31,6 +32,7 @@ import {
 } from "lucide-react";
 import type { ComponentType, ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { api } from "../api";
 import type { AIUsageSummary, AppUpdateInfo, AuthUser, EventItem, ModelProfile, Stats, Tag } from "../types";
 import {
@@ -38,6 +40,7 @@ import {
   getActiveImageEvents,
   resolveDefaultModel,
 } from "../utils/appHelpers";
+import { groupTags, sortTags } from "../utils/tags";
 
 export type SettingsSection =
   | null
@@ -212,17 +215,6 @@ export function SettingsModule({
       setPasswordMessage(null);
     }
   }, [activeSection, isAndroidBuild, onSectionChange]);
-
-  // Intercept Android hardware back button when viewing a parent tag's event list
-  useEffect(() => {
-    if (activeSection !== "tags" || !selectedTagParentId) return undefined;
-    const onBack = (event: Event) => {
-      event.preventDefault();
-      setSelectedTagParentId(null);
-    };
-    window.addEventListener(appBackEventName, onBack);
-    return () => window.removeEventListener(appBackEventName, onBack);
-  }, [activeSection, appBackEventName, selectedTagParentId]);
 
   const defaultModel = useMemo(() => resolveDefaultModel(models), [models]);
   const imageEvents = useMemo(() => getActiveImageEvents(events), [events]);
@@ -569,6 +561,7 @@ export function SettingsModule({
                 requestConfirm={requestConfirm}
                 renderTagEventCard={renderTagEventCard}
                 compareEventsByDeadline={compareEventsByDeadline}
+                appBackEventName={appBackEventName}
               />
             )}
 
@@ -1262,16 +1255,188 @@ function AppleReminderRow({
   );
 }
 
+type TagEditorState =
+  | { mode: "create-parent" }
+  | { mode: "create-child"; parent: Tag }
+  | { mode: "edit"; tag: Tag };
+
+function TagEditorDialog({
+  state,
+  existingTags,
+  onClose,
+  onSaved,
+  backEventName,
+}: {
+  state: TagEditorState;
+  existingTags: Tag[];
+  onClose: () => void;
+  onSaved: () => Promise<void> | void;
+  backEventName?: string;
+}) {
+  const editingTag = state.mode === "edit" ? state.tag : null;
+  const parentTag = state.mode === "create-child" ? state.parent : editingTag?.parent_id
+    ? existingTags.find((tag) => tag.id === editingTag.parent_id) ?? null
+    : null;
+  const [name, setName] = useState(editingTag?.name ?? "");
+  const [color, setColor] = useState(editingTag?.color || parentTag?.color || "#007AFF");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const nameRef = useRef<HTMLInputElement | null>(null);
+  const savingRef = useRef(saving);
+  const onCloseRef = useRef(onClose);
+  savingRef.current = saving;
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    window.setTimeout(() => nameRef.current?.focus(), 0);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !savingRef.current) onCloseRef.current();
+    };
+    const onBack = (event: Event) => {
+      if (savingRef.current) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onCloseRef.current();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    if (backEventName) window.addEventListener(backEventName, onBack, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      if (backEventName) window.removeEventListener(backEventName, onBack, true);
+    };
+  }, [backEventName]);
+
+  const save = async () => {
+    const trimmed = name.trim();
+    if (!trimmed) {
+      setError("请输入标签名称");
+      return;
+    }
+    const siblingParentId = parentTag?.id ?? null;
+    const duplicate = existingTags.some(
+      (tag) => tag.id !== editingTag?.id
+        && !tag.deleted_at
+        && (tag.parent_id ?? null) === siblingParentId
+        && tag.name.trim().toLowerCase() === trimmed.toLowerCase(),
+    );
+    if (duplicate) {
+      setError("同级标签名称已存在");
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      if (state.mode === "edit") {
+        await api.updateTag(state.tag.id, { name: trimmed, color });
+      } else {
+        await api.createTag({
+          name: trimmed,
+          color,
+          parent_id: state.mode === "create-child" ? state.parent.id : null,
+        });
+      }
+      await onSaved();
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "保存标签失败");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const title = state.mode === "create-parent"
+    ? "新建父标签"
+    : state.mode === "create-child"
+      ? `新建「${state.parent.name}」的子标签`
+      : editingTag?.parent_id
+        ? "编辑子标签"
+        : "编辑父标签";
+  const palette = ["#007AFF", "#34C759", "#FF9500", "#FF3B30", "#AF52DE", "#5AC8FA", "#FF2D55", "#8E8E93"];
+
+  return createPortal(
+    <div
+      className="app-dialog-layer"
+      role="presentation"
+      onClick={() => {
+        if (!saving) onClose();
+      }}
+    >
+      <section
+        className="app-dialog-card tag-editor-card"
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        onClick={(event) => event.stopPropagation()}
+      >
+        <button type="button" className="app-dialog-close" onClick={onClose} aria-label="关闭">
+          <X size={16} />
+        </button>
+        <div className="app-dialog-icon">
+          <TagIcon size={22} />
+        </div>
+        <h2>{title}</h2>
+        {parentTag && state.mode === "create-child" && (
+          <p>所属父标签：{parentTag.name}</p>
+        )}
+        <label className="app-dialog-input">
+          <span>标签名称</span>
+          <input
+            ref={nameRef}
+            value={name}
+            placeholder={state.mode === "create-child" ? "例如：会议、阅读" : "例如：工作、学习"}
+            onChange={(event) => setName(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") void save();
+            }}
+          />
+        </label>
+        <div className="tag-editor-color">
+          <span>标签颜色</span>
+          <div className="tag-editor-swatches">
+            {palette.map((item) => (
+              <button
+                key={item}
+                type="button"
+                className={`tag-editor-swatch${color.toLowerCase() === item.toLowerCase() ? " active" : ""}`}
+                style={{ background: item }}
+                aria-label={`选择颜色 ${item}`}
+                onClick={() => setColor(item)}
+              />
+            ))}
+            <input
+              type="color"
+              className="apple-color-input"
+              value={color}
+              title="自定义颜色"
+              onChange={(event) => setColor(event.target.value)}
+            />
+          </div>
+        </div>
+        {error && <p className="app-dialog-error">{error}</p>}
+        <div className="app-dialog-actions">
+          <button type="button" className="app-dialog-secondary" disabled={saving} onClick={onClose}>
+            取消
+          </button>
+          <button type="button" className="app-dialog-primary" disabled={saving || !name.trim()} onClick={() => void save()}>
+            {saving ? "保存中..." : "保存"}
+          </button>
+        </div>
+      </section>
+    </div>,
+    document.body,
+  );
+}
+
 function AppleTagsSubpage({
   tags,
   events,
-  tagMap,
   selectedParentId,
   onSelectParentId,
   refresh,
   requestConfirm,
   renderTagEventCard,
   compareEventsByDeadline,
+  appBackEventName,
 }: {
   tags: Tag[];
   events: EventItem[];
@@ -1282,27 +1447,28 @@ function AppleTagsSubpage({
   requestConfirm: (action: SettingsConfirmAction) => void;
   renderTagEventCard: (event: EventItem) => ReactNode;
   compareEventsByDeadline: (left: EventItem, right: EventItem) => number;
+  appBackEventName?: string;
 }) {
-  const [parentName, setParentName] = useState("");
-  const [parentColor, setParentColor] = useState("#007AFF");
-  const [addingChildParentId, setAddingChildParentId] = useState<string | null>(null);
-  const [childName, setChildName] = useState("");
-  const [childColor, setChildColor] = useState("#007AFF");
-  const [editingTagId, setEditingTagId] = useState<string | null>(null);
-  const [editName, setEditName] = useState("");
-  const [editColor, setEditColor] = useState("#007AFF");
-  const [saving, setSaving] = useState(false);
+  const [editor, setEditor] = useState<TagEditorState | null>(null);
+  const [searchQuery, setSearchQuery] = useState("");
   const [message, setMessage] = useState<string | null>(null);
 
-  const parents = useMemo(() => tags.filter((tag) => !tag.parent_id), [tags]);
-  const childrenByParent = useMemo(() => {
-    const map = new Map<string, Tag[]>();
-    for (const tag of tags) {
-      if (!tag.parent_id) continue;
-      map.set(tag.parent_id, [...(map.get(tag.parent_id) ?? []), tag]);
-    }
-    return map;
-  }, [tags]);
+  useEffect(() => {
+    if (!selectedParentId || editor || !appBackEventName) return undefined;
+    const onBack = (event: Event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      onSelectParentId(null);
+    };
+    window.addEventListener(appBackEventName, onBack, true);
+    return () => window.removeEventListener(appBackEventName, onBack, true);
+  }, [appBackEventName, editor, onSelectParentId, selectedParentId]);
+
+  const activeTags = useMemo(
+    () => sortTags(tags.filter((tag) => !tag.deleted_at)),
+    [tags],
+  );
+  const { parents, childrenByParent, orphanChildren } = useMemo(() => groupTags(activeTags), [activeTags]);
 
   const visibleEvents = useMemo(
     () => events.filter((event) => event.status !== "trashed"),
@@ -1319,86 +1485,40 @@ function AppleTagsSubpage({
   }, [visibleEvents]);
 
   const eventsForParent = (parent: Tag) => {
-    const childIds = new Set((childrenByParent.get(parent.id) ?? []).map((c) => c.id));
+    const childIds = new Set((childrenByParent.get(parent.id) ?? []).map((child) => child.id));
     return visibleEvents
       .filter((event) => event.tag_id === parent.id || Boolean(event.tag_id && childIds.has(event.tag_id)))
       .sort(compareEventsByDeadline);
   };
 
-  const selectedParent = selectedParentId ? tags.find((t) => t.id === selectedParentId) ?? null : null;
+  const selectedParent = selectedParentId
+    ? activeTags.find((tag) => tag.id === selectedParentId) ?? null
+    : null;
 
-  const createParent = async () => {
-    if (!parentName.trim()) {
-      setMessage("请输入父标签名称");
-      return;
-    }
-    setSaving(true);
-    setMessage(null);
-    try {
-      await api.createTag({ name: parentName.trim(), color: parentColor, parent_id: null });
-      setParentName("");
-      await refresh();
-    } catch (err) {
-      setMessage(err instanceof Error ? err.message : "创建标签失败");
-    } finally {
-      setSaving(false);
-    }
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const filteredParents = useMemo(() => {
+    if (!normalizedQuery) return parents;
+    return parents.filter((parent) => {
+      if (parent.name.toLowerCase().includes(normalizedQuery)) return true;
+      return (childrenByParent.get(parent.id) ?? []).some((child) => child.name.toLowerCase().includes(normalizedQuery));
+    });
+  }, [childrenByParent, normalizedQuery, parents]);
+
+  const visibleChildren = (parent: Tag) => {
+    const children = childrenByParent.get(parent.id) ?? [];
+    if (!normalizedQuery || parent.name.toLowerCase().includes(normalizedQuery)) return children;
+    return children.filter((child) => child.name.toLowerCase().includes(normalizedQuery));
   };
 
-  const createChild = async (parent: Tag) => {
-    if (!childName.trim()) {
-      setMessage("请输入子标签名称");
-      return;
-    }
-    setSaving(true);
-    setMessage(null);
-    try {
-      await api.createTag({
-        name: childName.trim(),
-        color: childColor || parent.color,
-        parent_id: parent.id,
-      });
-      setChildName("");
-      setAddingChildParentId(null);
-      await refresh();
-    } catch (err) {
-      setMessage(err instanceof Error ? err.message : "创建子标签失败");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const startEdit = (tag: Tag) => {
-    setEditingTagId(tag.id);
-    setEditName(tag.name);
-    setEditColor(tag.color || "#007AFF");
-    setMessage(null);
-  };
-
-  const saveEdit = async (tag: Tag) => {
-    if (!editName.trim()) {
-      setMessage("标签名称不能为空");
-      return;
-    }
-    setSaving(true);
-    setMessage(null);
-    try {
-      await api.updateTag(tag.id, { name: editName.trim(), color: editColor });
-      setEditingTagId(null);
-      await refresh();
-    } catch (err) {
-      setMessage(err instanceof Error ? err.message : "更新标签失败");
-    } finally {
-      setSaving(false);
-    }
-  };
+  const childCount = activeTags.filter((tag) => tag.parent_id).length;
+  const taggedEventCount = visibleEvents.filter((event) => Boolean(event.tag_id)).length;
 
   const confirmDeleteTag = (tag: Tag) => {
     const isParent = !tag.parent_id;
-    const childCount = isParent ? (childrenByParent.get(tag.id)?.length ?? 0) : 0;
+    const childCountForTag = isParent ? (childrenByParent.get(tag.id)?.length ?? 0) : 0;
     const affectedEvents = isParent ? eventsForParent(tag).length : (countByTag.get(tag.id) ?? 0);
     const details = [
-      childCount > 0 ? `包含 ${childCount} 个子标签` : "",
+      childCountForTag > 0 ? `包含 ${childCountForTag} 个子标签` : "",
       affectedEvents > 0 ? `关联 ${affectedEvents} 条事件（删除后事件保留为未分类）` : "",
     ]
       .filter(Boolean)
@@ -1431,6 +1551,24 @@ function AppleTagsSubpage({
               {children.length} 个子标签 · {parentEvents.length} 条事件
             </span>
           </div>
+          <div className="apple-tag-detail-actions">
+            <button
+              type="button"
+              className="apple-compact-secondary"
+              onClick={() => setEditor({ mode: "create-child", parent: selectedParent })}
+            >
+              <Plus size={15} />
+              <span>子标签</span>
+            </button>
+            <button
+              type="button"
+              className="apple-icon-btn"
+              title="编辑标签"
+              onClick={() => setEditor({ mode: "edit", tag: selectedParent })}
+            >
+              <Pencil size={15} />
+            </button>
+          </div>
         </div>
         {children.length > 0 && (
           <div className="apple-chip-row">
@@ -1454,238 +1592,210 @@ function AppleTagsSubpage({
             </div>
           )}
         </div>
+        {editor && (
+          <TagEditorDialog
+            state={editor}
+            existingTags={activeTags}
+            onClose={() => setEditor(null)}
+            onSaved={refresh}
+            backEventName={appBackEventName}
+          />
+        )}
       </div>
     );
   }
 
   return (
     <div className="apple-subpage-stack">
-      <div className="apple-group-section">
-        <span className="apple-group-label">新建父标签</span>
-        <div className="apple-group-card apple-tag-create-bar">
-          <input
-            type="color"
-            className="apple-color-input"
-            value={parentColor}
-            onChange={(e) => setParentColor(e.target.value)}
-            title="选择标签颜色"
-          />
-          <input
-            className="apple-inline-input"
-            placeholder="输入父标签名称，例如：工作、学习"
-            value={parentName}
-            onChange={(e) => setParentName(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") void createParent();
-            }}
-          />
-          <button
-            type="button"
-            className="apple-compact-primary"
-            disabled={saving || !parentName.trim()}
-            onClick={() => void createParent()}
-          >
-            <Plus size={16} />
-            <span>添加</span>
-          </button>
+      <div className="apple-tag-overview">
+        <div className="apple-tag-stat">
+          <strong>{activeTags.length}</strong>
+          <span>全部标签</span>
         </div>
-        {message && <p className="apple-field-error">{message}</p>}
+        <div className="apple-tag-stat">
+          <strong>{parents.length}</strong>
+          <span>父标签</span>
+        </div>
+        <div className="apple-tag-stat">
+          <strong>{childCount}</strong>
+          <span>子标签</span>
+        </div>
+        <div className="apple-tag-stat">
+          <strong>{taggedEventCount}</strong>
+          <span>已分类事件</span>
+        </div>
       </div>
 
+      <div className="apple-tag-toolbar">
+        <label className="apple-search-pill apple-tag-search">
+          <Search size={16} />
+          <input
+            value={searchQuery}
+            placeholder="搜索父标签或子标签"
+            onChange={(event) => setSearchQuery(event.target.value)}
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              className="apple-search-clear"
+              aria-label="清空搜索"
+              onClick={() => setSearchQuery("")}
+            >
+              ×
+            </button>
+          )}
+        </label>
+        <button
+          type="button"
+          className="apple-compact-primary apple-tag-new-btn"
+          onClick={() => setEditor({ mode: "create-parent" })}
+        >
+          <Plus size={16} />
+          <span>新建标签</span>
+        </button>
+      </div>
+
+      {message && <p className="apple-field-error">{message}</p>}
+
       <div className="apple-group-section">
-        <span className="apple-group-label">已有标签（{parents.length}）</span>
+        <span className="apple-group-label">
+          已有标签（{parents.length}）{normalizedQuery ? ` · 匹配 ${filteredParents.length}` : ""}
+        </span>
         <div className="apple-tag-groups">
-          {parents.map((parent) => {
-            const children = childrenByParent.get(parent.id) ?? [];
+          {filteredParents.map((parent) => {
+            const children = visibleChildren(parent);
+            const allChildren = childrenByParent.get(parent.id) ?? [];
             const parentEvents = eventsForParent(parent);
-            const isEditingParent = editingTagId === parent.id;
-            const isAddingChild = addingChildParentId === parent.id;
+            const queryMatchesParent = Boolean(normalizedQuery) && parent.name.toLowerCase().includes(normalizedQuery);
+            const showChildren = queryMatchesParent ? allChildren : children;
 
             return (
               <div className="apple-group-card apple-tag-card" key={parent.id}>
-                {isEditingParent ? (
-                  <div className="apple-tag-edit-row">
-                    <input
-                      type="color"
-                      className="apple-color-input"
-                      value={editColor}
-                      onChange={(e) => setEditColor(e.target.value)}
-                    />
-                    <input
-                      className="apple-inline-input"
-                      value={editName}
-                      onChange={(e) => setEditName(e.target.value)}
-                      autoFocus
-                    />
+                <div className="apple-tag-card-head">
+                  <button
+                    type="button"
+                    className="apple-tag-head-main"
+                    onClick={() => onSelectParentId(parent.id)}
+                  >
+                    <span className="apple-tag-swatch" style={{ background: parent.color }} />
+                    <div className="apple-row-text">
+                      <span className="apple-row-title">{parent.name}</span>
+                      <small className="apple-row-sub">
+                        {allChildren.length} 个子标签 · {parentEvents.length} 条事件
+                      </small>
+                    </div>
+                  </button>
+                  <div className="apple-tag-head-actions">
                     <button
                       type="button"
-                      className="apple-icon-btn ok"
-                      title="保存"
-                      disabled={saving}
-                      onClick={() => void saveEdit(parent)}
+                      className="apple-icon-btn"
+                      title="添加子标签"
+                      onClick={() => setEditor({ mode: "create-child", parent })}
                     >
-                      <Check size={16} />
+                      <Plus size={16} />
                     </button>
                     <button
                       type="button"
                       className="apple-icon-btn"
-                      title="取消"
-                      onClick={() => setEditingTagId(null)}
+                      title="编辑父标签"
+                      onClick={() => setEditor({ mode: "edit", tag: parent })}
                     >
-                      <X size={16} />
+                      <Pencil size={15} />
                     </button>
-                  </div>
-                ) : (
-                  <div className="apple-tag-card-head">
                     <button
                       type="button"
-                      className="apple-tag-head-main"
-                      onClick={() => onSelectParentId(parent.id)}
+                      className="apple-icon-btn danger"
+                      title="删除父标签"
+                      onClick={() => confirmDeleteTag(parent)}
                     >
-                      <span className="apple-tag-swatch" style={{ background: parent.color }} />
-                      <div className="apple-row-text">
-                        <span className="apple-row-title">{parent.name}</span>
-                        <small className="apple-row-sub">
-                          {children.length} 个子标签 · {parentEvents.length} 条事件
-                        </small>
-                      </div>
-                    </button>
-                    <div className="apple-tag-head-actions">
-                      <button
-                        type="button"
-                        className="apple-icon-btn"
-                        title="添加子标签"
-                        onClick={() => {
-                          setAddingChildParentId(isAddingChild ? null : parent.id);
-                          setChildColor(parent.color);
-                          setChildName("");
-                        }}
-                      >
-                        <Plus size={16} />
-                      </button>
-                      <button
-                        type="button"
-                        className="apple-icon-btn"
-                        title="编辑父标签"
-                        onClick={() => startEdit(parent)}
-                      >
-                        <Pencil size={15} />
-                      </button>
-                      <button
-                        type="button"
-                        className="apple-icon-btn danger"
-                        title="删除父标签"
-                        onClick={() => confirmDeleteTag(parent)}
-                      >
-                        <Trash2 size={15} />
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {isAddingChild && (
-                  <div className="apple-tag-edit-row child-create">
-                    <input
-                      type="color"
-                      className="apple-color-input"
-                      value={childColor}
-                      onChange={(e) => setChildColor(e.target.value)}
-                    />
-                    <input
-                      className="apple-inline-input"
-                      placeholder={`添加「${parent.name}」的子标签`}
-                      value={childName}
-                      onChange={(e) => setChildName(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") void createChild(parent);
-                      }}
-                      autoFocus
-                    />
-                    <button
-                      type="button"
-                      className="apple-compact-primary"
-                      disabled={saving || !childName.trim()}
-                      onClick={() => void createChild(parent)}
-                    >
-                      添加
+                      <Trash2 size={15} />
                     </button>
                   </div>
-                )}
+                </div>
 
-                {children.length > 0 && (
+                {showChildren.length > 0 && (
                   <div className="apple-child-tag-list">
-                    {children.map((child) =>
-                      editingTagId === child.id ? (
-                        <div className="apple-tag-edit-row inline-child" key={child.id}>
-                          <input
-                            type="color"
-                            className="apple-color-input"
-                            value={editColor}
-                            onChange={(e) => setEditColor(e.target.value)}
-                          />
-                          <input
-                            className="apple-inline-input"
-                            value={editName}
-                            onChange={(e) => setEditName(e.target.value)}
-                            autoFocus
-                          />
-                          <button
-                            type="button"
-                            className="apple-icon-btn ok"
-                            disabled={saving}
-                            onClick={() => void saveEdit(child)}
-                          >
-                            <Check size={15} />
-                          </button>
-                          <button
-                            type="button"
-                            className="apple-icon-btn"
-                            onClick={() => setEditingTagId(null)}
-                          >
-                            <X size={15} />
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="apple-child-chip" key={child.id}>
-                          <span className="tag-dot" style={{ background: child.color || parent.color }} />
-                          <span>
-                            {child.name} · {countByTag.get(child.id) ?? 0}
-                          </span>
-                          <button
-                            type="button"
-                            className="apple-chip-action"
-                            title="编辑子标签"
-                            onClick={() => startEdit(child)}
-                          >
-                            <Pencil size={12} />
-                          </button>
-                          <button
-                            type="button"
-                            className="apple-chip-action danger"
-                            title="删除子标签"
-                            onClick={() => confirmDeleteTag(child)}
-                          >
-                            <Trash2 size={12} />
-                          </button>
-                        </div>
-                      ),
-                    )}
+                    {showChildren.map((child) => (
+                      <div className="apple-child-chip" key={child.id}>
+                        <span className="tag-dot" style={{ background: child.color || parent.color }} />
+                        <span>
+                          {child.name} · {countByTag.get(child.id) ?? 0}
+                        </span>
+                        <button
+                          type="button"
+                          className="apple-chip-action"
+                          title="编辑子标签"
+                          onClick={() => setEditor({ mode: "edit", tag: child })}
+                        >
+                          <Pencil size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          className="apple-chip-action danger"
+                          title="删除子标签"
+                          onClick={() => confirmDeleteTag(child)}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>
             );
           })}
-          {!parents.length && (
+
+          {orphanChildren.map((child) => (
+            <div className="apple-group-card apple-tag-card" key={child.id}>
+              <div className="apple-tag-card-head">
+                <div className="apple-tag-head-main as-static">
+                  <span className="apple-tag-swatch" style={{ background: child.color }} />
+                  <div className="apple-row-text">
+                    <span className="apple-row-title">{child.name}</span>
+                    <small className="apple-row-sub">未分组子标签 · {countByTag.get(child.id) ?? 0} 条事件</small>
+                  </div>
+                </div>
+                <div className="apple-tag-head-actions">
+                  <button
+                    type="button"
+                    className="apple-icon-btn"
+                    title="编辑标签"
+                    onClick={() => setEditor({ mode: "edit", tag: child })}
+                  >
+                    <Pencil size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    className="apple-icon-btn danger"
+                    title="删除标签"
+                    onClick={() => confirmDeleteTag(child)}
+                  >
+                    <Trash2 size={15} />
+                  </button>
+                </div>
+              </div>
+            </div>
+          ))}
+
+          {!filteredParents.length && !orphanChildren.length && (
             <div className="empty-state apple-empty">
               <TagIcon size={30} />
-              <strong>暂无标签</strong>
-              <p>先在上方添加一个父标签来分类你的事件。</p>
+              <strong>{normalizedQuery ? "没有匹配的标签" : "暂无标签"}</strong>
+              <p>{normalizedQuery ? "换个关键词试试，或清空搜索查看全部标签。" : "点击“新建标签”创建第一个父标签来分类事件。"}</p>
             </div>
           )}
         </div>
       </div>
-      {/* Keep tagMap reference valid for downstream consumers */}
-      <span className="sr-only">{tagMap.size}</span>
+
+      {editor && (
+        <TagEditorDialog
+          state={editor}
+          existingTags={activeTags}
+          onClose={() => setEditor(null)}
+          onSaved={refresh}
+          backEventName={appBackEventName}
+        />
+      )}
     </div>
   );
 }

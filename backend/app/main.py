@@ -28,7 +28,7 @@ from app.db import (
     run_in_session_thread,
 )
 from app.model_capabilities import normalize_model_capabilities, supports_native_vision
-from app.models import AIQuotaPeriod, AIQuotaReservation, AIUsageLog, AdminSession, AuthSession, Anniversary, Birthday, ButlerChange, ButlerConversation, ButlerGeneratedFile, ButlerMessage, ButlerTurn, Event, EventStatus, ExtractionJob, ExtractionMethod, FreeModelConfig, KnowledgeCard, KnowledgeChunk, ModelProfile, Note, NoteAsset, NoteRevision, Priority, Source, SourceType, Tag, User, new_id, utc_now
+from app.models import AIQuotaPeriod, AIQuotaReservation, AIUsageLog, AdminSession, AuthSession, Anniversary, Birthday, ButlerChange, ButlerConversation, ButlerGeneratedFile, ButlerMessage, ButlerTurn, Event, EventStatus, ExtractionJob, ExtractionMethod, FreeModelConfig, Holiday, KnowledgeCard, KnowledgeChunk, ModelProfile, Note, NoteAsset, NoteRevision, Priority, Source, SourceType, Tag, User, new_id, utc_now
 from app.schemas import (
     AIUsageClearRead,
     AIUsageSummaryRead,
@@ -70,6 +70,9 @@ from app.schemas import (
     EventUpdate,
     ExtractResponse,
     ExtractTextRequest,
+    HolidayCreate,
+    HolidayRead,
+    HolidayUpdate,
     KnowledgeCardRead,
     KnowledgeOverviewRead,
     KnowledgeSearchRead,
@@ -95,7 +98,7 @@ from app.schemas import (
     UserPreferencesRead,
     UserPreferencesUpdate,
 )
-from app.seed import normalize_free_model_defaults, seed_defaults, seed_user_workspace, sync_free_models_for_all_users
+from app.seed import ensure_builtin_holidays, normalize_free_model_defaults, seed_defaults, seed_user_workspace, sync_free_models_for_all_users
 from app.serializers import read_event, read_free_model, read_profile, read_source, read_tag
 from app.services.ai import extract_events_from_image_with_profile, extract_events_with_profile, get_default_profile, get_vision_profile, rule_based_extract, transcribe_audio_with_llm
 from app.services.ai_usage import clear_ai_usage_logs, get_ai_usage_summary
@@ -157,7 +160,7 @@ def _optional_regex(value: str) -> str | None:
     stripped = value.strip()
     return stripped or None
 
-app = FastAPI(title="事件管家 API", version="0.0.37")
+app = FastAPI(title="事件管家 API", version="0.0.38")
 
 app.add_middleware(
     CORSMiddleware,
@@ -398,7 +401,11 @@ def me(user: CurrentUser) -> AuthUserRead:
 
 @app.get("/settings/preferences", response_model=UserPreferencesRead)
 def get_user_preferences(user: CurrentUser) -> UserPreferencesRead:
-    return UserPreferencesRead(knowledge_auto_refine=bool(user.knowledge_auto_refine))
+    return UserPreferencesRead(
+        knowledge_auto_refine=bool(user.knowledge_auto_refine),
+        holiday_reminder_enabled=bool(user.holiday_reminder_enabled),
+        holiday_calendar_enabled=bool(user.holiday_calendar_enabled),
+    )
 
 
 @app.patch("/settings/preferences", response_model=UserPreferencesRead)
@@ -407,11 +414,20 @@ def update_user_preferences(
     session: SessionDep,
     user: CurrentUser,
 ) -> UserPreferencesRead:
-    user.knowledge_auto_refine = payload.knowledge_auto_refine
+    if payload.knowledge_auto_refine is not None:
+        user.knowledge_auto_refine = payload.knowledge_auto_refine
+    if payload.holiday_reminder_enabled is not None:
+        user.holiday_reminder_enabled = payload.holiday_reminder_enabled
+    if payload.holiday_calendar_enabled is not None:
+        user.holiday_calendar_enabled = payload.holiday_calendar_enabled
     user.updated_at = utc_now()
     session.add(user)
     session.commit()
-    return UserPreferencesRead(knowledge_auto_refine=bool(user.knowledge_auto_refine))
+    return UserPreferencesRead(
+        knowledge_auto_refine=bool(user.knowledge_auto_refine),
+        holiday_reminder_enabled=bool(user.holiday_reminder_enabled),
+        holiday_calendar_enabled=bool(user.holiday_calendar_enabled),
+    )
 
 
 @app.get("/ai-usage/summary", response_model=AIUsageSummaryRead)
@@ -2866,7 +2882,7 @@ def admin_backup_now(admin: CurrentAdmin) -> dict[str, object]:
 
 @app.get("/tags", response_model=list[TagRead])
 def list_tags(session: SessionDep, user: CurrentUser) -> list[TagRead]:
-    tags = session.exec(select(Tag).where(Tag.user_id == user.id).order_by(Tag.parent_id, Tag.created_at)).all()
+    tags = session.exec(select(Tag).where(Tag.user_id == user.id).order_by(Tag.created_at, Tag.name, Tag.id)).all()
     return [read_tag(tag) for tag in tags]
 
 
@@ -3102,7 +3118,7 @@ def update_event(event_id: str, payload: EventUpdate, session: SessionDep, user:
         effective_reminder_enabled
         and effective_reminder_at is not None
         and effective_deadline_at is not None
-        and effective_reminder_at > effective_deadline_at
+        and ensure_aware(effective_reminder_at) > ensure_aware(effective_deadline_at)
     ):
         raise HTTPException(status_code=422, detail="提醒时间不能晚于截止时间")
     if "tag_id" in data and data["tag_id"]:
@@ -3172,9 +3188,12 @@ def stats(session: SessionDep, user: CurrentUser) -> StatsRead:
 
 @app.get("/bootstrap", response_model=BootstrapRead)
 def bootstrap(session: SessionDep, user: CurrentUser) -> BootstrapRead:
+    ensure_builtin_holidays(session, user)
+    if session.new or session.dirty:
+        session.commit()
     events = list(session.exec(select(Event).where(Event.user_id == user.id)).all())
     events.sort(key=lambda event: (-urgency_for(event)[1], ensure_aware(event.deadline_at)))
-    tags = session.exec(select(Tag).where(Tag.user_id == user.id).order_by(Tag.created_at)).all()
+    tags = session.exec(select(Tag).where(Tag.user_id == user.id).order_by(Tag.created_at, Tag.name, Tag.id)).all()
     profiles = session.exec(select(ModelProfile).where(ModelProfile.user_id == user.id).order_by(ModelProfile.created_at)).all()
     birthdays = session.exec(
         select(Birthday)
@@ -3186,12 +3205,18 @@ def bootstrap(session: SessionDep, user: CurrentUser) -> BootstrapRead:
         .where(Anniversary.user_id == user.id)
         .order_by(col(Anniversary.anniversary_month), col(Anniversary.anniversary_day), col(Anniversary.name))
     ).all()
+    holidays = session.exec(
+        select(Holiday)
+        .where(Holiday.user_id == user.id, Holiday.deleted_at == None)  # noqa: E711
+        .order_by(col(Holiday.month), col(Holiday.day), col(Holiday.name))
+    ).all()
     return BootstrapRead(
         events=_read_events_with_sources(events, session),
         tags=[read_tag(tag) for tag in tags],
         models=[read_profile(profile) for profile in profiles],
         birthdays=[_birthday_read(item) for item in birthdays],
         anniversaries=[_anniversary_read(item) for item in anniversaries],
+        holidays=[_holiday_read(item) for item in holidays],
         stats=_build_stats(events),
     )
 
@@ -3201,11 +3226,11 @@ def _snapshot_event_dict(event: Event, source_type: SourceType | None = None) ->
     return {
         "id": event.id,
         "title": event.title,
-        "issued_at": event.issued_at.isoformat(),
-        "deadline_at": event.deadline_at.isoformat(),
-        "start_at": event.start_at.isoformat() if event.start_at else None,
+        "issued_at": ensure_aware(event.issued_at).isoformat(),
+        "deadline_at": ensure_aware(event.deadline_at).isoformat(),
+        "start_at": ensure_aware(event.start_at).isoformat() if event.start_at else None,
         "reminder_enabled": bool(event.reminder_enabled),
-        "reminder_at": event.reminder_at.isoformat() if event.reminder_at else None,
+        "reminder_at": ensure_aware(event.reminder_at).isoformat() if event.reminder_at else None,
         "status": str(event.status.value if hasattr(event.status, "value") else event.status),
         "priority": str(event.priority.value if hasattr(event.priority, "value") else event.priority),
         "tag_id": event.tag_id,
@@ -3220,8 +3245,8 @@ def _snapshot_event_dict(event: Event, source_type: SourceType | None = None) ->
         "notes": event.notes,
         "note_images": loads_json(event.note_images_json, []),
         "timezone": event.timezone,
-        "created_at": event.created_at.isoformat(),
-        "updated_at": event.updated_at.isoformat(),
+        "created_at": ensure_aware(event.created_at).isoformat(),
+        "updated_at": ensure_aware(event.updated_at).isoformat(),
         "remaining_seconds": remaining_seconds(event),
         "urgency_level": urgency_level,
         "urgency_score": urgency_score,
@@ -3230,6 +3255,9 @@ def _snapshot_event_dict(event: Event, source_type: SourceType | None = None) ->
 
 @app.get("/sync/snapshot", response_model=SyncSnapshotRead)
 def get_sync_snapshot(session: SessionDep, user: CurrentUser) -> SyncSnapshotRead:
+    ensure_builtin_holidays(session, user)
+    if session.new or session.dirty:
+        session.commit()
     events = session.exec(select(Event).where(Event.user_id == user.id)).all()
     source_ids = {event.source_id for event in events if event.source_id}
     source_types: dict[str, SourceType] = {}
@@ -3238,9 +3266,16 @@ def get_sync_snapshot(session: SessionDep, user: CurrentUser) -> SyncSnapshotRea
             select(Source).where(Source.user_id == user.id, col(Source.id).in_(list(source_ids)))
         ).all()
         source_types = {source.id: source.type for source in rows}
-    tags = session.exec(select(Tag).where(Tag.user_id == user.id)).all()
+    tags = session.exec(
+        select(Tag).where(Tag.user_id == user.id).order_by(Tag.created_at, Tag.name, Tag.id)
+    ).all()
     birthdays = session.exec(select(Birthday).where(Birthday.user_id == user.id)).all()
     anniversaries = session.exec(select(Anniversary).where(Anniversary.user_id == user.id)).all()
+    holidays = session.exec(
+        select(Holiday)
+        .where(Holiday.user_id == user.id)
+        .order_by(col(Holiday.month), col(Holiday.day), col(Holiday.name))
+    ).all()
     notes = session.exec(select(Note).where(Note.user_id == user.id, Note.deleted_at == None)).all()  # noqa: E711
     card_by_note: dict[str, KnowledgeCard] = {}
     if notes:
@@ -3259,16 +3294,21 @@ def get_sync_snapshot(session: SessionDep, user: CurrentUser) -> SyncSnapshotRea
                 "name": item.name,
                 "color": item.color,
                 "parent_id": item.parent_id,
-                "deleted_at": item.deleted_at.isoformat() if item.deleted_at else None,
-                "created_at": item.created_at.isoformat(),
-                "updated_at": item.updated_at.isoformat(),
+                "deleted_at": ensure_aware(item.deleted_at).isoformat() if item.deleted_at else None,
+                "created_at": ensure_aware(item.created_at).isoformat(),
+                "updated_at": ensure_aware(item.updated_at).isoformat(),
             }
             for item in tags
         ],
         birthdays=[_birthday_read(item).model_dump(mode="json") for item in birthdays],
         anniversaries=[_anniversary_read(item).model_dump(mode="json") for item in anniversaries],
+        holidays=[_holiday_read(item).model_dump(mode="json") for item in holidays],
         notes=[read_note(item, card_by_note.get(item.id)).model_dump(mode="json") for item in notes],
-        preferences={"knowledge_auto_refine": bool(user.knowledge_auto_refine)},
+        preferences={
+            "knowledge_auto_refine": bool(user.knowledge_auto_refine),
+            "holiday_reminder_enabled": bool(user.holiday_reminder_enabled),
+            "holiday_calendar_enabled": bool(user.holiday_calendar_enabled),
+        },
     )
 
 
@@ -3312,6 +3352,7 @@ def put_sync_snapshot(
     session.exec(sql_delete(Event).where(Event.user_id == user.id))
     session.exec(sql_delete(Birthday).where(Birthday.user_id == user.id))
     session.exec(sql_delete(Anniversary).where(Anniversary.user_id == user.id))
+    session.exec(sql_delete(Holiday).where(Holiday.user_id == user.id))
     session.exec(sql_delete(Tag).where(Tag.user_id == user.id))
 
     tag_ids = {
@@ -3331,6 +3372,14 @@ def put_sync_snapshot(
 
     if "knowledge_auto_refine" in payload.preferences:
         user.knowledge_auto_refine = bool(payload.preferences["knowledge_auto_refine"])
+        user.updated_at = utc_now()
+        session.add(user)
+    if "holiday_reminder_enabled" in payload.preferences:
+        user.holiday_reminder_enabled = bool(payload.preferences["holiday_reminder_enabled"])
+        user.updated_at = utc_now()
+        session.add(user)
+    if "holiday_calendar_enabled" in payload.preferences:
+        user.holiday_calendar_enabled = bool(payload.preferences["holiday_calendar_enabled"])
         user.updated_at = utc_now()
         session.add(user)
 
@@ -3466,7 +3515,39 @@ def put_sync_snapshot(
             created_at=_parse_snapshot_datetime(item.get("created_at")) or utc_now(),
             updated_at=_parse_snapshot_datetime(item.get("updated_at")) or utc_now(),
         ))
+    for item in payload.holidays:
+        if not item.get("id") or not item.get("name"):
+            continue
+        calendar_type = "lunar" if item.get("calendar_type") == "lunar" else "solar"
+        holiday_month = int(item.get("month") or 1)
+        holiday_day = int(item.get("day") or 1)
+        if not (1 <= holiday_month <= 12 and 1 <= holiday_day <= (30 if calendar_type == "lunar" else 31)):
+            continue
+        if calendar_type == "solar" and holiday_month in (2, 4, 6, 9, 11):
+            if holiday_day > (29 if holiday_month == 2 else 30):
+                continue
+        reminder_time = str(item.get("reminder_time") or "10:00")[:5]
+        if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", reminder_time):
+            reminder_time = "10:00"
+        session.add(Holiday(
+            id=str(item["id"])[:64],
+            user_id=user.id,
+            name=str(item["name"])[:80],
+            calendar_type=calendar_type,
+            month=holiday_month,
+            day=holiday_day,
+            is_leap_month=bool(item.get("is_leap_month")) if calendar_type == "lunar" else False,
+            builtin_key=str(item["builtin_key"])[:64] if item.get("builtin_key") else None,
+            reminder_enabled=bool(item.get("reminder_enabled", True)),
+            reminder_time=reminder_time,
+            show_on_calendar=bool(item.get("show_on_calendar", True)),
+            notes=str(item.get("notes") or "")[:2000],
+            deleted_at=_parse_snapshot_datetime(item.get("deleted_at")),
+            created_at=_parse_snapshot_datetime(item.get("created_at")) or utc_now(),
+            updated_at=_parse_snapshot_datetime(item.get("updated_at")) or utc_now(),
+        ))
     session.flush()
+    ensure_builtin_holidays(session, user)
     for item in payload.notes:
         if not item.get("id"):
             continue
@@ -3501,6 +3582,7 @@ def put_sync_snapshot(
         "tags": len(payload.tags),
         "birthdays": len(payload.birthdays),
         "anniversaries": len(payload.anniversaries),
+        "holidays": len(payload.holidays),
         "notes": len(payload.notes),
     }
 
@@ -3608,6 +3690,44 @@ def _anniversary_read(item: Anniversary) -> AnniversaryRead:
         created_at=ensure_aware(item.created_at),
         updated_at=ensure_aware(item.updated_at),
     )
+
+
+def _holiday_read(item: Holiday) -> HolidayRead:
+    return HolidayRead(
+        id=item.id,
+        name=item.name,
+        calendar_type="lunar" if item.calendar_type == "lunar" else "solar",
+        month=item.month,
+        day=item.day,
+        is_leap_month=bool(item.is_leap_month),
+        builtin_key=item.builtin_key,
+        reminder_enabled=bool(item.reminder_enabled),
+        reminder_time=item.reminder_time or "10:00",
+        show_on_calendar=bool(item.show_on_calendar),
+        notes=item.notes or "",
+        deleted_at=ensure_aware(item.deleted_at) if item.deleted_at else None,
+        created_at=ensure_aware(item.created_at),
+        updated_at=ensure_aware(item.updated_at),
+    )
+
+
+def _validate_holiday_fields(
+    calendar_type: str,
+    month: int,
+    day: int,
+    reminder_time: str,
+) -> str:
+    max_day = 31 if calendar_type == "solar" else 30
+    if month < 1 or month > 12 or day < 1 or day > max_day:
+        raise HTTPException(status_code=422, detail="节日日期无效")
+    if calendar_type == "solar" and month in (2, 4, 6, 9, 11):
+        max_day = 29 if month == 2 else 30
+        if day > max_day:
+            raise HTTPException(status_code=422, detail="阳历节日日期无效")
+    cleaned_time = (reminder_time or "10:00").strip()
+    if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", cleaned_time):
+        raise HTTPException(status_code=422, detail="提醒时间格式应为 HH:MM")
+    return cleaned_time
 
 
 def _validate_anniversary_fields(
@@ -3842,6 +3962,125 @@ def delete_anniversary(anniversary_id: str, session: SessionDep, user: CurrentUs
     session.delete(item)
     session.commit()
     return {"status": "deleted"}
+
+
+@app.get("/holidays", response_model=list[HolidayRead])
+def list_holidays(session: SessionDep, user: CurrentUser) -> list[HolidayRead]:
+    ensure_builtin_holidays(session, user)
+    if session.new or session.dirty:
+        session.commit()
+    items = session.exec(
+        select(Holiday)
+        .where(Holiday.user_id == user.id)
+        .order_by(col(Holiday.month), col(Holiday.day), col(Holiday.name))
+    ).all()
+    return [_holiday_read(item) for item in items]
+
+
+@app.post("/holidays", response_model=HolidayRead)
+def create_holiday(
+    payload: HolidayCreate,
+    session: SessionDep,
+    user: CurrentUser,
+) -> HolidayRead:
+    name = payload.name.strip()[:80]
+    if not name:
+        raise HTTPException(status_code=422, detail="请填写节日名称")
+    reminder_time = _validate_holiday_fields(
+        payload.calendar_type,
+        payload.month,
+        payload.day,
+        payload.reminder_time,
+    )
+    if payload.id:
+        existing = session.get(Holiday, payload.id)
+        if existing:
+            if existing.user_id != user.id:
+                raise HTTPException(status_code=409, detail="节日 ID 已被其他账户使用")
+            return _holiday_read(existing)
+    item = Holiday(
+        **({"id": payload.id} if payload.id else {}),
+        user_id=user.id,
+        name=name,
+        calendar_type=payload.calendar_type,
+        month=payload.month,
+        day=payload.day,
+        is_leap_month=payload.is_leap_month if payload.calendar_type == "lunar" else False,
+        builtin_key=payload.builtin_key,
+        reminder_enabled=payload.reminder_enabled,
+        reminder_time=reminder_time,
+        show_on_calendar=payload.show_on_calendar,
+        notes=payload.notes.strip()[:2000],
+    )
+    session.add(item)
+    session.commit()
+    session.refresh(item)
+    return _holiday_read(item)
+
+
+@app.patch("/holidays/{holiday_id}", response_model=HolidayRead)
+def update_holiday(
+    holiday_id: str,
+    payload: HolidayUpdate,
+    session: SessionDep,
+    user: CurrentUser,
+) -> HolidayRead:
+    item = session.get(Holiday, holiday_id)
+    if not item or item.user_id != user.id:
+        raise HTTPException(status_code=404, detail="节日记录不存在")
+    data = payload.model_dump(exclude_unset=True)
+    calendar_type = data.get("calendar_type", item.calendar_type)
+    month = data.get("month", item.month)
+    day = data.get("day", item.day)
+    reminder_time = _validate_holiday_fields(
+        calendar_type,
+        month,
+        day,
+        data.get("reminder_time", item.reminder_time),
+    )
+    if "name" in data:
+        data["name"] = str(data["name"] or "").strip()[:80]
+        if not data["name"]:
+            raise HTTPException(status_code=422, detail="请填写节日名称")
+    if "notes" in data:
+        data["notes"] = str(data["notes"] or "").strip()[:2000]
+    data["reminder_time"] = reminder_time
+    if calendar_type != "lunar":
+        data["is_leap_month"] = False
+    for key, value in data.items():
+        setattr(item, key, value)
+    item.updated_at = utc_now()
+    session.add(item)
+    session.commit()
+    session.refresh(item)
+    return _holiday_read(item)
+
+
+@app.delete("/holidays/{holiday_id}")
+def delete_holiday(holiday_id: str, session: SessionDep, user: CurrentUser) -> dict[str, str]:
+    item = session.get(Holiday, holiday_id)
+    if not item or item.user_id != user.id:
+        raise HTTPException(status_code=404, detail="节日记录不存在")
+    if item.deleted_at:
+        return {"status": "archived"}
+    item.deleted_at = utc_now()
+    item.updated_at = item.deleted_at
+    session.add(item)
+    session.commit()
+    return {"status": "archived"}
+
+
+@app.post("/holidays/{holiday_id}/restore", response_model=HolidayRead)
+def restore_holiday(holiday_id: str, session: SessionDep, user: CurrentUser) -> HolidayRead:
+    item = session.get(Holiday, holiday_id)
+    if not item or item.user_id != user.id:
+        raise HTTPException(status_code=404, detail="节日记录不存在")
+    item.deleted_at = None
+    item.updated_at = utc_now()
+    session.add(item)
+    session.commit()
+    session.refresh(item)
+    return _holiday_read(item)
 
 
 @app.post("/notes", response_model=NoteRead)
@@ -4874,7 +5113,7 @@ def _admin_user_summary(session: Session, user: User) -> AdminUserSummaryRead:
 def _admin_user_detail(session: Session, user: User) -> AdminUserDetailRead:
     summary = _admin_user_summary(session, user)
     recent_events = list(session.exec(select(Event).where(Event.user_id == user.id).order_by(col(Event.updated_at).desc())).all())[:20]
-    tags = session.exec(select(Tag).where(Tag.user_id == user.id).order_by(Tag.parent_id, Tag.created_at)).all()
+    tags = session.exec(select(Tag).where(Tag.user_id == user.id).order_by(Tag.created_at, Tag.name, Tag.id)).all()
     models = session.exec(select(ModelProfile).where(ModelProfile.user_id == user.id).order_by(ModelProfile.created_at)).all()
     sources = list(session.exec(select(Source).where(Source.user_id == user.id).order_by(col(Source.imported_at).desc())).all())[:20]
     return AdminUserDetailRead(

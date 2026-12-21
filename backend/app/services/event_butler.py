@@ -19,6 +19,7 @@ import httpx
 from app.models import ModelProfile
 from app.services.ai_usage import post_chat_completion
 from app.services.http_client import get_http_client
+from app.services.relative_dates import shift_event_datetime
 
 
 EVENT_BUTLER_SYSTEM_PROMPT = """你是“事件管家”，一个兼顾日程管理、事件创建与通用知识问答的中文智能助手。
@@ -27,6 +28,7 @@ EVENT_BUTLER_SYSTEM_PROMPT = """你是“事件管家”，一个兼顾日程管
 1. 根据用户当前的事件记录，给出具体、清晰、可执行的计划安排、优先级排序和下一步行动。
 2. 当用户希望创建/添加/记录待办事项、日程或提醒，或者用户发送了通知文字、图片截图、文档附件并包含待办/截止信息时，积极调用 `create_event` 工具为用户直接创建事件（若包含多条待办，可多次调用）。
    - 解析相对时间（如“明天下午6点”“本周五”“3天后”）时，必须严格以 `<event_context_json>` 中的 `context_generated_at` 和 `timezone` 为基准，输出带时区的 ISO 8601 时间（例如 `2026-12-16T18:00:00+08:00`）。
+   - 如果 `context_generated_at` 处于凌晨（当地时间 00:00-05:59），用户说的“明天”通常实际指当天；创建或修改事件时应把“明天”按当天日期处理。
    - 如果用户提到“提醒我”“定个闹钟”“别忘了提醒”等诉求，将 `reminder_enabled` 设为 `true`；若用户还指定了提前或具体提醒时间则填入 `reminder_at`，未指定具体提醒时间则 `reminder_at` 留空（系统默认在截止时间提醒）。如果用户没提需要提醒，默认 `reminder_enabled` 为 `false`。
    - 如果文本或图片中缺少明确截止时间，且无法合理推断，先礼貌追问截止时间，不要随意编造日期。
    - 创建完成后，用简洁清晰的中文汇总已创建的事件名称、截止时间与提醒设置。
@@ -619,8 +621,17 @@ class GeneratedFileCollector:
 class CreatedEventCollector:
     MAX_EVENTS = 12
 
-    def __init__(self, default_tz: Any) -> None:
+    def __init__(
+        self,
+        default_tz: Any,
+        reference_time: datetime | None = None,
+        source_text: str = "",
+        shift_relative_tomorrow: bool = True,
+    ) -> None:
         self._default_tz = default_tz
+        self._reference_time = reference_time
+        self._source_text = source_text
+        self._shift_relative_tomorrow = shift_relative_tomorrow
         self._events: list[CreatedEventSpec] = []
 
     @property
@@ -648,11 +659,32 @@ class CreatedEventCollector:
         parsed_deadline = _parse_iso_datetime(deadline_at, self._default_tz)
         if not parsed_deadline:
             raise EventToolError("截止时间格式无效，请使用 ISO 8601 格式，例如 2026-12-16T18:00:00+08:00。")
+        if self._reference_time is not None and self._shift_relative_tomorrow:
+            parsed_deadline = shift_event_datetime(
+                parsed_deadline,
+                self._reference_time,
+                timezone_name=str(self._default_tz),
+                source_text=self._source_text,
+            )
         parsed_start = _parse_iso_datetime(start_at, self._default_tz) if start_at else None
+        if parsed_start and self._reference_time is not None and self._shift_relative_tomorrow:
+            parsed_start = shift_event_datetime(
+                parsed_start,
+                self._reference_time,
+                timezone_name=str(self._default_tz),
+                source_text=self._source_text,
+            )
         if parsed_start and parsed_deadline < parsed_start:
             parsed_start = None
         enabled = bool(reminder_enabled)
         parsed_reminder = _parse_iso_datetime(reminder_at, self._default_tz) if (enabled and reminder_at) else None
+        if parsed_reminder and self._reference_time is not None and self._shift_relative_tomorrow:
+            parsed_reminder = shift_event_datetime(
+                parsed_reminder,
+                self._reference_time,
+                timezone_name=str(self._default_tz),
+                source_text=self._source_text,
+            )
         clean_priority = str(priority or "normal").strip().lower()
         if clean_priority not in {"low", "normal", "high", "urgent"}:
             clean_priority = "normal"
@@ -770,7 +802,11 @@ class EventAnalysisToolkit:
         self.context = context
         self._events_by_id = {event["id"]: event for event in context.events}
         self.generated_files = generated_files or GeneratedFileCollector()
-        self.created_events = created_events or CreatedEventCollector(context.generated_at.tzinfo)
+        self.created_events = created_events or CreatedEventCollector(
+            context.generated_at.tzinfo,
+            context.generated_at,
+            shift_relative_tomorrow=False,
+        )
         self.created_birthdays = created_birthdays or CreatedBirthdayCollector()
         self.note_operations = note_operations or NoteOperationCollector((), ())
 
@@ -1353,7 +1389,11 @@ class EventButlerService:
             page_context=page_context,
         )
         generated_files = GeneratedFileCollector()
-        created_events = CreatedEventCollector(context.generated_at.tzinfo)
+        created_events = CreatedEventCollector(
+            context.generated_at.tzinfo,
+            context.generated_at,
+            question,
+        )
         created_birthdays = CreatedBirthdayCollector()
         toolkit = EventAnalysisToolkit(
             context=context,

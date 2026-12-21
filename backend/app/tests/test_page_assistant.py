@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from sqlmodel import Session, SQLModel, create_engine, select
 
 from app import main
-from app.models import Anniversary, Birthday, ButlerConversation, Event, ModelProfile, Note, Source, SourceType, User
+from app.models import Anniversary, Birthday, ButlerConversation, Event, Holiday, ModelProfile, Note, Source, SourceType, User
 from app.services import page_assistant
 from app.services.notes import refresh_note_knowledge_index
 from app.services.page_assistant import (
@@ -59,6 +59,7 @@ def test_page_skills_are_scoped_and_butler_has_no_floating_skill():
     assert page_assistant.resolve_page_skill("notes", "knowledge").id == "knowledge.personal.v1"
     assert page_assistant.resolve_page_skill("notes", "birthdays").id == "birthday.records.v1"
     assert page_assistant.resolve_page_skill("notes", "anniversaries").id == "anniversary.records.v1"
+    assert page_assistant.resolve_page_skill("notes", "holidays").id == "holiday.records.v1"
     assert page_assistant.resolve_page_skill("calendar").id == "calendar.agenda.v1"
     with pytest.raises(page_assistant.PageAssistantError):
         page_assistant.resolve_page_skill("butler")
@@ -181,6 +182,63 @@ def test_anniversary_page_skill_lists_creates_and_updates_anniversaries():
         events = toolbox.drain_events()
         assert events[-1]["resource_type"] == "anniversary"
         assert events[-1]["action"] == "updated"
+
+
+def test_holiday_page_skill_lists_creates_and_updates_holidays():
+    engine = _engine()
+    with Session(engine) as session:
+        user = _user(session, "holiday-page-user")
+        other = _user(session, "holiday-page-other")
+        session.add(Holiday(user_id=other.id, name="别人的节日", month=5, day=6))
+        session.commit()
+        task = create_ephemeral_page_task(
+            EphemeralPageTaskStore(),
+            session,
+            user_id=user.id,
+            view="notes",
+            page_kind="holidays",
+            page_label="节日",
+        )
+        assert task.skill_id == "holiday.records.v1"
+        assert task.page_label == "节日"
+        toolbox = PageToolbox(session=session, task=task, skill=PAGE_SKILLS[task.skill_id])
+        created = asyncio.run(
+            toolbox.execute(
+                "create_holiday",
+                {
+                    "name": "重阳节",
+                    "calendar_type": "lunar",
+                    "month": 9,
+                    "day": 9,
+                    "reminder_time": "",
+                },
+            )
+        )
+        assert created["status"] == "created"
+        assert created["holiday"]["reminder_time"] == "10:00"
+        assert created["holiday"]["show_on_calendar"] is True
+        holiday_id = created["holiday"]["id"]
+        events = toolbox.drain_events()
+        assert events[-1]["resource_type"] == "holiday"
+        assert events[-1]["action"] == "created"
+
+        listed = asyncio.run(toolbox.execute("list_holidays", {"query": "重阳"}))
+        assert [item["name"] for item in listed["holidays"]] == ["重阳节"]
+        assert all(item["name"] != "别人的节日" for item in listed["holidays"])
+
+        updated = asyncio.run(
+            toolbox.execute(
+                "update_holiday",
+                {
+                    "holiday_id": holiday_id,
+                    "reminder_time": "09:30",
+                    "show_on_calendar": False,
+                },
+            )
+        )
+        assert updated["status"] == "applied"
+        assert updated["holiday"]["reminder_time"] == "09:30"
+        assert updated["holiday"]["show_on_calendar"] is False
 
 
 def test_page_task_attachment_snapshot_and_vision_runner(monkeypatch, tmp_path):

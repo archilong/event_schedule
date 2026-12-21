@@ -1,6 +1,7 @@
 import type { AIUsageSummary, AppUpdateInfo, AuthResponse, AuthUser, ButlerChatResponse, ButlerConversation, ButlerMessage, ButlerSyncResponse, Draft, EventItem, ExtractResponse, KnowledgeOverview, KnowledgeSearchResult, ModelProfile, NoteAsset, NoteItem, NoteRevision, PageAssistantTask, Source, Stats, Tag, SyncSnapshot } from "./types";
 import type { BirthdayItem } from "./utils/birthdays";
 import type { AnniversaryItem } from "./utils/anniversaries";
+import type { HolidayItem } from "./utils/holidays";
 import {
   applyLocalMutation,
   createEmptyWorkspace,
@@ -14,7 +15,7 @@ import {
   type LocalMutation,
   type LocalWorkspace,
 } from "./offlineSync";
-import { createLocalAnniversary, createLocalBirthday, createLocalEvent, createLocalNote, hydrateEventReminder, hydrateLocalEvent } from "./utils/appHelpers";
+import { createLocalAnniversary, createLocalBirthday, createLocalEvent, createLocalHoliday, createLocalNote, hydrateEventReminder, hydrateLocalEvent } from "./utils/appHelpers";
 
 const rawApiBase = import.meta.env.VITE_API_BASE || (import.meta.env.DEV ? "http://127.0.0.1:8000" : window.location.origin);
 export const API_BASE = rawApiBase.replace(/\/+$/, "");
@@ -287,6 +288,7 @@ export async function mergeRemoteRecordsIntoLocal(
     notes?: NoteItem[];
     birthdays?: BirthdayItem[];
     anniversaries?: AnniversaryItem[];
+    holidays?: HolidayItem[];
     models?: ModelProfile[];
     preferences?: Record<string, unknown>;
   },
@@ -367,6 +369,10 @@ function mutationResultPatch(
     case "anniversary.create":
     case "anniversary.update":
       return { anniversaries: [response as AnniversaryItem] };
+    case "holiday.create":
+    case "holiday.update":
+    case "holiday.restore":
+      return { holidays: [response as HolidayItem] };
     case "tag.create":
     case "tag.update":
       return { tags: [response as Tag] };
@@ -452,6 +458,20 @@ async function pushMutation(mutation: LocalMutation): Promise<unknown> {
       });
     case "anniversary.delete":
       return request(`/anniversaries/${encodeURIComponent(mutation.id)}`, { method: "DELETE" });
+    case "holiday.create":
+      return request<HolidayItem>("/holidays", {
+        method: "POST",
+        body: JSON.stringify({ ...mutation.entity, id: mutation.entity.id }),
+      });
+    case "holiday.update":
+      return request<HolidayItem>(`/holidays/${encodeURIComponent(mutation.id)}`, {
+        method: "PATCH",
+        body: JSON.stringify(mutation.patch),
+      });
+    case "holiday.delete":
+      return request(`/holidays/${encodeURIComponent(mutation.id)}`, { method: "DELETE" });
+    case "holiday.restore":
+      return request<HolidayItem>(`/holidays/${encodeURIComponent(mutation.id)}/restore`, { method: "POST" });
     case "tag.create":
       return request<Tag>("/tags", {
         method: "POST",
@@ -518,11 +538,11 @@ export const api = {
   register: (payload: { username: string; password: string }) =>
     request<AuthResponse>("/auth/register", { method: "POST", body: JSON.stringify(payload) }),
   me: () => request<AuthUser>("/auth/me"),
-  bootstrap: () => request<{ events: EventItem[]; tags: Tag[]; models: ModelProfile[]; birthdays: BirthdayItem[]; anniversaries: AnniversaryItem[]; stats: Stats }>("/bootstrap"),
+  bootstrap: () => request<{ events: EventItem[]; tags: Tag[]; models: ModelProfile[]; birthdays: BirthdayItem[]; anniversaries: AnniversaryItem[]; holidays: HolidayItem[]; stats: Stats }>("/bootstrap"),
   syncSnapshot: () => request<SyncSnapshot>("/sync/snapshot"),
   putSyncSnapshot: async (payload: SyncSnapshot) => {
     const prepared = await prepareSyncSnapshotForUpload(payload);
-    return request<{ status: string; events: number; tags: number; birthdays: number; anniversaries: number; notes: number }>("/sync/snapshot", {
+    return request<{ status: string; events: number; tags: number; birthdays: number; anniversaries: number; holidays: number; notes: number }>("/sync/snapshot", {
       method: "PUT",
       body: JSON.stringify(prepared),
       timeoutMs: 60_000,
@@ -531,14 +551,16 @@ export const api = {
   logout: () => request<{ status: string }>("/auth/logout", { method: "POST" }),
   changePassword: (payload: { current_password: string; new_password: string }) =>
     request<{ status: string }>("/auth/password", { method: "POST", body: JSON.stringify(payload) }),
-  preferences: () => request<{ knowledge_auto_refine: boolean }>("/settings/preferences"),
-  updatePreferences: (payload: { knowledge_auto_refine: boolean }) =>
+  preferences: () => request<{ knowledge_auto_refine: boolean; holiday_reminder_enabled: boolean; holiday_calendar_enabled: boolean }>("/settings/preferences"),
+  updatePreferences: (payload: { knowledge_auto_refine?: boolean; holiday_reminder_enabled?: boolean; holiday_calendar_enabled?: boolean }) =>
     (async () => {
       await persistMutation({ kind: "preference.update", patch: payload });
       void flushOfflineMutations();
       const current = await loadLocalWorkspace(activeLocalUserId);
       return {
         knowledge_auto_refine: current?.preferences?.knowledge_auto_refine !== false,
+        holiday_reminder_enabled: current?.preferences?.holiday_reminder_enabled !== false,
+        holiday_calendar_enabled: current?.preferences?.holiday_calendar_enabled !== false,
       };
     })(),
   aiUsageSummary: (days = 30, recentLimit = 30) =>
@@ -596,6 +618,10 @@ export const api = {
   mergeAnniversariesToLocal: async (anniversaries: AnniversaryItem[]) => {
     if (!activeLocalUserId || !anniversaries.length) return;
     await mergeServerWorkspaceData(activeLocalUserId, { anniversaries });
+  },
+  mergeHolidaysToLocal: async (holidays: HolidayItem[]) => {
+    if (!activeLocalUserId || !holidays.length) return;
+    await mergeServerWorkspaceData(activeLocalUserId, { holidays });
   },
   createEvent: async (payload: Record<string, unknown>) => {
     const entity = createLocalEvent(payload, `local-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
@@ -804,6 +830,30 @@ export const api = {
     await persistMutation({ kind: "anniversary.delete", id });
     void flushOfflineMutations();
     return { status: "deleted" };
+  },
+  holidays: () => request<HolidayItem[]>("/holidays"),
+  createHoliday: async (payload: Omit<HolidayItem, "id" | "created_at" | "updated_at">) => {
+    const entity = createLocalHoliday(payload, `local-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+    await persistMutation({ kind: "holiday.create", entity });
+    void flushOfflineMutations();
+    return entity;
+  },
+  updateHoliday: async (id: string, payload: Partial<Omit<HolidayItem, "id" | "created_at" | "updated_at">>) => {
+    await persistMutation({ kind: "holiday.update", id, patch: payload });
+    void flushOfflineMutations();
+    const current = (await loadLocalWorkspace(activeLocalUserId))?.holidays.find((item) => item.id === id);
+    return { ...(current as HolidayItem), ...payload, updated_at: new Date().toISOString() };
+  },
+  deleteHoliday: async (id: string) => {
+    await persistMutation({ kind: "holiday.delete", id });
+    void flushOfflineMutations();
+    return { status: "archived" };
+  },
+  restoreHoliday: async (id: string) => {
+    await persistMutation({ kind: "holiday.restore", id });
+    void flushOfflineMutations();
+    const current = (await loadLocalWorkspace(activeLocalUserId))?.holidays.find((item) => item.id === id);
+    return { ...(current as HolidayItem), deleted_at: null, updated_at: new Date().toISOString() };
   },
   createNote: async (payload: Partial<Pick<NoteItem, "title" | "content_html" | "plain_text" | "tags" | "linked_event_id" | "pinned" | "knowledge_enabled">>) => {
     const entity = createLocalNote(payload, `local-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);

@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from fastapi.testclient import TestClient
 from sqlmodel import Session, SQLModel, create_engine
 
@@ -153,6 +155,45 @@ def test_snapshot_upload_cleans_invalid_references(tmp_path):
         assert cleaned.status_code == 200
         preserved = client.get("/sync/snapshot").json()
         assert preserved["notes"][0]["linked_event_id"] is None
+    finally:
+        main.app.dependency_overrides.pop(main.get_session, None)
+        client.close()
+
+
+def test_snapshot_preserves_utc_offset_for_event_times(tmp_path):
+    client = _client(tmp_path)
+    try:
+        created = client.post("/events", json={
+            "title": "提醒时间回归测试",
+            "start_at": "2026-12-21T10:30:00+08:00",
+            "deadline_at": "2026-12-21T10:30:00+08:00",
+            "reminder_enabled": True,
+            "reminder_at": "2026-12-21T10:30:00+08:00",
+            "status": "pending",
+            "priority": "normal",
+        })
+        assert created.status_code == 200, created.text
+
+        event = client.get("/events").json()[0]
+        snapshot_event = client.get("/sync/snapshot").json()["events"][0]
+
+        for field in ("start_at", "deadline_at", "reminder_at"):
+            snapshot_value = snapshot_event[field]
+            assert snapshot_value is not None
+            assert snapshot_value.endswith("+00:00"), snapshot_value
+            assert datetime.fromisoformat(snapshot_value) == datetime.fromisoformat(
+                event[field].replace("Z", "+00:00")
+            )
+            assert datetime.fromisoformat(snapshot_value).hour == 2
+            assert datetime.fromisoformat(snapshot_value).minute == 30
+
+        updated = client.patch(f"/events/{snapshot_event['id']}", json={
+            "reminder_at": "2026-12-21T10:20:00+08:00",
+        })
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["reminder_at"] == "2026-12-21T02:20:00Z"
+        refreshed = client.get("/sync/snapshot").json()["events"][0]
+        assert refreshed["reminder_at"] == "2026-12-21T02:20:00+00:00"
     finally:
         main.app.dependency_overrides.pop(main.get_session, None)
         client.close()

@@ -329,6 +329,10 @@ def migrate_sqlite() -> None:
         user_columns = {column["name"] for column in inspector.get_columns("user")}
         if "knowledge_auto_refine" not in user_columns:
             connection.execute(text("ALTER TABLE user ADD COLUMN knowledge_auto_refine BOOLEAN DEFAULT 1 NOT NULL"))
+        if "holiday_reminder_enabled" not in user_columns:
+            connection.execute(text("ALTER TABLE user ADD COLUMN holiday_reminder_enabled BOOLEAN DEFAULT 1 NOT NULL"))
+        if "holiday_calendar_enabled" not in user_columns:
+            connection.execute(text("ALTER TABLE user ADD COLUMN holiday_calendar_enabled BOOLEAN DEFAULT 1 NOT NULL"))
         card_columns = {column["name"] for column in inspector.get_columns("knowledgecard")}
         if "source_hash" not in card_columns:
             connection.execute(text("ALTER TABLE knowledgecard ADD COLUMN source_hash VARCHAR DEFAULT ''"))

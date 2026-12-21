@@ -14,6 +14,7 @@ import type {
 import { resolveDefaultModel } from "../utils/appHelpers";
 import type { BirthdayItem } from "../utils/birthdays";
 import type { AnniversaryItem } from "../utils/anniversaries";
+import type { HolidayItem } from "../utils/holidays";
 import { ButlerAvatarOrb } from "./ButlerIcon";
 import type { ActiveNoteContext } from "./NotesModule";
 
@@ -55,6 +56,7 @@ interface FloatingAssistantProps {
   onEventUpdated: (event: EventItem) => void;
   onBirthdayUpdated: (birthday: BirthdayItem) => void;
   onAnniversaryUpdated: (anniversary: AnniversaryItem) => void;
+  onHolidayUpdated: (holiday: HolidayItem) => void;
   onTaskBusyChange: (contextKey: string, busy: boolean) => void;
 }
 
@@ -123,6 +125,9 @@ function suggestionsFor(context: AssistantContext) {
   if (context.view === "notes" && context.pageKind === "anniversaries") {
     return ["上传图片识别纪念日", "帮我添加一条纪念日记录", "今年有哪些纪念日？"];
   }
+  if (context.view === "notes" && context.pageKind === "holidays") {
+    return ["上传图片识别节日", "接下来有哪些节日？", "帮我添加一条节日记录"];
+  }
   if (context.view === "notes") {
     if (!context.note) return [];
     return ["润色当前笔记", "总结并追加到当前笔记", "修改当前笔记标题"];
@@ -146,6 +151,9 @@ function defaultPageImagePrompt(context: AssistantContext) {
   }
   if (context.view === "notes" && context.pageKind === "anniversaries") {
     return "请识别图片中的纪念日信息，并创建对应的纪念日记录。信息不完整时请先询问我。";
+  }
+  if (context.view === "notes" && context.pageKind === "holidays") {
+    return "请识别图片中的节日信息，并创建对应的节日记录。信息不完整时请先询问我。";
   }
   if (context.view === "notes" && context.pageKind === "knowledge") {
     return "请识别图片中的内容，并基于我的个人知识库帮我分析或整理。";
@@ -224,6 +232,7 @@ export function FloatingAssistant({
   onEventUpdated,
   onBirthdayUpdated,
   onAnniversaryUpdated,
+  onHolidayUpdated,
   onTaskBusyChange,
 }: FloatingAssistantProps) {
   const [open, setOpen] = useState(false);
@@ -348,6 +357,8 @@ export function FloatingAssistant({
           onBirthdayUpdated(resourceEvent.resource as BirthdayItem);
         } else if (resourceEvent.resource_type === "anniversary") {
           onAnniversaryUpdated(resourceEvent.resource as AnniversaryItem);
+        } else if (resourceEvent.resource_type === "holiday") {
+          onHolidayUpdated(resourceEvent.resource as HolidayItem);
         } else {
           const event = resourceEvent.resource as EventItem;
           void api.mergeEventsToLocal([event]);
@@ -393,7 +404,7 @@ export function FloatingAssistant({
         error: null,
       };
     });
-  }, [accountId, onAnniversaryUpdated, onBirthdayUpdated, onEventUpdated, onNoteCreated, onNoteUpdated, updateSession]);
+  }, [accountId, onAnniversaryUpdated, onBirthdayUpdated, onEventUpdated, onHolidayUpdated, onNoteCreated, onNoteUpdated, updateSession]);
 
   const fetchTask = useCallback(async (key: string, taskId: string, quiet = false) => {
     const guardKey = `${key}:${taskId}`;
@@ -967,6 +978,7 @@ export function FloatingAssistant({
                               && (
                                 (context.pageKind === "birthdays" && suggestion === "上传图片识别生日")
                                 || (context.pageKind === "anniversaries" && suggestion === "上传图片识别纪念日")
+                                || (context.pageKind === "holidays" && suggestion === "上传图片识别节日")
                               )
                             ) {
                               fileInputRef.current?.click();
@@ -1110,6 +1122,8 @@ export function FloatingAssistant({
                     ? "输入生日信息，或添加图片识别…"
                     : context.pageKind === "anniversaries"
                       ? "输入纪念日信息，或添加图片识别…"
+                    : context.pageKind === "holidays"
+                      ? "输入节日信息，或添加图片识别…"
                     : context.pageKind === "knowledge"
                       ? "向个人知识库提问…"
                       : context.note

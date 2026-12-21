@@ -6,6 +6,7 @@ import {
   Bot,
   Cake,
   Check,
+  ChevronRight,
   Clock3,
   Code2,
   Edit3,
@@ -19,6 +20,7 @@ import {
   List,
   ListOrdered,
   Loader2,
+  PartyPopper,
   Pin,
   PinOff,
   Quote,
@@ -63,6 +65,12 @@ import {
   type AnniversaryCalendarType,
   type AnniversaryItem,
 } from "../utils/anniversaries";
+import {
+  daysUntilHoliday,
+  holidayDateLabel,
+  type HolidayCalendarType,
+  type HolidayItem,
+} from "../utils/holidays";
 
 function clampDateDay(calendar: "solar" | "lunar", year: string, month: number, day: number) {
   if (calendar === "lunar") return Math.min(day, 30);
@@ -209,7 +217,7 @@ export interface ActiveNoteContext {
   id: string;
   title: string;
   plainText: string;
-  mode: "notes" | "knowledge" | "birthdays" | "anniversaries";
+  mode: "notes" | "knowledge" | "birthdays" | "anniversaries" | "holidays";
 }
 
 export interface NotesPageAiBridge {
@@ -222,7 +230,7 @@ interface NotesModuleProps {
   refreshToken: number;
   backEventName?: string;
   initialNoteId?: string | null;
-  initialMode?: "notes" | "knowledge" | "birthdays" | "anniversaries";
+  initialMode?: "notes" | "knowledge" | "birthdays" | "anniversaries" | "holidays";
   knowledgeOnly?: boolean;
   aiBridgeRef?: MutableRefObject<NotesPageAiBridge | null>;
   aiBusy?: boolean;
@@ -232,6 +240,11 @@ interface NotesModuleProps {
   onNotesSynced?: (notes: NoteItem[]) => void;
   onBirthdaysChanged?: (birthdays: BirthdayItem[]) => void;
   onAnniversariesChanged?: (anniversaries: AnniversaryItem[]) => void;
+  onHolidaysChanged?: (holidays: HolidayItem[]) => void;
+  holidayReminderEnabled?: boolean;
+  holidayCalendarEnabled?: boolean;
+  onHolidayReminderEnabledChange?: (enabled: boolean) => Promise<void> | void;
+  onHolidayCalendarEnabledChange?: (enabled: boolean) => Promise<void> | void;
 }
 
 function formatNoteTime(value: string) {
@@ -281,14 +294,35 @@ export function NotesModule({
   onNotesSynced,
   onBirthdaysChanged,
   onAnniversariesChanged,
+  onHolidaysChanged,
+  holidayReminderEnabled = true,
+  holidayCalendarEnabled = true,
+  onHolidayReminderEnabledChange,
+  onHolidayCalendarEnabledChange,
 }: NotesModuleProps) {
-  const [mode, setMode] = useState<"notes" | "knowledge" | "birthdays" | "anniversaries">(initialMode);
+  const [mode, setMode] = useState<"notes" | "knowledge" | "birthdays" | "anniversaries" | "holidays">(initialMode);
   const [modeDirection, setModeDirection] = useState(1);
   const [editorOpen, setEditorOpen] = useState(false);
   const editorReturnModeRef = useRef<"notes" | "knowledge">("notes");
   const [notes, setNotes] = useState<NoteItem[]>([]);
   const [birthdays, setBirthdays] = useState<BirthdayItem[]>([]);
   const [anniversaries, setAnniversaries] = useState<AnniversaryItem[]>([]);
+  const [holidays, setHolidays] = useState<HolidayItem[]>([]);
+  const [holidaysLoading, setHolidaysLoading] = useState(false);
+  const [holidayArchivedView, setHolidayArchivedView] = useState(false);
+  const [holidayEditorOpen, setHolidayEditorOpen] = useState(false);
+  const [holidayEditingId, setHolidayEditingId] = useState<string | null>(null);
+  const [holidayName, setHolidayName] = useState("");
+  const [holidayCalendar, setHolidayCalendar] = useState<HolidayCalendarType>("solar");
+  const [holidayMonth, setHolidayMonth] = useState(() => new Date().getMonth() + 1);
+  const [holidayDay, setHolidayDay] = useState(() => new Date().getDate());
+  const [holidayLeapMonth, setHolidayLeapMonth] = useState(false);
+  const [holidayReminder, setHolidayReminder] = useState(true);
+  const [holidayReminderTime, setHolidayReminderTime] = useState("10:00");
+  const [holidayShowOnCalendar, setHolidayShowOnCalendar] = useState(true);
+  const [holidayNotes, setHolidayNotes] = useState("");
+  const [holidaySaving, setHolidaySaving] = useState(false);
+  const holidayNameInputRef = useRef<HTMLInputElement | null>(null);
   const [birthdaysLoading, setBirthdaysLoading] = useState(false);
   const [birthdayEditorOpen, setBirthdayEditorOpen] = useState(false);
   const [birthdayEditingId, setBirthdayEditingId] = useState<string | null>(null);
@@ -341,6 +375,7 @@ export function NotesModule({
   const [noteDetail, setNoteDetail] = useState<NoteItem | null>(null);
   const [birthdayDetail, setBirthdayDetail] = useState<BirthdayItem | null>(null);
   const [anniversaryDetail, setAnniversaryDetail] = useState<AnniversaryItem | null>(null);
+  const [holidayDetail, setHolidayDetail] = useState<HolidayItem | null>(null);
   const editorRef = useRef<HTMLDivElement | null>(null);
   const pendingEditorHtmlRef = useRef<string | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
@@ -395,15 +430,28 @@ export function NotesModule({
     }),
     [anniversaries],
   );
+  const activeHolidays = useMemo(() => holidays.filter((item) => !item.deleted_at), [holidays]);
+  const archivedHolidays = useMemo(
+    () => holidays.filter((item) => item.deleted_at).sort((left, right) => (right.deleted_at ?? "").localeCompare(left.deleted_at ?? "")),
+    [holidays],
+  );
+  const sortedHolidays = useMemo(
+    () => [...activeHolidays].sort((left, right) => {
+      const leftDays = daysUntilHoliday(left) ?? Number.MAX_SAFE_INTEGER;
+      const rightDays = daysUntilHoliday(right) ?? Number.MAX_SAFE_INTEGER;
+      return leftDays - rightDays || left.name.localeCompare(right.name, "zh-CN");
+    }),
+    [activeHolidays],
+  );
 
   const showMessage = (value: string) => {
     setMessage(value);
     window.setTimeout(() => setMessage((current) => current === value ? null : current), 2600);
   };
 
-  const switchMode = (next: "notes" | "knowledge" | "birthdays" | "anniversaries") => {
+  const switchMode = (next: "notes" | "knowledge" | "birthdays" | "anniversaries" | "holidays") => {
     if (next === mode) return;
-    const order = ["notes", "knowledge", "birthdays", "anniversaries"];
+    const order = ["notes", "knowledge", "birthdays", "anniversaries", "holidays"];
     setModeDirection(order.indexOf(next) >= order.indexOf(mode) ? 1 : -1);
     setMode(next);
   };
@@ -666,19 +714,186 @@ export function NotesModule({
     });
   };
 
+  const loadHolidays = async () => {
+    const localItems = getCachedLocalWorkspace(accountId)?.holidays;
+    if (localItems?.length) {
+      setHolidays(localItems);
+      onHolidaysChanged?.(localItems);
+    }
+    setHolidaysLoading(true);
+    try {
+      const result = await api.holidays();
+      const localItemsNow = getCachedLocalWorkspace(accountId)?.holidays ?? [];
+      const pendingIds = new Set(localItemsNow.filter((item) => item.id.startsWith("local-")).map((item) => item.id));
+      const merged = [
+        ...result,
+        ...localItemsNow.filter((item) => pendingIds.has(item.id) && !result.some((remote) => remote.id === item.id)),
+      ];
+      if (result.length) await api.mergeHolidaysToLocal(result);
+      setHolidays(merged);
+      onHolidaysChanged?.(merged);
+    } catch (error) {
+      showMessage(error instanceof Error ? error.message : "加载节日失败");
+    } finally {
+      setHolidaysLoading(false);
+    }
+  };
+
+  const resetHolidayForm = () => {
+    const today = new Date();
+    setHolidayEditingId(null);
+    setHolidayName("");
+    setHolidayCalendar("solar");
+    setHolidayMonth(today.getMonth() + 1);
+    setHolidayDay(today.getDate());
+    setHolidayLeapMonth(false);
+    setHolidayReminder(true);
+    setHolidayReminderTime("10:00");
+    setHolidayShowOnCalendar(true);
+    setHolidayNotes("");
+  };
+
+  const openCreateHoliday = () => {
+    resetHolidayForm();
+    setHolidayEditorOpen(true);
+    window.setTimeout(() => holidayNameInputRef.current?.focus(), 50);
+  };
+
+  const closeHolidayEditor = () => {
+    if (holidaySaving) return;
+    setHolidayEditorOpen(false);
+    resetHolidayForm();
+  };
+
+  const editHoliday = (item: HolidayItem) => {
+    setHolidayEditingId(item.id);
+    setHolidayName(item.name);
+    setHolidayCalendar(item.calendar_type);
+    setHolidayMonth(item.month);
+    setHolidayDay(item.day);
+    setHolidayLeapMonth(item.is_leap_month);
+    setHolidayReminder(item.reminder_enabled);
+    setHolidayReminderTime(item.reminder_time || "10:00");
+    setHolidayShowOnCalendar(item.show_on_calendar);
+    setHolidayNotes(item.notes);
+    setHolidayEditorOpen(true);
+    window.setTimeout(() => holidayNameInputRef.current?.focus(), 50);
+  };
+
+  const saveHoliday = async () => {
+    const name = holidayName.trim();
+    if (!name) {
+      showMessage("请填写节日名称");
+      return;
+    }
+    const reminderTime = holidayReminderTime.trim() || "10:00";
+    if (!reminderTime.match(/^(?:[01]\d|2[0-3]):[0-5]\d$/)) {
+      showMessage("提醒时间格式应为 HH:MM");
+      return;
+    }
+    const payload = {
+      name,
+      calendar_type: holidayCalendar,
+      month: holidayMonth,
+      day: holidayDay,
+      is_leap_month: holidayCalendar === "lunar" && holidayLeapMonth,
+      builtin_key: holidayEditingId ? holidays.find((item) => item.id === holidayEditingId)?.builtin_key ?? null : null,
+      reminder_enabled: holidayReminder,
+      reminder_time: reminderTime,
+      show_on_calendar: holidayShowOnCalendar,
+      notes: holidayNotes.trim(),
+      deleted_at: null,
+    };
+    setHolidaySaving(true);
+    const editing = Boolean(holidayEditingId);
+    try {
+      const saved = holidayEditingId
+        ? await api.updateHoliday(holidayEditingId, payload)
+        : await api.createHoliday(payload);
+      const next = holidayEditingId
+        ? holidays.map((item) => item.id === saved.id ? saved : item)
+        : [...holidays, saved];
+      setHolidays(next);
+      onHolidaysChanged?.(next);
+      setHolidayEditorOpen(false);
+      resetHolidayForm();
+      showMessage(editing ? "节日已更新" : "节日已添加");
+    } catch (error) {
+      showMessage(error instanceof Error ? error.message : "保存节日失败");
+    } finally {
+      setHolidaySaving(false);
+    }
+  };
+
+  const archiveHoliday = async (item: HolidayItem) => {
+    try {
+      await api.deleteHoliday(item.id);
+      const next = holidays.map((entry) => entry.id === item.id
+        ? { ...entry, deleted_at: new Date().toISOString(), updated_at: new Date().toISOString() }
+        : entry);
+      setHolidays(next);
+      onHolidaysChanged?.(next);
+      showMessage("节日已移入归档");
+    } catch (error) {
+      showMessage(error instanceof Error ? error.message : "归档节日失败");
+    }
+  };
+
+  const restoreHoliday = async (item: HolidayItem) => {
+    try {
+      await api.restoreHoliday(item.id);
+      const next = holidays.map((entry) => entry.id === item.id
+        ? { ...entry, deleted_at: null, updated_at: new Date().toISOString() }
+        : entry);
+      setHolidays(next);
+      onHolidaysChanged?.(next);
+      showMessage("节日已恢复");
+    } catch (error) {
+      showMessage(error instanceof Error ? error.message : "恢复节日失败");
+    }
+  };
+
+  const restoreAllHolidays = async () => {
+    try {
+      const restored = await Promise.all(archivedHolidays.map((item) => api.restoreHoliday(item.id)));
+      const restoredIds = new Set(restored.map((item) => item.id));
+      const next = holidays.map((entry) => restoredIds.has(entry.id)
+        ? { ...entry, deleted_at: null, updated_at: new Date().toISOString() }
+        : entry);
+      setHolidays(next);
+      onHolidaysChanged?.(next);
+      showMessage("归档节日已全部恢复");
+    } catch (error) {
+      showMessage(error instanceof Error ? error.message : "恢复节日失败");
+    }
+  };
+
+  const updateHolidayFlags = async (item: HolidayItem, patch: Partial<Pick<HolidayItem, "reminder_enabled" | "show_on_calendar">>) => {
+    try {
+      const saved = await api.updateHoliday(item.id, patch);
+      const next = holidays.map((entry) => entry.id === item.id ? saved : entry);
+      setHolidays(next);
+      onHolidaysChanged?.(next);
+    } catch (error) {
+      showMessage(error instanceof Error ? error.message : "更新节日设置失败");
+    }
+  };
+
   useEffect(() => {
-    if (!birthdayEditorOpen && !anniversaryEditorOpen) return undefined;
+    if (!birthdayEditorOpen && !anniversaryEditorOpen && !holidayEditorOpen) return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !birthdaySaving && !anniversarySaving) {
+      if (event.key === "Escape" && !birthdaySaving && !anniversarySaving && !holidaySaving) {
         if (birthdayEditorOpen) closeBirthdayEditor();
         if (anniversaryEditorOpen) closeAnniversaryEditor();
+        if (holidayEditorOpen) closeHolidayEditor();
       }
     };
     const onBack = (event: Event) => {
-      if (editorOpen || birthdaySaving || anniversarySaving) return;
+      if (editorOpen || birthdaySaving || anniversarySaving || holidaySaving) return;
       event.preventDefault();
       if (birthdayEditorOpen) closeBirthdayEditor();
       if (anniversaryEditorOpen) closeAnniversaryEditor();
+      if (holidayEditorOpen) closeHolidayEditor();
     };
     window.addEventListener("keydown", onKeyDown);
     if (backEventName) window.addEventListener(backEventName, onBack, true);
@@ -686,7 +901,7 @@ export function NotesModule({
       window.removeEventListener("keydown", onKeyDown);
       if (backEventName) window.removeEventListener(backEventName, onBack, true);
     };
-  }, [anniversaryEditorOpen, anniversarySaving, backEventName, birthdayEditorOpen, birthdaySaving, editorOpen]);
+  }, [anniversaryEditorOpen, anniversarySaving, backEventName, birthdayEditorOpen, birthdaySaving, editorOpen, holidayEditorOpen, holidaySaving]);
 
   const applyNoteToEditor = (note: NoteItem | null) => {
     setSelectedId(note?.id ?? null);
@@ -844,8 +1059,10 @@ export function NotesModule({
         setNotes(cached.notes);
         setBirthdays(cached.birthdays);
         setAnniversaries(cached.anniversaries);
+        setHolidays(cached.holidays);
         onBirthdaysChanged?.(cached.birthdays);
         onAnniversariesChanged?.(cached.anniversaries);
+        onHolidaysChanged?.(cached.holidays);
         setMode(cached.mode);
         setKnowledgeOverview(cached.knowledgeOverview);
         setKnowledgeQuery(cached.knowledgeQuery);
@@ -880,6 +1097,10 @@ export function NotesModule({
     if (!cacheReady) return;
     persistCache({ anniversaries });
   }, [anniversaries, cacheReady, persistCache]);
+  useEffect(() => {
+    if (!cacheReady) return;
+    persistCache({ holidays });
+  }, [holidays, cacheReady, persistCache]);
 
   useEffect(() => {
     if (!cacheReady) return;
@@ -914,10 +1135,17 @@ export function NotesModule({
       setAnniversaries(localItems);
       onAnniversariesChanged?.(localItems);
     };
+    const syncHolidays = () => {
+      const localItems = getCachedLocalWorkspace(accountId)?.holidays;
+      if (!localItems) return;
+      setHolidays(localItems);
+      onHolidaysChanged?.(localItems);
+    };
     const unsubscribe = subscribeLocalSync(() => {
       syncNotes();
       syncBirthdays();
       syncAnniversaries();
+      syncHolidays();
     });
     return () => {
       unsubscribe();
@@ -948,10 +1176,14 @@ export function NotesModule({
       event.stopImmediatePropagation();
       if (dirtyRef.current) {
         void saveCurrentRef.current(true).then((saved) => {
-          if (saved) setEditorOpen(false);
+          if (saved) {
+            setEditorOpen(false);
+            setMode(editorReturnModeRef.current);
+          }
         });
       } else {
         setEditorOpen(false);
+        setMode(editorReturnModeRef.current);
       }
     };
     if (backEventName) window.addEventListener(backEventName, handleBack, true);
@@ -1007,6 +1239,9 @@ export function NotesModule({
     if (mode === "anniversaries") {
       void loadAnniversaries();
     }
+    if (mode === "holidays") {
+      void loadHolidays();
+    }
   }, [accountId, mode]);
 
   useEffect(() => {
@@ -1033,6 +1268,25 @@ export function NotesModule({
         onAnniversariesChanged?.(merged);
       } catch {
         // Keep the last account-scoped anniversary list.
+      }
+    })();
+  }, [accountId]);
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const result = await api.holidays();
+        const localItems = getCachedLocalWorkspace(accountId)?.holidays ?? [];
+        const pendingIds = new Set(localItems.filter((item) => item.id.startsWith("local-")).map((item) => item.id));
+        const merged = [
+          ...result,
+          ...localItems.filter((item) => pendingIds.has(item.id) && !result.some((remote) => remote.id === item.id)),
+        ];
+        if (result.length) await api.mergeHolidaysToLocal(result);
+        setHolidays(merged);
+        onHolidaysChanged?.(merged);
+      } catch {
+        // Keep the last account-scoped holiday list.
       }
     })();
   }, [accountId]);
@@ -1072,9 +1326,43 @@ export function NotesModule({
             .slice(0, 8000),
           mode: "anniversaries",
         });
+      } else if (mode === "holidays") {
+        onActiveNoteChange?.({
+          id: "",
+          title: "节日",
+          plainText: activeHolidays
+            .map((item) => `${item.name} ${holidayDateLabel(item)}${item.notes ? ` ${item.notes}` : ""}`)
+            .join("\n")
+            .slice(0, 8000),
+          mode: "holidays",
+        });
       } else {
         onActiveNoteChange?.(null);
       }
+      return;
+    }
+    if (mode !== "notes") {
+      onActiveNoteChange?.({
+        id: "",
+        title: mode === "knowledge" ? "个人知识库" : mode === "birthdays" ? "生日记录" : mode === "anniversaries" ? "纪念日" : "节日",
+        plainText: mode === "birthdays"
+          ? birthdays
+            .map((item) => `${item.name} ${birthdayDateLabel(item)}${item.notes ? ` ${item.notes}` : ""}`)
+            .join("\n")
+            .slice(0, 8000)
+          : mode === "anniversaries"
+            ? anniversaries
+              .map((item) => `${item.name} ${anniversaryDateLabel(item)}${item.notes ? ` ${item.notes}` : ""}`)
+              .join("\n")
+              .slice(0, 8000)
+            : mode === "holidays"
+              ? activeHolidays
+                .map((item) => `${item.name} ${holidayDateLabel(item)}${item.notes ? ` ${item.notes}` : ""}`)
+                .join("\n")
+                .slice(0, 8000)
+              : "",
+        mode,
+      });
       return;
     }
     onActiveNoteChange?.({
@@ -1083,7 +1371,7 @@ export function NotesModule({
       plainText: (editorRef.current?.innerText ?? selectedNote?.plain_text ?? "").slice(0, 8000),
       mode,
     });
-  }, [selectedId, title, contentHtml, mode, birthdays, anniversaries]);
+  }, [selectedId, title, contentHtml, mode, birthdays, anniversaries, activeHolidays]);
 
   useEffect(() => {
     if (!aiBridgeRef) return undefined;
@@ -1431,18 +1719,18 @@ export function NotesModule({
         {knowledgeOnly ? (
           <div className="notes-page-title"><BookOpen size={18} /> 知识库</div>
         ) : (
-          <div className="notes-mode-switch" role="tablist" aria-label="记录、知识库、生日与纪念日">
+          <div className="notes-mode-switch" role="tablist" aria-label="记录、生日、纪念日与节日">
             <button className={mode === "notes" ? "active" : ""} onClick={() => switchMode("notes")}>
               <FileText size={16} /> 记录
-            </button>
-            <button className={mode === "knowledge" ? "active" : ""} onClick={() => switchMode("knowledge")}>
-              <BookOpen size={16} /> 知识库
             </button>
             <button className={mode === "birthdays" ? "active" : ""} onClick={() => switchMode("birthdays")}>
               <Cake size={16} /> 生日
             </button>
             <button className={mode === "anniversaries" ? "active" : ""} onClick={() => switchMode("anniversaries")}>
               <Heart size={16} /> 纪念日
+            </button>
+            <button className={mode === "holidays" ? "active" : ""} onClick={() => switchMode("holidays")}>
+              <PartyPopper size={16} /> 节日
             </button>
           </div>
         )}
@@ -1459,12 +1747,14 @@ export function NotesModule({
                 openCreateBirthday();
               } else if (mode === "anniversaries") {
                 openCreateAnniversary();
+              } else if (mode === "holidays") {
+                openCreateHoliday();
               } else {
                 void createNewNote();
               }
             }}
           >
-            <FilePlus2 size={16} /> {mode === "birthdays" ? "新建生日" : mode === "anniversaries" ? "新建纪念日" : "新建记录"}
+            <FilePlus2 size={16} /> {mode === "birthdays" ? "新建生日" : mode === "anniversaries" ? "新建纪念日" : mode === "holidays" ? "新建节日" : "新建记录"}
           </button>
         </div>
       </div>
@@ -1473,6 +1763,21 @@ export function NotesModule({
       {mode === "notes" ? (
         <div className="notes-layout notes-layout-cards">
           <section className="notes-list-panel">
+            <button
+              type="button"
+              className="notes-knowledge-entry"
+              onClick={() => {
+                switchMode("knowledge");
+                void loadKnowledgeOverview();
+              }}
+            >
+              <span className="notes-knowledge-entry-icon"><BookOpen size={18} /></span>
+              <span className="notes-knowledge-entry-text">
+                <strong>知识库</strong>
+                <small>查看和基于知识库分析</small>
+              </span>
+              <ChevronRight size={18} />
+            </button>
             <label className="notes-search">
               <Search size={15} />
               <input
@@ -1514,7 +1819,7 @@ export function NotesModule({
                       },
                     });
                   }}
-                  onView={() => setNoteDetail(note)}
+                  onView={() => void openNoteEditor(note)}
                   className={`notes-record-card ${note.id === selectedId ? "active" : ""}`}
                 >
                   <div className="notes-record-card-head">
@@ -1702,7 +2007,7 @@ export function NotesModule({
             })}
           </section>
         </div>
-      ) : (
+      ) : mode === "anniversaries" ? (
         <div className="birthday-panel anniversary-panel">
           <div className="birthday-heading">
             <div>
@@ -1745,6 +2050,147 @@ export function NotesModule({
                 </SwipeActionCard>
               );
             })}
+          </section>
+        </div>
+      ) : (
+        <div className="birthday-panel holiday-panel">
+          <div className="birthday-heading">
+            <div>
+              <span className="birthday-kicker holiday-kicker"><PartyPopper size={15} /> 全年节日</span>
+              <h3>记住每一个值得庆祝的日子</h3>
+            </div>
+          </div>
+
+          <div className="holiday-switch-card">
+            <label className="holiday-switch-row">
+              <span>
+                <strong>节日提醒</strong>
+                <small>控制所有节日的提醒总开关</small>
+              </span>
+              <span className="apple-switch">
+                <input
+                  type="checkbox"
+                  checked={holidayReminderEnabled}
+                  onChange={(event) => void onHolidayReminderEnabledChange?.(event.target.checked)}
+                />
+                <span />
+              </span>
+            </label>
+            <label className="holiday-switch-row">
+              <span>
+                <strong>在日历显示</strong>
+                <small>控制所有节日是否显示在事件日历中</small>
+              </span>
+              <span className="apple-switch">
+                <input
+                  type="checkbox"
+                  checked={holidayCalendarEnabled}
+                  onChange={(event) => void onHolidayCalendarEnabledChange?.(event.target.checked)}
+                />
+                <span />
+              </span>
+            </label>
+          </div>
+
+          <section className="birthday-list-card birthday-list-card-full">
+            <div className="birthday-section-title">
+              <strong>节日记录 <em>{activeHolidays.length}</em></strong>
+              <div className="holiday-title-actions">
+                <button
+                  className={holidayArchivedView ? "birthday-refresh active" : "birthday-refresh"}
+                  onClick={() => setHolidayArchivedView((value) => !value)}
+                >
+                  <ArchiveRestore size={14} /> 归档 {archivedHolidays.length}
+                </button>
+                <button className="birthday-refresh" onClick={() => void loadHolidays()} disabled={holidaysLoading}>
+                  <RefreshCw className={holidaysLoading ? "spin" : ""} size={14} /> 刷新
+                </button>
+              </div>
+            </div>
+            {holidayArchivedView ? (
+              archivedHolidays.length === 0 ? (
+                <div className="birthday-empty"><ArchiveRestore size={28} /><span>归档里没有节日</span><small>被删除的节日会保存在这里，可以随时恢复。</small></div>
+              ) : (
+                <>
+                  <button className="holiday-restore-all" onClick={() => void restoreAllHolidays()}>
+                    <ArchiveRestore size={15} /> 恢复全部
+                  </button>
+                  {archivedHolidays.map((item) => (
+                    <div className="birthday-item holiday-item holiday-archived-item" key={item.id}>
+                      <div className="birthday-item-date"><strong>{item.month}</strong><span>月</span></div>
+                      <div className="birthday-item-main">
+                        <div className="birthday-item-head">
+                          <strong>{item.name}</strong>
+                          <span>{holidayDateLabel(item)}</span>
+                        </div>
+                        <p>已移入归档</p>
+                      </div>
+                      <button className="holiday-restore-button" onClick={() => void restoreHoliday(item)}>
+                        <ArchiveRestore size={15} /> 恢复
+                      </button>
+                    </div>
+                  ))}
+                </>
+              )
+            ) : (
+              <>
+                {holidaysLoading && !sortedHolidays.length ? (
+                  <div className="birthday-empty"><Loader2 className="spin" size={18} /> 正在加载节日记录</div>
+                ) : !sortedHolidays.length ? (
+                  <div className="birthday-empty"><PartyPopper size={28} /><span>还没有节日</span><small>点击右上角“新建节日”添加后会显示在事件日历的对应日期。</small></div>
+                ) : sortedHolidays.map((item) => {
+                  const days = daysUntilHoliday(item);
+                  return (
+                    <SwipeActionCard
+                      key={item.id}
+                      id={item.id}
+                      openId={openSwipeId}
+                      onOpenChange={setOpenSwipeId}
+                      onEdit={() => editHoliday(item)}
+                      onDelete={() => { setOpenSwipeId(null); void archiveHoliday(item); }}
+                      onView={() => setHolidayDetail(item)}
+                      className="birthday-item holiday-item"
+                    >
+                      <div className="birthday-item-date"><strong>{item.month}</strong><span>月</span></div>
+                      <div className="birthday-item-main">
+                        <div className="birthday-item-head">
+                          <strong>{item.name}</strong>
+                          <span>{holidayDateLabel(item)}</span>
+                        </div>
+                        <p>{days === 0 ? "就是今天" : days === 1 ? "明天" : days !== null ? `${days} 天后` : "日期待确认"}{item.notes ? ` · ${item.notes}` : ""}</p>
+                        <small>
+                          {item.reminder_enabled ? `每年提醒 · ${item.reminder_time}` : "不提醒"} · {item.show_on_calendar ? "显示在日历" : "不显示在日历"}
+                        </small>
+                        <div className="holiday-item-toggles">
+                          <label
+                            className="holiday-mini-toggle"
+                            onClick={(event) => event.stopPropagation()}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={item.reminder_enabled}
+                              onChange={(event) => void updateHolidayFlags(item, { reminder_enabled: event.target.checked })}
+                            />
+                            <span>提醒</span>
+                          </label>
+                          <label
+                            className="holiday-mini-toggle"
+                            onClick={(event) => event.stopPropagation()}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={item.show_on_calendar}
+                              onChange={(event) => void updateHolidayFlags(item, { show_on_calendar: event.target.checked })}
+                            />
+                            <span>日历显示</span>
+                          </label>
+                        </div>
+                      </div>
+                    </SwipeActionCard>
+                  );
+                })}
+              </>
+            )}
           </section>
         </div>
       )}
@@ -1980,6 +2426,112 @@ export function NotesModule({
         document.body,
       )}
 
+      {holidayEditorOpen && createPortal(
+        <div className="app-dialog-layer birthday-editor-layer" role="presentation" onClick={closeHolidayEditor}>
+          <section
+            className="birthday-editor-sheet holiday-editor-sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-label={holidayEditingId ? "编辑节日" : "新建节日"}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="birthday-editor-head">
+              <div>
+                <span className="birthday-kicker holiday-kicker"><PartyPopper size={15} /> 全年节日</span>
+                <h2>{holidayEditingId ? "编辑节日" : "新建节日"}</h2>
+                <p>提醒未设置具体时间时默认上午 10:00</p>
+              </div>
+              <button
+                type="button"
+                className="app-dialog-close"
+                aria-label="关闭"
+                disabled={holidaySaving}
+                onClick={closeHolidayEditor}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <form
+              className="birthday-editor-form"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void saveHoliday();
+              }}
+            >
+              <div className="birthday-editor-body">
+                <label className="birthday-field">
+                  <span>节日名称</span>
+                  <input ref={holidayNameInputRef} value={holidayName} onChange={(event) => setHolidayName(event.target.value)} placeholder="例如：端午节" maxLength={80} />
+                </label>
+                <div className="birthday-form-row birthday-form-row-single">
+                  <label className="birthday-field">
+                    <span>历法</span>
+                    <select value={holidayCalendar} onChange={(event) => {
+                      const next = event.target.value as HolidayCalendarType;
+                      setHolidayCalendar(next);
+                      setHolidayLeapMonth(false);
+                      setHolidayDay((day) => clampDateDay(next, "", holidayMonth, day));
+                    }}>
+                      <option value="solar">阳历</option>
+                      <option value="lunar">农历</option>
+                    </select>
+                  </label>
+                </div>
+                <div className="birthday-field birthday-wheel-field">
+                  <span>{holidayCalendar === "lunar" ? "农历日期" : "阳历日期"}</span>
+                  <WheelDatePicker
+                    calendar={holidayCalendar}
+                    year={null}
+                    month={holidayMonth}
+                    day={holidayDay}
+                    yearLabel=""
+                    hideYear
+                    onChange={(next) => {
+                      setHolidayMonth(next.month);
+                      setHolidayDay(next.day);
+                    }}
+                  />
+                </div>
+                <div className="birthday-form-row birthday-form-row-single">
+                  <label className="birthday-field">
+                    <span>提醒时间（可选）</span>
+                    <input type="time" value={holidayReminderTime} disabled={!holidayReminder} onChange={(event) => setHolidayReminderTime(event.target.value)} />
+                  </label>
+                </div>
+                {holidayCalendar === "lunar" && (
+                  <label className="birthday-check">
+                    <input type="checkbox" checked={holidayLeapMonth} onChange={(event) => setHolidayLeapMonth(event.target.checked)} />
+                    <span>按闰月记录（没有闰月时按普通月份提醒）</span>
+                  </label>
+                )}
+                <label className="birthday-check">
+                  <input type="checkbox" checked={holidayReminder} onChange={(event) => setHolidayReminder(event.target.checked)} />
+                  <span>节日当天提醒</span>
+                </label>
+                <label className="birthday-check">
+                  <input type="checkbox" checked={holidayShowOnCalendar} onChange={(event) => setHolidayShowOnCalendar(event.target.checked)} />
+                  <span>显示在事件日历中</span>
+                </label>
+                <label className="birthday-field">
+                  <span>备注（可选）</span>
+                  <textarea value={holidayNotes} onChange={(event) => setHolidayNotes(event.target.value)} placeholder="节日起源、习俗或其他备注" rows={2} />
+                </label>
+              </div>
+              <div className="app-dialog-actions birthday-editor-actions">
+                <button type="button" className="app-dialog-secondary" disabled={holidaySaving} onClick={closeHolidayEditor}>
+                  取消
+                </button>
+                <button type="submit" className="app-dialog-primary" disabled={holidaySaving}>
+                  {holidaySaving ? <Loader2 className="spin" size={15} /> : <Save size={15} />}
+                  {holidayEditingId ? "保存修改" : "添加节日"}
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>,
+        document.body,
+      )}
+
       {birthdayDetail && createPortal(
         <div className="card-detail-layer" role="presentation" onClick={() => setBirthdayDetail(null)}>
           <section className="card-detail-sheet" role="dialog" aria-modal="true" aria-label={birthdayDetail.name} onClick={(event) => event.stopPropagation()}>
@@ -2022,6 +2574,32 @@ export function NotesModule({
             <div className="app-dialog-actions">
               <button type="button" className="app-dialog-secondary" onClick={() => setAnniversaryDetail(null)}>关闭</button>
               <button type="button" className="app-dialog-primary" onClick={() => { const item = anniversaryDetail; setAnniversaryDetail(null); editAnniversary(item); }}>编辑</button>
+            </div>
+          </section>
+        </div>,
+        document.body,
+      )}
+
+      {holidayDetail && createPortal(
+        <div className="card-detail-layer" role="presentation" onClick={() => setHolidayDetail(null)}>
+          <section className="card-detail-sheet" role="dialog" aria-modal="true" aria-label={holidayDetail.name} onClick={(event) => event.stopPropagation()}>
+            <div className="card-detail-head">
+              <div>
+                <span className="birthday-kicker holiday-kicker"><PartyPopper size={15} /> 节日</span>
+                <h2>{holidayDetail.name}</h2>
+                <p>{holidayDateLabel(holidayDetail)}</p>
+              </div>
+              <button type="button" className="app-dialog-close" aria-label="关闭" onClick={() => setHolidayDetail(null)}><X size={18} /></button>
+            </div>
+            <div className="card-detail-body">
+              <p className="card-detail-text">
+                {holidayDetail.reminder_enabled ? `每年提醒 · ${holidayDetail.reminder_time}` : "不提醒"} · {holidayDetail.show_on_calendar ? "显示在日历" : "不显示在日历"}
+              </p>
+              {holidayDetail.notes && <p className="card-detail-text">{holidayDetail.notes}</p>}
+            </div>
+            <div className="app-dialog-actions">
+              <button type="button" className="app-dialog-secondary" onClick={() => setHolidayDetail(null)}>关闭</button>
+              <button type="button" className="app-dialog-primary" onClick={() => { const item = holidayDetail; setHolidayDetail(null); editHoliday(item); }}>编辑</button>
             </div>
           </section>
         </div>,

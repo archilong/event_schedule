@@ -356,6 +356,62 @@
   background: var(--surface-subtle);
 }
 
+.notes-knowledge-entry {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 56px;
+  margin-bottom: 10px;
+  padding: 10px 14px;
+  border: 1px solid rgba(59, 130, 246, 0.2);
+  border-radius: 14px;
+  background: linear-gradient(135deg, rgba(59, 130, 246, 0.1), rgba(139, 92, 246, 0.08));
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.notes-knowledge-entry:active {
+  transform: scale(0.99);
+}
+
+.notes-knowledge-entry-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  color: var(--blue);
+  background: rgba(59, 130, 246, 0.14);
+}
+
+.notes-knowledge-entry-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.notes-knowledge-entry-text strong {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.notes-knowledge-entry-text small {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.notes-knowledge-entry > svg {
+  flex: 0 0 auto;
+  color: var(--muted);
+}
+
 .notes-search input {
   width: 100%;
   height: 36px;
@@ -1490,6 +1546,177 @@
   height: 5px;
   border-radius: 50%;
   background: #3b82f6;
+}
+
+.holiday-dot {
+  position: absolute;
+  bottom: 3px;
+  left: calc(50% + 12px);
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #f59e0b;
+}
+
+.wechat-calendar-day .holiday-dot {
+  left: calc(50% + 15px);
+}
+
+.holiday-kicker {
+  color: #d97706;
+}
+
+.holiday-item .birthday-item-date {
+  color: #d97706;
+  background: rgba(245, 158, 11, 0.12);
+}
+
+.holiday-agenda-event {
+  grid-template-columns: auto minmax(0, 1fr);
+  border-color: rgba(245, 158, 11, 0.28);
+  background: rgba(245, 158, 11, 0.07);
+}
+
+.agenda-event .holiday-agenda-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  overflow: visible;
+  border-radius: 10px;
+  color: #d97706;
+  background: rgba(245, 158, 11, 0.15);
+  font-size: inherit;
+  text-overflow: clip;
+  white-space: normal;
+}
+
+.holiday-detail-icon {
+  color: #d97706;
+  background: rgba(245, 158, 11, 0.15);
+}
+
+.holiday-switch-card {
+  display: grid;
+  gap: 2px;
+  padding: 4px 14px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--panel);
+}
+
+.holiday-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+}
+
+.holiday-switch-row + .holiday-switch-row {
+  border-top: 0.5px solid var(--line);
+}
+
+.holiday-switch-row span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.holiday-switch-row strong {
+  font-size: 14px;
+  color: var(--ink);
+}
+
+.holiday-switch-row small {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.holiday-title-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.holiday-title-actions .birthday-refresh.active {
+  color: var(--blue);
+  background: var(--blue-soft);
+}
+
+.holiday-item-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 7px;
+}
+
+.holiday-mini-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  background: var(--surface-subtle);
+  font-size: 11px;
+}
+
+.holiday-mini-toggle input {
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  accent-color: var(--blue);
+}
+
+.holiday-restore-all {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 36px;
+  margin-bottom: 8px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--blue);
+  background: var(--surface-subtle);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.holiday-archived-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  opacity: 0.86;
+}
+
+.holiday-archived-item .birthday-item-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.holiday-restore-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  color: var(--blue);
+  background: var(--blue-soft);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.wheel-date-picker.is-month-day-only .wheel-column-scroll {
+  padding-top: 0;
 }
 
 .wechat-calendar-day .birthday-dot {

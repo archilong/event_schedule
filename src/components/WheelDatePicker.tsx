@@ -90,6 +90,7 @@ interface WheelDatePickerProps {
   day: number;
   onChange: (next: { year: number | null; month: number; day: number }) => void;
   yearLabel?: string;
+  hideYear?: boolean;
 }
 
 function daysInMonth(calendar: "solar" | "lunar", year: number | null, month: number) {
@@ -106,6 +107,7 @@ export function WheelDatePicker({
   day,
   onChange,
   yearLabel = "年份",
+  hideYear = false,
 }: WheelDatePickerProps) {
   const currentYear = new Date().getFullYear();
   const yearOptions = useMemo<WheelColumnOption[]>(() => [
@@ -153,9 +155,11 @@ export function WheelDatePicker({
   };
 
   return (
-    <div className="wheel-date-picker">
-      <WheelColumn label={yearLabel} options={yearOptions} value={year} onChange={updateYear} width="34%" />
-      <WheelColumn label="月份" options={monthOptions} value={month} onChange={updateMonth} width="30%" />
+    <div className={`wheel-date-picker${hideYear ? " is-month-day-only" : ""}`}>
+      {!hideYear && (
+        <WheelColumn label={yearLabel} options={yearOptions} value={year} onChange={updateYear} width="34%" />
+      )}
+      <WheelColumn label="月份" options={monthOptions} value={month} onChange={updateMonth} width={hideYear ? "48%" : "30%"} />
       <WheelColumn
         label="日期"
         options={dayOptions}
@@ -163,7 +167,7 @@ export function WheelDatePicker({
         onChange={(nextDay) => {
           if (nextDay !== null) onChange({ year, month, day: nextDay });
         }}
-        width="30%"
+        width={hideYear ? "48%" : "30%"}
       />
       <span className="wheel-selection-band" aria-hidden="true" />
     </div>

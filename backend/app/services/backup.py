@@ -18,7 +18,7 @@ from sqlmodel import Session, select
 
 from app.config import get_settings
 from app.db import engine, snapshot_sqlite_database
-from app.models import Anniversary, Birthday, ButlerChange, ButlerConversation, ButlerGeneratedFile, ButlerMessage, ButlerTurn, Event, ExtractionJob, FreeModelConfig, KnowledgeCard, KnowledgeChunk, ModelProfile, Note, NoteAsset, NoteRevision, Source, SourceType, Tag, User
+from app.models import Anniversary, Birthday, ButlerChange, ButlerConversation, ButlerGeneratedFile, ButlerMessage, ButlerTurn, Event, ExtractionJob, FreeModelConfig, Holiday, KnowledgeCard, KnowledgeChunk, ModelProfile, Note, NoteAsset, NoteRevision, Source, SourceType, Tag, User
 
 
 logger = logging.getLogger(__name__)
@@ -206,6 +206,7 @@ def _export_json(backup_dir: Path) -> None:
             "events": [item.model_dump(mode="json") for item in session.exec(select(Event)).all()],
             "birthdays": [item.model_dump(mode="json") for item in session.exec(select(Birthday)).all()],
             "anniversaries": [item.model_dump(mode="json") for item in session.exec(select(Anniversary)).all()],
+            "holidays": [item.model_dump(mode="json") for item in session.exec(select(Holiday)).all()],
             "model_profiles": [
                 _redact_model_profile(item.model_dump(mode="json"))
                 for item in session.exec(select(ModelProfile)).all()
@@ -252,6 +253,7 @@ def _write_backup_manifest(backup_dir: Path, backup_date: str, timestamp: str) -
         "events": 0,
         "birthdays": 0,
         "anniversaries": 0,
+        "holidays": 0,
         "sources": 0,
         "tags": 0,
         "model_profiles": 0,
@@ -267,7 +269,7 @@ def _write_backup_manifest(backup_dir: Path, backup_date: str, timestamp: str) -
     }
     if export_path.exists():
         payload = json.loads(export_path.read_text(encoding="utf-8"))
-        for key in ("users", "events", "birthdays", "anniversaries", "sources", "tags", "model_profiles", "free_models", "butler_conversations", "butler_messages", "notes", "note_assets", "note_revisions", "knowledge_chunks", "knowledge_cards"):
+        for key in ("users", "events", "birthdays", "anniversaries", "holidays", "sources", "tags", "model_profiles", "free_models", "butler_conversations", "butler_messages", "notes", "note_assets", "note_revisions", "knowledge_chunks", "knowledge_cards"):
             counts[key] = len(payload.get(key) or [])
     manifest = {
         "date": backup_date,
@@ -301,6 +303,7 @@ def _render_manifest_markdown(manifest: dict[str, object]) -> str:
         f"- 事项数：`{counts['events']}`",
         f"- 生日记录数：`{counts.get('birthdays', 0)}`",
         f"- 纪念日记录数：`{counts.get('anniversaries', 0)}`",
+        f"- 节日记录数：`{counts.get('holidays', 0)}`",
         f"- 来源数：`{counts['sources']}`",
         f"- 免费模型数：`{counts['free_models']}`",
         f"- 事件管家对话数：`{counts['butler_conversations']}`",

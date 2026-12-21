@@ -2,7 +2,7 @@ from sqlmodel import Session, select
 
 from app.config import get_settings
 from app.model_capabilities import normalize_model_capabilities
-from app.models import Event, FreeModelConfig, ModelProfile, Source, Tag, User
+from app.models import Event, FreeModelConfig, Holiday, ModelProfile, Source, Tag, User
 from app.utils import hash_password
 
 
@@ -15,6 +15,83 @@ DEFAULT_TAGS = [
 
 FREE_MODEL_PROVIDER = "limited_free"
 FREE_MODEL_NAME = "限时免费模型"
+
+BUILTIN_HOLIDAYS = [
+    ("solar-new-year", "元旦", "solar", 1, 1),
+    ("valentine", "情人节", "solar", 2, 14),
+    ("womens-day", "妇女节", "solar", 3, 8),
+    ("tree-planting", "植树节", "solar", 3, 12),
+    ("april-fools", "愚人节", "solar", 4, 1),
+    ("labor-day", "劳动节", "solar", 5, 1),
+    ("youth-day", "青年节", "solar", 5, 4),
+    ("childrens-day", "儿童节", "solar", 6, 1),
+    ("party-day", "建党节", "solar", 7, 1),
+    ("army-day", "建军节", "solar", 8, 1),
+    ("teachers-day", "教师节", "solar", 9, 10),
+    ("national-day", "国庆节", "solar", 10, 1),
+    ("christmas", "圣诞节", "solar", 12, 25),
+    ("spring-festival", "春节", "lunar", 1, 1),
+    ("lantern-festival", "元宵节", "lunar", 1, 15),
+    ("dragon-head", "龙抬头", "lunar", 2, 2),
+    ("dragon-boat", "端午节", "lunar", 5, 5),
+    ("qixi", "七夕节", "lunar", 7, 7),
+    ("ghost-festival", "中元节", "lunar", 7, 15),
+    ("mid-autumn", "中秋节", "lunar", 8, 15),
+    ("double-ninth", "重阳节", "lunar", 9, 9),
+    ("laba", "腊八节", "lunar", 12, 8),
+    ("little-new-year", "小年", "lunar", 12, 23),
+    ("new-years-eve", "除夕", "lunar", 12, 30),
+]
+
+
+def ensure_builtin_holidays(session: Session, user: User) -> int:
+    existing_rows = list(
+        session.exec(
+            select(Holiday).where(
+                Holiday.user_id == user.id,
+                Holiday.builtin_key.is_not(None),
+            )
+        ).all()
+    )
+    existing_keys = {item.builtin_key for item in existing_rows if item.builtin_key}
+    created = 0
+    for key, name, calendar_type, month, day in BUILTIN_HOLIDAYS:
+        if key in existing_keys:
+            continue
+        matching_custom = session.exec(
+            select(Holiday).where(
+                Holiday.user_id == user.id,
+                Holiday.builtin_key.is_(None),
+                Holiday.name == name,
+                Holiday.calendar_type == calendar_type,
+                Holiday.month == month,
+                Holiday.day == day,
+            )
+        ).first()
+        if matching_custom:
+            matching_custom.builtin_key = key
+            session.add(matching_custom)
+            existing_keys.add(key)
+            continue
+        session.add(
+            Holiday(
+                id=f"builtin-{user.id[:24]}-{key}",
+                user_id=user.id,
+                name=name,
+                calendar_type=calendar_type,
+                month=month,
+                day=day,
+                is_leap_month=False,
+                builtin_key=key,
+                reminder_enabled=True,
+                reminder_time="10:00",
+                show_on_calendar=True,
+                notes="",
+            )
+        )
+        existing_keys.add(key)
+        created += 1
+    return created
 
 
 def seed_defaults(session: Session) -> None:
@@ -40,6 +117,7 @@ def seed_defaults(session: Session) -> None:
 
 
 def seed_user_workspace(session: Session, user: User) -> None:
+    ensure_builtin_holidays(session, user)
     for name, color in DEFAULT_TAGS:
         existing = session.exec(select(Tag).where(Tag.user_id == user.id, Tag.name == name, Tag.parent_id.is_(None))).first()
         if not existing:

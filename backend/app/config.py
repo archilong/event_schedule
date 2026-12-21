@@ -54,10 +54,10 @@ class Settings(BaseSettings):
     ai_tokens_per_point: int = 10_000
     ai_usage_retention_days: int = 90
     ai_quota_reservation_seconds: int = 600
-    app_update_version: str = "0.0.37"
-    app_update_version_code: int = 44
+    app_update_version: str = "0.0.38"
+    app_update_version_code: int = 45
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.37：修复来源图片预览居中并支持缩放、拖动查看；优化日历上滑收起手势，拖动过程实时跟随手指并在松手后平滑吸附。"
+    app_update_notes: str = "事件管家 0.0.38：新增全年节日管理，支持内置节日、单条提醒和日历显示开关、归档恢复；修复已有账户节日未自动初始化的问题；优化日期选择、记录卡片与日历交互。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

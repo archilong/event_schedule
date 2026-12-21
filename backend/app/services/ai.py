@@ -14,6 +14,12 @@ from app.models import ModelProfile, Priority
 from app.schemas import ExtractedEventDraft
 from app.services.ai_usage import post_chat_completion
 from app.services.http_client import get_http_client
+from app.services.relative_dates import (
+    adjust_event_datetime,
+    has_explicit_date,
+    has_tomorrow_keyword,
+    is_early_morning,
+)
 
 
 SYSTEM_PROMPT = """你是一个中文事件日程抽取引擎。你的任务是从聊天通知、文档内容或语音转写中抽取需要创建日程的事件。
@@ -41,6 +47,7 @@ SYSTEM_PROMPT = """你是一个中文事件日程抽取引擎。你的任务是�
 规则：
 - 不确定时返回 null 和 warning，不要编造。
 - 相对日期必须基于用户提供的 source_time 解析。
+- 如果 source_time 是凌晨（00:00-05:59），用户说的“明天”通常实际指当天，应按 source_time 的当天处理，并写入 warnings。
 - 如果只有日期没有具体时间，默认当天 23:59，并在 warnings 说明。
 - 如果文本不是事件通知，返回 {"events": []}。
 - 一段内容有多个事件时返回多个 event。
@@ -277,6 +284,8 @@ async def _extract_drafts_from_messages(
         return [], raw, True, ["模型完成了图片识别，但没有返回可创建事件。"]
     if fallback_content is not None:
         _apply_rule_deadline_corrections(drafts, fallback_content, source_time)
+    else:
+        _adjust_model_drafts_for_early_morning(drafts, "", source_time)
     return drafts, raw, False, []
 
 
@@ -434,14 +443,44 @@ def _apply_rule_deadline_corrections(drafts: list[ExtractedEventDraft], content:
 
     for draft in drafts:
         if not draft.deadline_at:
-            draft.deadline_at = rule_deadline
+            draft.deadline_at = adjust_event_datetime(
+                rule_deadline,
+                source_time,
+                timezone_name=get_settings().app_timezone,
+                source_text=text,
+                require_tomorrow_keyword=False,
+            )
             draft.can_create = True
             draft.warnings.append("已根据原文明确时间补全截止时间。")
             if has_date_hint and not has_time_hint:
                 draft.warnings.append("原文没有说明具体时间，已默认截止时间为当天 23:59。")
+            if has_tomorrow_keyword(text):
+                if is_early_morning(source_time, get_settings().app_timezone):
+                    draft.warnings.append("当前处于凌晨，已将“明天”按今天处理。")
             continue
         model_deadline = _ensure_aware(draft.deadline_at)
         normalized_rule = _ensure_aware(rule_deadline)
+        early_morning_tomorrow = (
+            is_early_morning(source_time, get_settings().app_timezone)
+            and has_tomorrow_keyword(text)
+            and not has_explicit_date(text)
+        )
+        adjusted_model_deadline = adjust_event_datetime(
+            model_deadline,
+            source_time,
+            timezone_name=get_settings().app_timezone,
+            source_text=text,
+            require_tomorrow_keyword=True,
+        )
+        if adjusted_model_deadline != model_deadline:
+            draft.deadline_at = adjusted_model_deadline
+            draft.warnings.append("当前处于凌晨，已将“明天”按今天处理。")
+            draft.can_create = True
+        elif early_morning_tomorrow and normalized_rule.date() != model_deadline.date():
+            draft.deadline_at = rule_deadline
+            draft.warnings.append("当前处于凌晨，已将“明天”按今天处理。")
+            draft.can_create = True
+            continue
         if (
             (has_time_hint or (has_date_hint and not has_time_hint))
             and model_deadline.date() == normalized_rule.date()
@@ -519,6 +558,8 @@ def _find_deadline(text: str, source_time: datetime) -> datetime | None:
     for label, offset in relative.items():
         if label in text:
             hour, minute = _find_time(text)
+            if label in {"明天", "明日"} and base.hour < 6:
+                offset = 0
             target = base + timedelta(days=offset)
             return target.replace(hour=hour, minute=minute, second=0, microsecond=0).astimezone(timezone.utc)
 
@@ -559,11 +600,59 @@ def _has_explicit_time_hint(text: str) -> bool:
 
 
 def _has_explicit_date_hint(text: str) -> bool:
-    if re.search(r"\d{1,4}\s*[-/年月]\s*\d{1,2}", text):
+    if has_explicit_date(text):
         return True
     if any(label in text for label in ["今天", "今日", "明天", "明日", "后天", "周一", "周二", "周三", "周四", "周五", "周六", "周日", "周天", "星期"]):
         return True
     return False
+
+
+def _adjust_model_drafts_for_early_morning(
+    drafts: list[ExtractedEventDraft],
+    content: str,
+    source_time: datetime,
+) -> None:
+    """Apply the early-morning “tomorrow means today” rule to LLM output."""
+    if not drafts or not is_early_morning(source_time, get_settings().app_timezone):
+        return
+    if content and not has_tomorrow_keyword(content):
+        return
+    for draft in drafts:
+        evidence_text = " ".join(
+            str(item.get("quote") or "")
+            for item in draft.evidence
+            if isinstance(item, dict)
+        )
+        if content:
+            source_text = content
+        elif evidence_text:
+            source_text = evidence_text
+        else:
+            source_text = ""
+        if has_explicit_date(source_text):
+            continue
+        if source_text and not has_tomorrow_keyword(source_text):
+            continue
+        if draft.deadline_at is not None:
+            adjusted = adjust_event_datetime(
+                draft.deadline_at,
+                source_time,
+                timezone_name=get_settings().app_timezone,
+                source_text=source_text,
+                require_tomorrow_keyword=False,
+            )
+            if adjusted != draft.deadline_at:
+                draft.deadline_at = adjusted
+                draft.can_create = True
+                draft.warnings.append("当前处于凌晨，已将“明天”按今天处理。")
+        if draft.start_at is not None:
+            draft.start_at = adjust_event_datetime(
+                draft.start_at,
+                source_time,
+                timezone_name=get_settings().app_timezone,
+                source_text=source_text,
+                require_tomorrow_keyword=False,
+            )
 
 
 def _default_day_end(source_time: datetime) -> datetime:

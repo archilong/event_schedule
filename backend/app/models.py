@@ -3,7 +3,7 @@ from enum import Enum
 from typing import Optional
 from uuid import uuid4
 
-from sqlalchemy import Column, Index, Text, UniqueConstraint
+from sqlalchemy import Column, Index, Text, UniqueConstraint, event as sa_event
 from sqlmodel import Field, SQLModel
 
 
@@ -54,6 +54,8 @@ class User(SQLModel, table=True):
     username: str = Field(index=True, unique=True)
     password_hash: str
     knowledge_auto_refine: bool = Field(default=True)
+    holiday_reminder_enabled: bool = Field(default=True)
+    holiday_calendar_enabled: bool = Field(default=True)
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)
 
@@ -120,6 +122,25 @@ class Event(SQLModel, table=True):
     timezone: str = "Asia/Shanghai"
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)
+
+
+_EVENT_DATETIME_FIELDS = (
+    "issued_at",
+    "deadline_at",
+    "start_at",
+    "reminder_at",
+    "created_at",
+    "updated_at",
+)
+
+
+@sa_event.listens_for(Event, "before_insert")
+@sa_event.listens_for(Event, "before_update")
+def _normalize_event_datetimes(mapper, connection, target: Event) -> None:
+    for field_name in _EVENT_DATETIME_FIELDS:
+        value = getattr(target, field_name, None)
+        if isinstance(value, datetime) and value.tzinfo is not None:
+            setattr(target, field_name, value.astimezone(timezone.utc).replace(tzinfo=None))
 
 
 class FreeModelConfig(SQLModel, table=True):
@@ -293,6 +314,24 @@ class Anniversary(SQLModel, table=True):
     reminder_enabled: bool = Field(default=True, index=True)
     reminder_time: str = Field(default="10:00")
     notes: str = Field(default="", sa_column=Column(Text))
+    created_at: datetime = Field(default_factory=utc_now, index=True)
+    updated_at: datetime = Field(default_factory=utc_now, index=True)
+
+
+class Holiday(SQLModel, table=True):
+    id: str = Field(default_factory=new_id, primary_key=True)
+    user_id: str = Field(foreign_key="user.id", index=True)
+    name: str = Field(index=True)
+    calendar_type: str = Field(default="solar", index=True)
+    month: int = Field(default=1)
+    day: int = Field(default=1)
+    is_leap_month: bool = Field(default=False)
+    builtin_key: Optional[str] = Field(default=None, index=True)
+    reminder_enabled: bool = Field(default=True, index=True)
+    reminder_time: str = Field(default="10:00")
+    show_on_calendar: bool = Field(default=True, index=True)
+    notes: str = Field(default="", sa_column=Column(Text))
+    deleted_at: Optional[datetime] = Field(default=None, index=True)
     created_at: datetime = Field(default_factory=utc_now, index=True)
     updated_at: datetime = Field(default_factory=utc_now, index=True)
 

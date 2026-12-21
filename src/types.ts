@@ -1,5 +1,6 @@
 import type { AnniversaryItem } from "./utils/anniversaries";
 import type { BirthdayItem } from "./utils/birthdays";
+import type { HolidayItem } from "./utils/holidays";
 
 export type EventStatus = "pending" | "in_progress" | "done" | "archived" | "trashed";
 export type Priority = "low" | "normal" | "high" | "urgent";
@@ -176,10 +177,10 @@ export interface PageAssistantStep {
 export interface PageAssistantResourceUpdate {
   event_id: string;
   type: "resource.updated";
-  resource_type: "note" | "event" | "birthday" | "anniversary";
+  resource_type: "note" | "event" | "birthday" | "anniversary" | "holiday";
   action: "created" | "updated";
   summary: string;
-  resource: NoteItem | EventItem | BirthdayItem | AnniversaryItem;
+  resource: NoteItem | EventItem | BirthdayItem | AnniversaryItem | import("./utils/holidays").HolidayItem;
 }
 
 export interface PageAssistantTurn {
@@ -414,8 +415,11 @@ export interface SyncSnapshot {
   tags: Tag[];
   birthdays: import("./utils/birthdays").BirthdayItem[];
   anniversaries: AnniversaryItem[];
+  holidays: HolidayItem[];
   notes: NoteItem[];
   preferences?: {
     knowledge_auto_refine?: boolean;
+    holiday_reminder_enabled?: boolean;
+    holiday_calendar_enabled?: boolean;
   };
 }

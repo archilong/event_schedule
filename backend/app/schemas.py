@@ -41,10 +41,14 @@ class AuthUserRead(BaseModel):
 
 class UserPreferencesRead(BaseModel):
     knowledge_auto_refine: bool = True
+    holiday_reminder_enabled: bool = True
+    holiday_calendar_enabled: bool = True
 
 
 class UserPreferencesUpdate(BaseModel):
-    knowledge_auto_refine: bool
+    knowledge_auto_refine: Optional[bool] = None
+    holiday_reminder_enabled: Optional[bool] = None
+    holiday_calendar_enabled: Optional[bool] = None
 
 
 class AuthResponse(BaseModel):
@@ -468,6 +472,49 @@ class AnniversaryRead(BaseModel):
     updated_at: datetime
 
 
+class HolidayCreate(BaseModel):
+    id: Optional[str] = Field(default=None, max_length=64)
+    name: str = Field(min_length=1, max_length=80)
+    calendar_type: Literal["solar", "lunar"] = "solar"
+    month: int = Field(ge=1, le=12)
+    day: int = Field(ge=1, le=31)
+    is_leap_month: bool = False
+    builtin_key: Optional[str] = Field(default=None, max_length=64)
+    reminder_enabled: bool = True
+    reminder_time: str = Field(default="10:00", max_length=5)
+    show_on_calendar: bool = True
+    notes: str = Field(default="", max_length=2000)
+
+
+class HolidayUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    calendar_type: Optional[Literal["solar", "lunar"]] = None
+    month: Optional[int] = Field(default=None, ge=1, le=12)
+    day: Optional[int] = Field(default=None, ge=1, le=31)
+    is_leap_month: Optional[bool] = None
+    reminder_enabled: Optional[bool] = None
+    reminder_time: Optional[str] = Field(default=None, max_length=5)
+    show_on_calendar: Optional[bool] = None
+    notes: Optional[str] = Field(default=None, max_length=2000)
+
+
+class HolidayRead(BaseModel):
+    id: str
+    name: str
+    calendar_type: Literal["solar", "lunar"]
+    month: int
+    day: int
+    is_leap_month: bool
+    builtin_key: Optional[str]
+    reminder_enabled: bool
+    reminder_time: str
+    show_on_calendar: bool
+    notes: str
+    deleted_at: Optional[datetime] = None
+    created_at: datetime
+    updated_at: datetime
+
+
 class NoteRevisionRead(BaseModel):
     id: str
     note_id: str
@@ -722,6 +769,7 @@ class BootstrapRead(BaseModel):
     models: list[ModelProfileRead] = Field(default_factory=list)
     birthdays: list[BirthdayRead] = Field(default_factory=list)
     anniversaries: list[AnniversaryRead] = Field(default_factory=list)
+    holidays: list[HolidayRead] = Field(default_factory=list)
     stats: StatsRead
 
 
@@ -730,6 +778,7 @@ class SyncSnapshotRead(BaseModel):
     tags: list[dict[str, Any]] = Field(default_factory=list)
     birthdays: list[dict[str, Any]] = Field(default_factory=list)
     anniversaries: list[dict[str, Any]] = Field(default_factory=list)
+    holidays: list[dict[str, Any]] = Field(default_factory=list)
     notes: list[dict[str, Any]] = Field(default_factory=list)
     preferences: dict[str, Any] = Field(default_factory=dict)
 
@@ -739,6 +788,7 @@ class SyncSnapshotWrite(BaseModel):
     tags: list[dict[str, Any]] = Field(default_factory=list)
     birthdays: list[dict[str, Any]] = Field(default_factory=list)
     anniversaries: list[dict[str, Any]] = Field(default_factory=list)
+    holidays: list[dict[str, Any]] = Field(default_factory=list)
     notes: list[dict[str, Any]] = Field(default_factory=list)
     preferences: dict[str, Any] = Field(default_factory=dict)
 

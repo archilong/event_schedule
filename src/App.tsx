@@ -22,6 +22,7 @@ import {
   ListChecks,
   Loader2,
   Mic,
+  PartyPopper,
   Pencil,
   Plus,
   RotateCcw,
@@ -62,6 +63,7 @@ import {
 } from "./offlineSync";
 import { AppleSegmentSelect, AppleSelect, type ApplePickerOption } from "./components/ApplePicker";
 import { ButlerIcon } from "./components/ButlerIcon";
+import { compareTags, sortTags } from "./utils/tags";
 import { ButlerModule as ButlerModuleComponent } from "./components/ButlerModule";
 import { buildAssistantContextKey, FloatingAssistant, type AssistantContext, type AssistantOpenRequest } from "./components/FloatingAssistant";
 import { AppDialog, type AppDialogRequest } from "./components/AppDialog";
@@ -80,6 +82,13 @@ import {
   type AnniversaryItem,
   type AnniversaryOccurrence,
 } from "./utils/anniversaries";
+import {
+  holidayDateLabel,
+  holidayOccurrencesInYear,
+  upcomingHolidayOccurrences,
+  type HolidayItem,
+  type HolidayOccurrence,
+} from "./utils/holidays";
 import type { NotesPageAiBridge } from "./components/NotesModule";
 import type { ActiveNoteContext } from "./components/NotesModule";
 import type { EventsPageAiBridge } from "./components/EventsModule";
@@ -213,11 +222,11 @@ type StatusFilter = "all" | "active" | "done" | "overdue";
 type EventQuickFilter = StatusFilter;
 type EventSortMode = "urgency" | "deadline" | "remaining" | "created";
 type ReminderRuleKey = "overdueDaily" | "todayAgendaDaily";
-type ScheduledReminderKind = "eventReminder" | "birthday" | "anniversary" | ReminderRuleKey;
+type ScheduledReminderKind = "eventReminder" | "birthday" | "anniversary" | "holiday" | ReminderRuleKey;
 type ReminderRule = { enabled: boolean; days: number; time: string };
 type AlarmSettings = { enabled: boolean; sound: boolean; vibration: boolean };
 type ReminderSettings = Record<ReminderRuleKey, ReminderRule> & { alarm: AlarmSettings };
-type BootstrapCache = { events: EventItem[]; tags: Tag[]; models: ModelProfile[]; stats: Stats | null; birthdays?: BirthdayItem[]; anniversaries?: AnniversaryItem[]; cachedAt: string };
+type BootstrapCache = { events: EventItem[]; tags: Tag[]; models: ModelProfile[]; stats: Stats | null; birthdays?: BirthdayItem[]; anniversaries?: AnniversaryItem[]; holidays?: HolidayItem[]; cachedAt: string };
 type EventNameModalState = { title: string; events: EventItem[] };
 type AlarmOverlayState = { title: string; body: string; eventTitles: string[] };
 type NativePermissionStatus = {
@@ -636,10 +645,13 @@ function App() {
   const [settingsSection, setSettingsSection] = useState<SettingsSection>(null);
   const [focusPermissionsToken, setFocusPermissionsToken] = useState(0);
   const [events, setEvents] = useState<EventItem[]>(() => hydrateEventsReminders(initialLocalWorkspace?.events ?? initialBootstrapCache?.events ?? []));
-  const [tags, setTags] = useState<Tag[]>(() => initialLocalWorkspace?.tags ?? initialBootstrapCache?.tags ?? []);
+  const [tags, setTags] = useState<Tag[]>(() => sortTags(initialLocalWorkspace?.tags ?? initialBootstrapCache?.tags ?? []));
   const [models, setModels] = useState<ModelProfile[]>(() => initialLocalWorkspace?.models ?? initialBootstrapCache?.models ?? []);
   const [birthdays, setBirthdays] = useState<BirthdayItem[]>(() => initialLocalWorkspace?.birthdays ?? initialBootstrapCache?.birthdays ?? []);
   const [anniversaries, setAnniversaries] = useState<AnniversaryItem[]>(() => initialLocalWorkspace?.anniversaries ?? initialBootstrapCache?.anniversaries ?? []);
+  const [holidays, setHolidays] = useState<HolidayItem[]>(() => initialLocalWorkspace?.holidays ?? initialBootstrapCache?.holidays ?? []);
+  const [holidayReminderEnabled, setHolidayReminderEnabled] = useState(() => initialLocalWorkspace?.preferences?.holiday_reminder_enabled !== false);
+  const [holidayCalendarEnabled, setHolidayCalendarEnabled] = useState(() => initialLocalWorkspace?.preferences?.holiday_calendar_enabled !== false);
   const [stats, setStats] = useState<Stats | null>(() => initialLocalWorkspace?.stats ?? initialBootstrapCache?.stats ?? null);
   const [selectedEvent, setSelectedEvent] = useState<EventItem | null>(null);
   const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null);
@@ -670,6 +682,7 @@ function App() {
   const modelsRef = useRef(models);
   const birthdaysRef = useRef(birthdays);
   const anniversariesRef = useRef(anniversaries);
+  const holidaysRef = useRef(holidays);
   const statsRef = useRef(stats);
   const refreshRetryTimerRef = useRef<number | null>(null);
   const refreshRetryDelayRef = useRef(8_000);
@@ -686,6 +699,7 @@ function App() {
   modelsRef.current = models;
   birthdaysRef.current = birthdays;
   anniversariesRef.current = anniversaries;
+  holidaysRef.current = holidays;
   statsRef.current = stats;
 
   const activeUpdatePrompt = updatePrompt ?? launchUpdatePrompt;
@@ -754,14 +768,23 @@ function App() {
     tags: Tag[];
     birthdays: BirthdayItem[];
     anniversaries: AnniversaryItem[];
+    holidays: HolidayItem[];
     models: ModelProfile[];
     stats: Stats | null;
+    preferences?: Record<string, unknown>;
   }) => {
     const hydratedEvents = hydrateEventsReminders(workspace.events);
     setEvents(hydratedEvents);
-    setTags(workspace.tags);
+    setTags(sortTags(workspace.tags));
     setBirthdays(workspace.birthdays);
     setAnniversaries(workspace.anniversaries);
+    setHolidays(workspace.holidays ?? []);
+    if (workspace.preferences?.holiday_reminder_enabled !== undefined) {
+      setHolidayReminderEnabled(workspace.preferences.holiday_reminder_enabled !== false);
+    }
+    if (workspace.preferences?.holiday_calendar_enabled !== undefined) {
+      setHolidayCalendarEnabled(workspace.preferences.holiday_calendar_enabled !== false);
+    }
     setModels(workspace.models);
     setStats(workspace.stats);
     setSelectedEvent((current) => current ? hydratedEvents.find((event) => event.id === current.id) ?? null : null);
@@ -780,6 +803,8 @@ function App() {
     });
     applyWorkspaceToUi(next);
     setKnowledgeAutoRefine(remote.preferences?.knowledge_auto_refine !== false);
+    setHolidayReminderEnabled(remote.preferences?.holiday_reminder_enabled !== false);
+    setHolidayCalendarEnabled(remote.preferences?.holiday_calendar_enabled !== false);
   }, [applyWorkspaceToUi]);
 
   const applyLocalSnapshotInBackground = useCallback(async (
@@ -798,6 +823,8 @@ function App() {
     });
     applyWorkspaceToUi(syncedLocal);
     setKnowledgeAutoRefine(syncedRemote.preferences?.knowledge_auto_refine !== false);
+    setHolidayReminderEnabled(syncedRemote.preferences?.holiday_reminder_enabled !== false);
+    setHolidayCalendarEnabled(syncedRemote.preferences?.holiday_calendar_enabled !== false);
   }, [applyWorkspaceToUi]);
 
   const resolveLoginConflict = useCallback(async (userId: string, local: Awaited<ReturnType<typeof loadLocalWorkspace>>, remote: SyncSnapshot) => {
@@ -809,9 +836,14 @@ function App() {
       formatWorkspaceDiffLine("标签", "个", changes.tags),
       formatWorkspaceDiffLine("生日", "条", changes.birthdays),
       formatWorkspaceDiffLine("纪念日", "条", changes.anniversaries),
+      formatWorkspaceDiffLine("节日", "条", changes.holidays),
     ].join("\n");
     const remotePreference = remote.preferences?.knowledge_auto_refine !== false;
     const localPreference = localWorkspace.preferences?.knowledge_auto_refine !== false;
+    const remoteHolidayReminder = remote.preferences?.holiday_reminder_enabled !== false;
+    const localHolidayReminder = localWorkspace.preferences?.holiday_reminder_enabled !== false;
+    const remoteHolidayCalendar = remote.preferences?.holiday_calendar_enabled !== false;
+    const localHolidayCalendar = localWorkspace.preferences?.holiday_calendar_enabled !== false;
     const preferenceNote = localPreference === remotePreference
       ? ""
       : `\n\n“知识库自动提炼”设置不一致：本地为${localPreference ? "开启" : "关闭"}，云端为${remotePreference ? "开启" : "关闭"}，将随本次选择一并生效。`;
@@ -840,6 +872,8 @@ function App() {
         });
         applyWorkspaceToUi(syncedLocal);
         setKnowledgeAutoRefine(localPreference);
+        setHolidayReminderEnabled(localHolidayReminder);
+        setHolidayCalendarEnabled(localHolidayCalendar);
         syncDialogOpenRef.current = false;
       },
       onSecondary: async () => {
@@ -856,6 +890,8 @@ function App() {
         });
         applyWorkspaceToUi(next);
         setKnowledgeAutoRefine(remotePreference);
+        setHolidayReminderEnabled(remoteHolidayReminder);
+        setHolidayCalendarEnabled(remoteHolidayCalendar);
         syncDialogOpenRef.current = false;
       },
       onCancel: () => {
@@ -887,6 +923,7 @@ function App() {
       setModels([]);
       setBirthdays([]);
       setAnniversaries([]);
+      setHolidays([]);
       setStats(null);
       setSelectedEvent(null);
       setEventNameModal(null);
@@ -904,6 +941,7 @@ function App() {
           tags: bootstrap.tags,
           birthdays: bootstrap.birthdays,
           anniversaries: bootstrap.anniversaries ?? [],
+          holidays: bootstrap.holidays ?? [],
           models: bootstrap.models,
         });
         writeBootstrapCache(authUser.id, { ...bootstrap, events: hydratedEvents });
@@ -916,15 +954,16 @@ function App() {
           return;
         }
       }
-      const [eventResult, tagResult, statResult, modelResult, birthdayResult, anniversaryResult] = await Promise.allSettled([
+      const [eventResult, tagResult, statResult, modelResult, birthdayResult, anniversaryResult, holidayResult] = await Promise.allSettled([
         api.events("?sort=urgency"),
         api.tags(),
         api.stats(),
         api.models(),
         api.birthdays(),
         api.anniversaries(),
+        api.holidays(),
       ]);
-      const authFailure = [eventResult, tagResult, statResult, modelResult, birthdayResult, anniversaryResult]
+      const authFailure = [eventResult, tagResult, statResult, modelResult, birthdayResult, anniversaryResult, holidayResult]
         .some((result) => result.status === "rejected" && isAuthError(result.reason));
       if (authFailure) {
         clearAuthState();
@@ -941,6 +980,7 @@ function App() {
         const nextModels = modelResult.status === "fulfilled" ? modelResult.value : modelsRef.current;
         const nextBirthdays = birthdayResult.status === "fulfilled" ? birthdayResult.value : birthdaysRef.current;
         const nextAnniversaries = anniversaryResult.status === "fulfilled" ? anniversaryResult.value : anniversariesRef.current;
+        const nextHolidays = holidayResult.status === "fulfilled" ? holidayResult.value : holidaysRef.current;
         if (eventResult.status === "fulfilled") {
           await mergeServerWorkspaceData(authUser.id, { events: nextEvents });
         }
@@ -948,9 +988,10 @@ function App() {
           tags: tagResult.status === "fulfilled" ? tagResult.value : undefined,
           birthdays: birthdayResult.status === "fulfilled" ? birthdayResult.value : undefined,
           anniversaries: anniversaryResult.status === "fulfilled" ? anniversaryResult.value : undefined,
+          holidays: holidayResult.status === "fulfilled" ? holidayResult.value : undefined,
           models: nextModels,
         });
-        writeBootstrapCache(authUser.id, { events: nextEvents, tags: nextTags, models: nextModels, stats: nextStats, birthdays: nextBirthdays, anniversaries: nextAnniversaries });
+        writeBootstrapCache(authUser.id, { events: nextEvents, tags: nextTags, models: nextModels, stats: nextStats, birthdays: nextBirthdays, anniversaries: nextAnniversaries, holidays: nextHolidays });
         clearRefreshRetry();
         refreshRetryDelayRef.current = 4_000;
       } else {
@@ -1018,10 +1059,17 @@ function App() {
         if (cancelled) return;
         if (local) {
           setEvents(hydrateEventsReminders(local.events));
-          setTags(local.tags);
+          setTags(sortTags(local.tags));
           setModels(local.models);
           setBirthdays(local.birthdays);
           setAnniversaries(local.anniversaries);
+          setHolidays(local.holidays);
+          if (local.preferences?.holiday_reminder_enabled !== undefined) {
+            setHolidayReminderEnabled(local.preferences.holiday_reminder_enabled !== false);
+          }
+          if (local.preferences?.holiday_calendar_enabled !== undefined) {
+            setHolidayCalendarEnabled(local.preferences.holiday_calendar_enabled !== false);
+          }
           setStats(local.stats);
         }
         try {
@@ -1064,19 +1112,22 @@ function App() {
               tags: next.tags,
               birthdays: next.birthdays,
               anniversaries: next.anniversaries,
+              holidays: next.holidays,
               notes: next.notes,
               models: next.models,
               preferences: next.preferences,
             });
             setKnowledgeAutoRefine(remote.preferences?.knowledge_auto_refine !== false);
+            setHolidayReminderEnabled(remote.preferences?.holiday_reminder_enabled !== false);
+            setHolidayCalendarEnabled(remote.preferences?.holiday_calendar_enabled !== false);
           } else if (isSnapshotEmpty(remote) || !workspacesEqual(current, remote)) {
             const baseline = metaAfterFlush.serverFingerprint;
             const legacyBaseline = isLegacySnapshotFingerprint(baseline);
             const remoteFingerprint = legacyBaseline
-              ? localSnapshotContentFingerprint(remote)
+              ? localSnapshotContentFingerprint(remote, baseline)
               : localSnapshotFingerprint(remote);
             const localFingerprint = legacyBaseline
-              ? localSnapshotContentFingerprint(toSyncSnapshot(current))
+              ? localSnapshotContentFingerprint(toSyncSnapshot(current), baseline)
               : localSnapshotFingerprint(toSyncSnapshot(current));
             const localMatchesBaseline = Boolean(baseline) && localFingerprint === baseline;
             const remoteMatchesBaseline = Boolean(baseline) && remoteFingerprint === baseline;
@@ -1277,11 +1328,23 @@ function App() {
         item.reminder_enabled,
         item.reminder_time,
       ]),
+      holidays: holidays.map((item) => [
+        item.id,
+        item.name,
+        item.calendar_type,
+        item.month,
+        item.day,
+        item.is_leap_month,
+        item.reminder_enabled,
+        item.reminder_time,
+        item.deleted_at,
+      ]),
+      holidayReminderEnabled,
     });
     if (reminderScheduleKeyRef.current === scheduleKey) return;
     reminderScheduleKeyRef.current = scheduleKey;
-    void scheduleEventReminders(events, reminderSettings, birthdays, anniversaries);
-  }, [anniversaries, birthdays, events, reminderSettings]);
+    void scheduleEventReminders(events, reminderSettings, birthdays, anniversaries, holidays, holidayReminderEnabled);
+  }, [anniversaries, birthdays, events, holidayReminderEnabled, holidays, reminderSettings]);
 
   useEffect(() => {
     if (!isAndroidBuild || !Capacitor.isNativePlatform()) return undefined;
@@ -1447,17 +1510,39 @@ function App() {
       if (!cancelled && local?.preferences?.knowledge_auto_refine !== undefined) {
         setKnowledgeAutoRefine(local.preferences.knowledge_auto_refine !== false);
       }
+      if (!cancelled && local?.preferences?.holiday_reminder_enabled !== undefined) {
+        setHolidayReminderEnabled(local.preferences.holiday_reminder_enabled !== false);
+      }
+      if (!cancelled && local?.preferences?.holiday_calendar_enabled !== undefined) {
+        setHolidayCalendarEnabled(local.preferences.holiday_calendar_enabled !== false);
+      }
       try {
         const preferences = await api.preferences();
         if (cancelled) return;
         const workspace = await loadLocalWorkspace(authUser.id);
-        if (workspace && !isWorkspaceEmpty(workspace) && workspace.preferences?.knowledge_auto_refine === undefined) {
-          await mergeServerWorkspaceData(authUser.id, {
-            preferences: { knowledge_auto_refine: preferences.knowledge_auto_refine },
-          });
+        if (workspace && !isWorkspaceEmpty(workspace)) {
+          const missingPreferences: Record<string, unknown> = {};
+          if (workspace.preferences?.knowledge_auto_refine === undefined) {
+            missingPreferences.knowledge_auto_refine = preferences.knowledge_auto_refine;
+          }
+          if (workspace.preferences?.holiday_reminder_enabled === undefined) {
+            missingPreferences.holiday_reminder_enabled = preferences.holiday_reminder_enabled;
+          }
+          if (workspace.preferences?.holiday_calendar_enabled === undefined) {
+            missingPreferences.holiday_calendar_enabled = preferences.holiday_calendar_enabled;
+          }
+          if (Object.keys(missingPreferences).length > 0) {
+            await mergeServerWorkspaceData(authUser.id, { preferences: missingPreferences });
+          }
         }
         if (local?.preferences?.knowledge_auto_refine === undefined) {
           setKnowledgeAutoRefine(preferences.knowledge_auto_refine);
+        }
+        if (local?.preferences?.holiday_reminder_enabled === undefined) {
+          setHolidayReminderEnabled(preferences.holiday_reminder_enabled);
+        }
+        if (local?.preferences?.holiday_calendar_enabled === undefined) {
+          setHolidayCalendarEnabled(preferences.holiday_calendar_enabled);
         }
       } catch {
         // Keep the locally stored preference when the network is unavailable.
@@ -1553,6 +1638,8 @@ function App() {
             ? "生日"
             : view === "notes" && activeNoteContext?.mode === "anniversaries"
               ? "纪念日"
+            : view === "notes" && activeNoteContext?.mode === "holidays"
+              ? "节日"
           : labels[view],
       note: view === "notes" && activeNoteContext?.mode === "notes"
         ? activeNoteContext
@@ -1620,6 +1707,15 @@ function App() {
         page_kind: "anniversaries",
         resource_id: null,
         page_label: "纪念日",
+        visible_event_ids: [] as string[],
+      };
+    }
+    if (view === "notes" && activeNoteContext?.mode === "holidays") {
+      return {
+        view,
+        page_kind: "holidays",
+        resource_id: null,
+        page_label: "节日",
         visible_event_ids: [] as string[],
       };
     }
@@ -1691,6 +1787,17 @@ function App() {
     ));
   }, [authUser?.id]);
 
+  const handleAssistantHolidayUpdated = useCallback((holiday: HolidayItem) => {
+    if (authUser?.id) {
+      void mergeRemoteRecordsIntoLocal(authUser.id, { holidays: [holiday] });
+    }
+    setHolidays((current) => (
+      current.some((item) => item.id === holiday.id)
+        ? current.map((item) => item.id === holiday.id ? holiday : item)
+        : [holiday, ...current]
+    ));
+  }, [authUser?.id]);
+
   const handleAssistantTaskBusyChange = useCallback((contextKey: string, busy: boolean) => {
     setAssistantBusyKeys((current) => {
       const hasKey = current.has(contextKey);
@@ -1738,7 +1845,8 @@ function App() {
     setTags([]);
     setModels([]);
     setBirthdays([]);
-      setAnniversaries([]);
+    setAnniversaries([]);
+    setHolidays([]);
     setStats(null);
     setSelectedEvent(null);
   };
@@ -1958,6 +2066,29 @@ function App() {
               }}
               onBirthdaysChanged={setBirthdays}
               onAnniversariesChanged={setAnniversaries}
+              onHolidaysChanged={setHolidays}
+              holidayReminderEnabled={holidayReminderEnabled}
+              holidayCalendarEnabled={holidayCalendarEnabled}
+              onHolidayReminderEnabledChange={async (enabled) => {
+                const previous = holidayReminderEnabled;
+                setHolidayReminderEnabled(enabled);
+                try {
+                  const saved = await api.updatePreferences({ holiday_reminder_enabled: enabled });
+                  setHolidayReminderEnabled(saved.holiday_reminder_enabled);
+                } catch {
+                  setHolidayReminderEnabled(previous);
+                }
+              }}
+              onHolidayCalendarEnabledChange={async (enabled) => {
+                const previous = holidayCalendarEnabled;
+                setHolidayCalendarEnabled(enabled);
+                try {
+                  const saved = await api.updatePreferences({ holiday_calendar_enabled: enabled });
+                  setHolidayCalendarEnabled(saved.holiday_calendar_enabled);
+                } catch {
+                  setHolidayCalendarEnabled(previous);
+                }
+              }}
             />
           )}
           {view === "events" && (
@@ -1995,7 +2126,7 @@ function App() {
               statusLabel={statusLabel}
             />
           )}
-          {view === "calendar" && <CalendarView events={events} birthdays={birthdays} anniversaries={anniversaries} tags={activeTags} tagMap={tagMap} onSelect={setSelectedEvent} refresh={refresh} onEventCreated={upsertEvent} onOpenGantt={() => setView("gantt")} />}
+          {view === "calendar" && <CalendarView events={events} birthdays={birthdays} anniversaries={anniversaries} holidays={holidays} holidayCalendarEnabled={holidayCalendarEnabled} tags={activeTags} tagMap={tagMap} onSelect={setSelectedEvent} refresh={refresh} onEventCreated={upsertEvent} onOpenGantt={() => setView("gantt")} />}
           {view === "gantt" && <GanttView events={events} tags={activeTags} tagMap={tagMap} onSelect={setSelectedEvent} refresh={refresh} onEventChanged={upsertEvent} onBackToCalendar={() => setView("calendar")} />}
           {view === "settings" && (
             <SettingsModule
@@ -2169,6 +2300,7 @@ function App() {
         onEventUpdated={upsertEvent}
         onBirthdayUpdated={handleAssistantBirthdayUpdated}
         onAnniversaryUpdated={handleAssistantAnniversaryUpdated}
+          onHolidayUpdated={handleAssistantHolidayUpdated}
         onTaskBusyChange={handleAssistantTaskBusyChange}
       />
       <AppDialog
@@ -3069,6 +3201,8 @@ function CalendarView({
   events,
   birthdays,
   anniversaries,
+  holidays,
+  holidayCalendarEnabled,
   tags,
   tagMap,
   onSelect,
@@ -3079,6 +3213,8 @@ function CalendarView({
   events: EventItem[];
   birthdays: BirthdayItem[];
   anniversaries: AnniversaryItem[];
+  holidays: HolidayItem[];
+  holidayCalendarEnabled: boolean;
   tags: Tag[];
   tagMap: Map<string, Tag>;
   onSelect: (event: EventItem) => void;
@@ -3103,6 +3239,7 @@ function CalendarView({
   });
   const [selectedBirthday, setSelectedBirthday] = useState<BirthdayOccurrence | null>(null);
   const [selectedAnniversary, setSelectedAnniversary] = useState<AnniversaryOccurrence | null>(null);
+  const [selectedHoliday, setSelectedHoliday] = useState<HolidayOccurrence | null>(null);
   const calendarSwipeClickRef = useRef(false);
   const [calendarTrackX, setCalendarTrackX] = useState(-100 / 3);
   const [calendarSliding, setCalendarSliding] = useState(false);
@@ -3137,10 +3274,16 @@ function CalendarView({
     if (!element) return undefined;
     const preventAgendaScroll = (event: TouchEvent) => {
       const gesture = agendaTouchRef.current;
-      if (!gesture || gesture.axis !== "vertical") return;
+      if (!gesture) return;
       const touch = event.touches[0];
       if (!touch) return;
+      const deltaX = touch.clientX - gesture.startX;
       const deltaY = touch.clientY - gesture.startY;
+      if (gesture.axis === null) {
+        if (Math.max(Math.abs(deltaX), Math.abs(deltaY)) < 8) return;
+        gesture.axis = Math.abs(deltaY) >= Math.abs(deltaX) ? "vertical" : "horizontal";
+      }
+      if (gesture.axis !== "vertical") return;
       const canRestore = calendarCollapsed && gesture.scrollTop <= 0 && deltaY > 0;
       const canCollapse = !calendarCollapsed && gesture.scrollTop <= 0 && deltaY < 0;
       if ((canRestore || canCollapse) && event.cancelable) event.preventDefault();
@@ -3151,14 +3294,15 @@ function CalendarView({
 
   useEffect(() => {
     const handleBack = (event: Event) => {
-      if (!selectedBirthday && !selectedAnniversary) return;
+      if (!selectedBirthday && !selectedAnniversary && !selectedHoliday) return;
       event.preventDefault();
       setSelectedBirthday(null);
       setSelectedAnniversary(null);
+      setSelectedHoliday(null);
     };
     window.addEventListener(appBackEventName, handleBack, true);
     return () => window.removeEventListener(appBackEventName, handleBack, true);
-  }, [selectedAnniversary, selectedBirthday]);
+  }, [selectedAnniversary, selectedBirthday, selectedHoliday]);
 
   const calendarTagOptions = useMemo(() => buildTagOptions(tags, tagMap), [tags, tagMap]);
   const filtered = events.filter((event) => {
@@ -3224,9 +3368,36 @@ function CalendarView({
     }
     return groups;
   }, [anniversaryOccurrences]);
+  const visibleHolidays = useMemo(
+    () => holidays.filter((holiday) => !holiday.deleted_at && holiday.show_on_calendar),
+    [holidays],
+  );
+  const holidayOccurrences = useMemo(
+    () => {
+      if (!holidayCalendarEnabled) return [];
+      const visibleYears = new Set(
+        days
+          .filter((day): day is Date => Boolean(day))
+          .map((day) => day.getFullYear()),
+      );
+      visibleYears.add(anchorDate.getFullYear());
+      return Array.from(visibleYears)
+        .flatMap((year) => holidayOccurrencesInYear(visibleHolidays, year))
+        .sort((left, right) => left.date.getTime() - right.date.getTime());
+    },
+    [anchorDate, days, holidayCalendarEnabled, visibleHolidays],
+  );
+  const holidaysByDate = useMemo(() => {
+    const groups = new Map<string, HolidayOccurrence[]>();
+    for (const occurrence of holidayOccurrences) {
+      groups.set(occurrence.dateKey, [...(groups.get(occurrence.dateKey) ?? []), occurrence]);
+    }
+    return groups;
+  }, [holidayOccurrences]);
   const selectedEvents = eventsByDate.get(dateKey(selectedDate)) ?? [];
   const selectedBirthdays = birthdaysByDate.get(dateKey(selectedDate)) ?? [];
   const selectedAnniversaries = anniversariesByDate.get(dateKey(selectedDate)) ?? [];
+  const selectedHolidays = holidaysByDate.get(dateKey(selectedDate)) ?? [];
   const selectedWeekDays = useMemo(
     () => {
       const weekStart = new Date(selectedDate);
@@ -3353,17 +3524,17 @@ function CalendarView({
     calendarGridRef.current?.style.setProperty("--calendar-collapse-progress", value);
   };
 
-  const collapseCalendar = () => {
-    applyCalendarCollapseProgress(1);
+  const finishCalendarCollapse = (collapsed: boolean) => {
     setCalendarCollapseDragging(false);
-    setCalendarCollapsed(true);
+    setCalendarCollapsed(collapsed);
+    window.requestAnimationFrame(() => {
+      applyCalendarCollapseProgress(collapsed ? 1 : 0);
+    });
   };
 
-  const restoreCalendar = () => {
-    applyCalendarCollapseProgress(0);
-    setCalendarCollapseDragging(false);
-    setCalendarCollapsed(false);
-  };
+  const collapseCalendar = () => finishCalendarCollapse(true);
+
+  const restoreCalendar = () => finishCalendarCollapse(false);
 
   const handleAgendaWheel = (event: ReactWheelEvent<HTMLDivElement>) => {
     if (!calendarCollapsed && event.deltaY > 12) collapseCalendar();
@@ -3398,12 +3569,15 @@ function CalendarView({
       gesture.axis = Math.abs(deltaY) >= Math.abs(deltaX) ? "vertical" : "horizontal";
     }
     if (gesture.axis !== "vertical") return;
-    const canRestore = calendarCollapsed && gesture.scrollTop <= 0 && deltaY > 0;
-    const canCollapse = !calendarCollapsed && gesture.scrollTop <= 0 && deltaY < 0;
-    if (!canRestore && !canCollapse) return;
+    if (!gesture.dragging) {
+      const canRestore = calendarCollapsed && gesture.scrollTop <= 0 && deltaY > 0;
+      const canCollapse = !calendarCollapsed && gesture.scrollTop <= 0 && deltaY < 0;
+      if (!canRestore && !canCollapse) return;
+    }
     if (event.cancelable) event.preventDefault();
     const range = Math.max(90, Math.min(150, window.innerHeight * 0.18));
-    const nextProgress = Math.max(0, Math.min(1, gesture.startProgress - deltaY / range));
+    const rawProgress = calendarCollapsed ? 1 - deltaY / range : -deltaY / range;
+    const nextProgress = Math.max(0, Math.min(1, rawProgress));
     gesture.currentProgress = nextProgress;
     gesture.lastY = touch.clientY;
     applyCalendarCollapseProgress(nextProgress);
@@ -3417,21 +3591,26 @@ function CalendarView({
     const gesture = agendaTouchRef.current;
     agendaTouchRef.current = null;
     const touch = event.changedTouches[0];
-    if (!gesture || !touch) return;
+    if (!gesture) return;
+    if (!touch) {
+      setCalendarCollapseDragging(false);
+      applyCalendarCollapseProgress(calendarCollapsed ? 1 : 0);
+      return;
+    }
     if (gesture.axis !== "vertical") {
       setCalendarCollapseDragging(false);
       applyCalendarCollapseProgress(calendarCollapsed ? 1 : 0);
       return;
     }
     const deltaY = touch.clientY - gesture.startY;
-    const velocity = gesture.lastY - touch.clientY;
-    const shouldCommit = !calendarCollapsed
-      ? gesture.currentProgress >= 0.3 || deltaY < -42 || velocity < -12
-      : gesture.currentProgress <= 0.7 || (deltaY > 36 && gesture.scrollTop <= 0);
-    setCalendarCollapseDragging(false);
-    if (shouldCommit) collapseCalendar();
-    else restoreCalendar();
+    const shouldCollapse = !calendarCollapsed && gesture.dragging
+      && (gesture.currentProgress >= 0.35 || deltaY < -42);
+    const shouldRestore = calendarCollapsed && gesture.dragging
+      && (gesture.currentProgress <= 0.65 || deltaY > 42);
+    finishCalendarCollapse(shouldCollapse ? true : shouldRestore ? false : calendarCollapsed);
   };
+
+  const showWeekStrip = calendarCollapsed;
 
   return (
     <section className={`calendar-panel glass${calendarCollapsed ? " calendar-collapsed" : ""}`}>
@@ -3533,7 +3712,7 @@ function CalendarView({
       >
         <div
           ref={calendarGridRef}
-          className={`wechat-calendar-grid${calendarSliding ? " is-calendar-sliding" : ""}${calendarCollapsed ? " is-calendar-collapsed" : ""}${calendarCollapseDragging ? " is-collapse-dragging" : ""}`}
+          className={`wechat-calendar-grid${calendarSliding ? " is-calendar-sliding" : ""}${showWeekStrip ? " is-calendar-collapsed" : ""}${calendarCollapseDragging ? " is-collapse-dragging" : ""}`}
           style={{ "--calendar-track-x": `${calendarTrackX}%` } as CSSProperties}
           onPointerDown={handleCalendarPointerDown}
           onPointerMove={handleCalendarPointerMove}
@@ -3549,34 +3728,7 @@ function CalendarView({
           {["日", "一", "二", "三", "四", "五", "六"].map((day) => (
             <div className="wechat-weekday" key={day}>{day}</div>
           ))}
-          {calendarCollapsed ? (
-            <div className="calendar-week-strip" role="group" aria-label="选中日期所在的一周">
-              {selectedWeekDays.map((day) => {
-                const dayEvents = eventsByDate.get(dateKey(day)) ?? [];
-                const dayBirthdays = birthdaysByDate.get(dateKey(day)) ?? [];
-                const dayAnniversaries = anniversariesByDate.get(dateKey(day)) ?? [];
-                const today = isSameDay(day, new Date());
-                const selected = isSameDay(day, selectedDate);
-                return (
-                  <button
-                    className={["wechat-calendar-day", today ? "today" : "", selected ? "selected" : ""].filter(Boolean).join(" ")}
-                    key={day.toISOString()}
-                    onClick={() => {
-                      const nextSelected = new Date(day);
-                      nextSelected.setHours(0, 0, 0, 0);
-                      setSelectedDate(nextSelected);
-                    }}
-                  >
-                    <span className="wechat-day-number">{day.getDate()}</span>
-                    {dayEvents.length > 0 && <span className="deadline-dot" aria-label={`${dayEvents.length} 个截止事件`} />}
-                    {dayBirthdays.length > 0 && <span className="birthday-dot" aria-label={`${dayBirthdays.length} 个生日`} />}
-                    {dayAnniversaries.length > 0 && <span className="anniversary-dot" aria-label={`${dayAnniversaries.length} 个纪念日`} />}
-                  </button>
-                );
-              })}
-            </div>
-          ) : (
-            <div className="calendar-months-viewport">
+          <div className="calendar-months-viewport">
               <div className="calendar-months-track">
                 {calendarMonths.map((month) => {
                   const monthDays = buildCurrentMonthCalendarDays(month.date);
@@ -3595,6 +3747,7 @@ function CalendarView({
                             const dayEvents = eventsByDate.get(dateKey(day)) ?? [];
                             const dayBirthdays = birthdaysByDate.get(dateKey(day)) ?? [];
                             const dayAnniversaries = anniversariesByDate.get(dateKey(day)) ?? [];
+                            const dayHolidays = holidaysByDate.get(dateKey(day)) ?? [];
                             const today = isSameDay(day, new Date());
                             const selected = isSameDay(day, selectedDate);
                             const outsideMonth = day.getMonth() !== month.date.getMonth() || day.getFullYear() !== month.date.getFullYear();
@@ -3614,6 +3767,7 @@ function CalendarView({
                                 {dayEvents.length > 0 && <span className="deadline-dot" aria-label={`${dayEvents.length} 个截止事件`} />}
                                 {dayBirthdays.length > 0 && <span className="birthday-dot" aria-label={`${dayBirthdays.length} 个生日`} />}
                                 {dayAnniversaries.length > 0 && <span className="anniversary-dot" aria-label={`${dayAnniversaries.length} 个纪念日`} />}
+                                {dayHolidays.length > 0 && <span className="holiday-dot" aria-label={`${dayHolidays.length} 个节日`} />}
                               </button>
                             );
                           })}
@@ -3623,8 +3777,34 @@ function CalendarView({
                   );
                 })}
               </div>
-            </div>
-          )}
+          </div>
+          <div className="calendar-week-strip" role="group" aria-label="选中日期所在的一周">
+            {selectedWeekDays.map((day) => {
+              const dayEvents = eventsByDate.get(dateKey(day)) ?? [];
+              const dayBirthdays = birthdaysByDate.get(dateKey(day)) ?? [];
+              const dayAnniversaries = anniversariesByDate.get(dateKey(day)) ?? [];
+              const dayHolidays = holidaysByDate.get(dateKey(day)) ?? [];
+              const today = isSameDay(day, new Date());
+              const selected = isSameDay(day, selectedDate);
+              return (
+                <button
+                  className={["wechat-calendar-day", today ? "today" : "", selected ? "selected" : ""].filter(Boolean).join(" ")}
+                  key={day.toISOString()}
+                  onClick={() => {
+                    const nextSelected = new Date(day);
+                    nextSelected.setHours(0, 0, 0, 0);
+                    setSelectedDate(nextSelected);
+                  }}
+                >
+                  <span className="wechat-day-number">{day.getDate()}</span>
+                  {dayEvents.length > 0 && <span className="deadline-dot" aria-label={`${dayEvents.length} 个截止事件`} />}
+                  {dayBirthdays.length > 0 && <span className="birthday-dot" aria-label={`${dayBirthdays.length} 个生日`} />}
+                  {dayAnniversaries.length > 0 && <span className="anniversary-dot" aria-label={`${dayAnniversaries.length} 个纪念日`} />}
+                  {dayHolidays.length > 0 && <span className="holiday-dot" aria-label={`${dayHolidays.length} 个节日`} />}
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
       <div
@@ -3653,19 +3833,6 @@ function CalendarView({
           </div>
         </div>
         <div className="calendar-agenda-list" ref={agendaListRef}>
-          {selectedAnniversaries.map((occurrence) => (
-            <button
-              className="agenda-event anniversary-agenda-event"
-              key={`anniversary-${occurrence.anniversary.id}`}
-              onClick={() => setSelectedAnniversary(occurrence)}
-            >
-              <span className="anniversary-agenda-icon"><Heart size={17} /></span>
-              <div>
-                <strong>{occurrence.anniversary.name}</strong>
-                <span>{anniversaryElapsedDays(occurrence.anniversary) !== null ? `已经${occurrence.anniversary.name}了${anniversaryElapsedDays(occurrence.anniversary)}天` : anniversaryDateLabel(occurrence.anniversary)}{occurrence.leapFallback ? " · 无闰月按普通月" : ""}</span>
-              </div>
-            </button>
-          ))}
           {selectedBirthdays.map((occurrence) => (
             <button
               className="agenda-event birthday-agenda-event"
@@ -3679,26 +3846,57 @@ function CalendarView({
               </div>
             </button>
           ))}
+          {selectedAnniversaries.map((occurrence) => (
+            <button
+              className="agenda-event anniversary-agenda-event"
+              key={`anniversary-${occurrence.anniversary.id}`}
+              onClick={() => setSelectedAnniversary(occurrence)}
+            >
+              <span className="anniversary-agenda-icon"><Heart size={17} /></span>
+              <div>
+                <strong>{occurrence.anniversary.name}</strong>
+                <span>{anniversaryElapsedDays(occurrence.anniversary) !== null ? `已经${occurrence.anniversary.name}了${anniversaryElapsedDays(occurrence.anniversary)}天` : anniversaryDateLabel(occurrence.anniversary)}{occurrence.leapFallback ? " · 无闰月按普通月" : ""}</span>
+              </div>
+            </button>
+          ))}
+          {selectedHolidays.map((occurrence) => (
+            <button
+              className="agenda-event holiday-agenda-event"
+              key={`holiday-${occurrence.holiday.id}`}
+              onClick={() => setSelectedHoliday(occurrence)}
+            >
+              <span className="holiday-agenda-icon"><PartyPopper size={17} /></span>
+              <div>
+                <strong>{occurrence.holiday.name}</strong>
+                <span>{holidayDateLabel(occurrence.holiday)}{occurrence.leapFallback ? " · 无闰月按普通月" : ""}</span>
+              </div>
+            </button>
+          ))}
           {selectedEvents.map((event) => {
             const tag = event.tag_id ? tagMap.get(event.tag_id) : null;
+            const hasNoteImage = Boolean(event.note_images?.[0]);
             return (
               <button
-                className={remainingSeconds(event) < 0 ? "agenda-event overdue agenda-event-with-image" : "agenda-event agenda-event-with-image"}
+                className={[
+                  "agenda-event",
+                  remainingSeconds(event) < 0 ? "overdue" : "",
+                  hasNoteImage ? "agenda-event-with-image" : "",
+                ].filter(Boolean).join(" ")}
                 key={event.id}
                 onClick={() => onSelect(event)}
               >
                 <span className="tag-dot" style={{ background: tag?.color ?? "#8f98a8" }} />
-                {event.note_images?.[0] && (
+                {hasNoteImage && event.note_images?.[0] && (
                   <img className="agenda-event-note-thumb" src={eventNoteImageUrl(event.note_images[0])} alt="" />
                 )}
                 <div>
-                  <strong><ImageSourceBadge event={event} />{event.title}</strong>
+                  <strong><ImageSourceBadge event={event} /><span className="agenda-event-title">{event.title}</span></strong>
                   <span>{formatDateRange(event)} · {tag ? formatTagName(tag, tagMap) : "未分类"}</span>
                 </div>
               </button>
             );
           })}
-          {!selectedEvents.length && !selectedBirthdays.length && !selectedAnniversaries.length && (
+          {!selectedEvents.length && !selectedBirthdays.length && !selectedAnniversaries.length && !selectedHolidays.length && (
             <div className="agenda-empty">
               <span>当日没有相关事件</span>
               <small>点击创建可添加这一天的待办。</small>
@@ -3749,6 +3947,24 @@ function CalendarView({
             </div>
             {selectedAnniversary.anniversary.notes && <p className="birthday-detail-notes">{selectedAnniversary.anniversary.notes}</p>}
             <button className="primary-button birthday-detail-close" onClick={() => setSelectedAnniversary(null)}>知道了</button>
+          </aside>
+        </div>,
+        document.body,
+      )}
+      {selectedHoliday && createPortal(
+        <div className="birthday-detail-layer" role="presentation" onClick={() => setSelectedHoliday(null)}>
+          <aside className="birthday-detail-sheet" role="dialog" aria-modal="true" aria-label={selectedHoliday.holiday.name} onClick={(event) => event.stopPropagation()}>
+            <span className="birthday-detail-grabber" aria-hidden="true" />
+            <div className="birthday-detail-head">
+              <span className="birthday-detail-icon holiday-detail-icon"><PartyPopper size={22} /></span>
+              <div>
+                <h2>{selectedHoliday.holiday.name}</h2>
+                <p>{holidayDateLabel(selectedHoliday.holiday)}{selectedHoliday.leapFallback ? " · 今年没有对应闰月，按普通月显示" : ""}</p>
+              </div>
+              <button className="drawer-close" onClick={() => setSelectedHoliday(null)} aria-label="关闭节日详情">×</button>
+            </div>
+            {selectedHoliday.holiday.notes && <p className="birthday-detail-notes">{selectedHoliday.holiday.notes}</p>}
+            <button className="primary-button birthday-detail-close" onClick={() => setSelectedHoliday(null)}>知道了</button>
           </aside>
         </div>,
         document.body,
@@ -5089,6 +5305,8 @@ async function scheduleEventReminders(
   settings: ReminderSettings,
   birthdays: BirthdayItem[],
   anniversaries: AnniversaryItem[],
+  holidays: HolidayItem[],
+  holidayReminderEnabled: boolean,
 ) {
   if (!isAndroidBuild) return;
   if (!Capacitor.isNativePlatform()) return;
@@ -5111,7 +5329,7 @@ async function scheduleEventReminders(
 
     if (settings.alarm.enabled) {
       await EventScheduleNative.cancelSystemAlarms().catch(() => undefined);
-      const alarms = buildSystemAlarmPayloads(events, settings, birthdays, anniversaries);
+      const alarms = buildSystemAlarmPayloads(events, settings, birthdays, anniversaries, holidays, holidayReminderEnabled);
       if (alarms.length) {
         await EventScheduleNative.scheduleSystemAlarms({ alarms }).catch(() => undefined);
       }
@@ -5121,7 +5339,7 @@ async function scheduleEventReminders(
     await EventScheduleNative.cancelSystemAlarms().catch(() => undefined);
     if (!notificationsAllowed) return;
     await EventScheduleNative.ensureReminderNotificationChannel().catch(() => undefined);
-    const notifications = buildReminderNotifications(events, settings, birthdays, anniversaries);
+    const notifications = buildReminderNotifications(events, settings, birthdays, anniversaries, holidays, holidayReminderEnabled);
     if (notifications.length) {
       await LocalNotifications.schedule({ notifications });
     }
@@ -5146,8 +5364,10 @@ function buildReminderNotifications(
   settings: ReminderSettings,
   birthdays: BirthdayItem[],
   anniversaries: AnniversaryItem[],
+  holidays: HolidayItem[],
+  holidayReminderEnabled: boolean,
 ) {
-  return buildReminderPlans(events, settings, birthdays, anniversaries).map((plan) => ({
+  return buildReminderPlans(events, settings, birthdays, anniversaries, holidays, holidayReminderEnabled).map((plan) => ({
     id: plan.id,
     channelId: "event_butler_reminder_v1",
     title: plan.title,
@@ -5170,10 +5390,12 @@ function buildSystemAlarmPayloads(
   settings: ReminderSettings,
   birthdays: BirthdayItem[],
   anniversaries: AnniversaryItem[],
+  holidays: HolidayItem[],
+  holidayReminderEnabled: boolean,
 ): SystemAlarmPayload[] {
   const alarm = settings.alarm;
   if (!alarm.enabled) return [];
-  return buildReminderPlans(events, settings, birthdays, anniversaries).map((plan) => ({
+  return buildReminderPlans(events, settings, birthdays, anniversaries, holidays, holidayReminderEnabled).map((plan) => ({
     id: plan.id,
     title: plan.title,
     body: plan.body,
@@ -5190,6 +5412,8 @@ function buildReminderPlans(
   settings: ReminderSettings,
   birthdays: BirthdayItem[] = [],
   anniversaries: AnniversaryItem[] = [],
+  holidays: HolidayItem[] = [],
+  holidayReminderEnabled = true,
 ) {
   const now = Date.now();
   const plans: ReminderPlan[] = [];
@@ -5221,6 +5445,23 @@ function buildReminderPlans(
         rule: "anniversary",
         eventTitles: [anniversary.name],
       });
+    }
+  }
+  if (holidayReminderEnabled) {
+    for (const holiday of holidays) {
+      if (holiday.deleted_at || !holiday.reminder_enabled) continue;
+      for (const occurrence of upcomingHolidayOccurrences(holiday, 1, new Date(now))) {
+        const at = reminderDateOnDay(occurrence.date, holiday.reminder_time || "10:00");
+        if (at.getTime() <= now) continue;
+        plans.push({
+          id: reminderNotificationId(`${holiday.id}:${occurrence.dateKey}`, "holiday"),
+          title: `节日提醒：${holiday.name}`,
+          body: `今天是${holiday.name}（${holidayDateLabel(holiday)}）。`,
+          at,
+          rule: "holiday",
+          eventTitles: [holiday.name],
+        });
+      }
     }
   }
   const agendaRule = settings.todayAgendaDaily;
@@ -5329,6 +5570,7 @@ function reminderNotificationId(eventId: string, rule: ScheduledReminderKind) {
     eventReminder: 1,
     birthday: 2,
     anniversary: 3,
+    holiday: 4,
     overdueDaily: 5,
     todayAgendaDaily: 6,
   };
@@ -5450,10 +5692,6 @@ function buildTagOptions(tags: Tag[], tagMap: Map<string, Tag>) {
     .filter((tag) => tag.parent_id && !included.has(tag.id) && !tagMap.get(tag.parent_id))
     .sort((left, right) => formatTagName(left, tagMap).localeCompare(formatTagName(right, tagMap), "zh-CN"));
   return [...options, ...orphanChildren];
-}
-
-function compareTags(left: Tag, right: Tag) {
-  return left.created_at.localeCompare(right.created_at) || left.name.localeCompare(right.name, "zh-CN");
 }
 
 function formatTagName(tag: Tag, tagMap: Map<string, Tag>) {
@@ -5916,7 +6154,9 @@ function eventPosition(event: EventItem, start: Date, totalDays: number) {
 }
 
 function toLocalInput(value: string) {
-  const date = new Date(value);
+  const date = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(value.trim())
+    ? new Date(`${value.trim()}Z`)
+    : new Date(value);
   if (!Number.isFinite(date.getTime())) return "";
   const offset = date.getTimezoneOffset();
   const local = new Date(date.getTime() - offset * 60000);

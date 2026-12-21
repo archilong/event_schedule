@@ -8,6 +8,9 @@ import type {
 } from "./types";
 import type { BirthdayItem } from "./utils/birthdays";
 import type { AnniversaryItem } from "./utils/anniversaries";
+import type { HolidayItem } from "./utils/holidays";
+import { sortTags } from "./utils/tags";
+import { parseServerDateTime } from "./utils/appHelpers";
 
 const DB_NAME = "event_schedule_offline_sync";
 const DB_VERSION = 1;
@@ -22,6 +25,7 @@ export interface LocalWorkspace {
   models: ModelProfile[];
   birthdays: BirthdayItem[];
   anniversaries: AnniversaryItem[];
+  holidays: HolidayItem[];
   stats: Stats | null;
   notes: NoteItem[];
   notesLoaded: boolean;
@@ -45,6 +49,10 @@ export type LocalMutation =
   | { kind: "anniversary.create"; entity: AnniversaryItem }
   | { kind: "anniversary.update"; id: string; patch: Partial<AnniversaryItem> }
   | { kind: "anniversary.delete"; id: string }
+  | { kind: "holiday.create"; entity: HolidayItem }
+  | { kind: "holiday.update"; id: string; patch: Partial<HolidayItem> }
+  | { kind: "holiday.delete"; id: string }
+  | { kind: "holiday.restore"; id: string }
   | { kind: "tag.create"; entity: Tag }
   | { kind: "tag.update"; id: string; patch: Partial<Tag> }
   | { kind: "tag.delete"; id: string }
@@ -74,6 +82,7 @@ export interface ConflictSummary {
   tags: number;
   birthdays: number;
   anniversaries: number;
+  holidays: number;
   notes: number;
   pending: number;
 }
@@ -156,6 +165,7 @@ export function createEmptyWorkspace(): LocalWorkspace {
     models: [],
     birthdays: [],
     anniversaries: [],
+    holidays: [],
     stats: null,
     notes: [],
     notesLoaded: false,
@@ -171,10 +181,11 @@ function normalizeWorkspace(value: Partial<LocalWorkspace> | null | undefined): 
     version: 1,
     updatedAt: Number.isFinite(value.updatedAt) ? Number(value.updatedAt) : Date.now(),
     events: value.events,
-    tags: value.tags,
+    tags: sortTags(value.tags),
     models: Array.isArray(value.models) ? value.models : [],
     birthdays: Array.isArray(value.birthdays) ? value.birthdays : [],
     anniversaries: Array.isArray(value.anniversaries) ? value.anniversaries : [],
+    holidays: Array.isArray(value.holidays) ? value.holidays : [],
     stats: value.stats ?? null,
     notes: Array.isArray(value.notes) ? value.notes : [],
     notesLoaded: Boolean(value.notesLoaded),
@@ -298,6 +309,7 @@ export function mergeServerWorkspaceData(
     notes?: NoteItem[];
     birthdays?: BirthdayItem[];
     anniversaries?: AnniversaryItem[];
+    holidays?: HolidayItem[];
     models?: ModelProfile[];
     preferences?: Record<string, unknown>;
   },
@@ -344,6 +356,16 @@ export function mergeServerWorkspaceData(
           || mutation.kind === "anniversary.delete")
         .map((mutation) => mutation.kind === "anniversary.create" ? mutation.entity.id : mutation.id),
     );
+    const pendingHolidayIds = new Set(
+      currentMeta.queue
+        .map((entry) => entry.mutation)
+        .filter((mutation): mutation is Extract<LocalMutation, { kind: "holiday.create" | "holiday.update" | "holiday.delete" | "holiday.restore" }> =>
+          mutation.kind === "holiday.create"
+          || mutation.kind === "holiday.update"
+          || mutation.kind === "holiday.delete"
+          || mutation.kind === "holiday.restore")
+        .map((mutation) => mutation.kind === "holiday.create" ? mutation.entity.id : mutation.id),
+    );
     const pendingModelIds = new Set(
       currentMeta.queue
         .map((entry) => entry.mutation)
@@ -368,6 +390,7 @@ export function mergeServerWorkspaceData(
       notes: [...current.notes],
       birthdays: [...current.birthdays],
       anniversaries: [...current.anniversaries],
+      holidays: [...(current.holidays ?? [])],
       models: [...current.models],
       preferences: { ...(current.preferences ?? {}) },
     };
@@ -384,10 +407,10 @@ export function mergeServerWorkspaceData(
     }
     if (patch.tags) {
       const remoteTags = patch.tags.filter((tag) => !pendingTagIds.has(tag.id));
-      next.tags = [
+      next.tags = sortTags([
         ...remoteTags,
         ...current.tags.filter((tag) => !pendingTagIds.has(tag.id) && !remoteTags.some((incoming) => incoming.id === tag.id)),
-      ];
+      ]);
     }
     if (patch.notes?.length) {
       next.notes = upsert(next.notes, patch.notes.filter((note) => !pendingNoteIds.has(note.id)));
@@ -405,6 +428,13 @@ export function mergeServerWorkspaceData(
       next.anniversaries = [
         ...remoteAnniversaries,
         ...current.anniversaries.filter((item) => !pendingAnniversaryIds.has(item.id) && !remoteAnniversaries.some((incoming) => incoming.id === item.id)),
+      ];
+    }
+    if (patch.holidays) {
+      const remoteHolidays = patch.holidays.filter((item) => !pendingHolidayIds.has(item.id));
+      next.holidays = [
+        ...remoteHolidays,
+        ...(current.holidays ?? []).filter((item) => !pendingHolidayIds.has(item.id) && !remoteHolidays.some((incoming) => incoming.id === item.id)),
       ];
     }
     if (patch.models) {
@@ -433,6 +463,7 @@ export function isWorkspaceEmpty(workspace: LocalWorkspace | null | undefined) {
     && workspace.tags.length === 0
     && workspace.birthdays.length === 0
     && workspace.anniversaries.length === 0
+    && (workspace.holidays?.length ?? 0) === 0
     && workspace.notes.length === 0
     && !workspace.models.some((model) => !model.is_system && model.provider !== "limited_free")
     && Object.keys(workspace.preferences ?? {}).length === 0;
@@ -443,6 +474,7 @@ export function isSnapshotEmpty(snapshot: SyncSnapshot) {
     && snapshot.tags.length === 0
     && (snapshot.birthdays?.length ?? 0) === 0
     && (snapshot.anniversaries?.length ?? 0) === 0
+    && (snapshot.holidays?.length ?? 0) === 0
     && snapshot.notes.length === 0;
 }
 
@@ -500,11 +532,23 @@ export function applyMutationToWorkspace(workspace: LocalWorkspace, mutation: Lo
     case "anniversary.delete":
       next.anniversaries = workspace.anniversaries.filter((item) => item.id !== mutation.id);
       break;
+    case "holiday.create":
+      next.holidays = upsert(workspace.holidays ?? [], mutation.entity);
+      break;
+    case "holiday.update":
+      next.holidays = replace(workspace.holidays ?? [], mutation.id, mutation.patch);
+      break;
+    case "holiday.delete":
+      next.holidays = replace(workspace.holidays ?? [], mutation.id, { deleted_at: new Date().toISOString(), updated_at: new Date().toISOString() });
+      break;
+    case "holiday.restore":
+      next.holidays = replace(workspace.holidays ?? [], mutation.id, { deleted_at: null, updated_at: new Date().toISOString() });
+      break;
     case "tag.create":
-      next.tags = upsert(workspace.tags, mutation.entity);
+      next.tags = sortTags(upsert(workspace.tags, mutation.entity));
       break;
     case "tag.update":
-      next.tags = replace(workspace.tags, mutation.id, mutation.patch);
+      next.tags = sortTags(replace(workspace.tags, mutation.id, mutation.patch));
       break;
     case "tag.delete":
       next.tags = replace(workspace.tags, mutation.id, { deleted_at: new Date().toISOString(), updated_at: new Date().toISOString() });
@@ -575,7 +619,7 @@ function stableValue(value: unknown): unknown {
 
 function comparableDate(value: unknown) {
   if (!value) return null;
-  const timestamp = new Date(String(value)).getTime();
+  const timestamp = parseServerDateTime(String(value)).getTime();
   return Number.isFinite(timestamp) ? timestamp : String(value);
 }
 
@@ -646,6 +690,23 @@ function comparableAnniversary(item: AnniversaryItem) {
   };
 }
 
+function comparableHoliday(item: HolidayItem) {
+  return {
+    id: item.id,
+    name: item.name,
+    calendar_type: item.calendar_type,
+    month: item.month,
+    day: item.day,
+    is_leap_month: Boolean(item.is_leap_month),
+    builtin_key: item.builtin_key ?? null,
+    reminder_enabled: Boolean(item.reminder_enabled),
+    reminder_time: item.reminder_time || "10:00",
+    show_on_calendar: Boolean(item.show_on_calendar),
+    notes: item.notes || "",
+    deleted: Boolean(item.deleted_at),
+  };
+}
+
 function comparableNote(note: NoteItem) {
   return {
     id: note.id,
@@ -673,12 +734,15 @@ function comparableSnapshot(snapshot: SyncSnapshot) {
     tags: sortById(snapshot.tags.map(comparableTag)),
     birthdays: sortById((snapshot.birthdays ?? []).map(comparableBirthday)),
     anniversaries: sortById((snapshot.anniversaries ?? []).map(comparableAnniversary)),
+    holidays: sortById((snapshot.holidays ?? []).map(comparableHoliday)),
     notes: sortById(snapshot.notes.map((note) => comparableNote({
       ...note,
       linked_event_id: note.linked_event_id && eventIds.has(note.linked_event_id) ? note.linked_event_id : null,
     }))),
     preferences: {
       knowledge_auto_refine: snapshot.preferences?.knowledge_auto_refine ?? true,
+      holiday_reminder_enabled: snapshot.preferences?.holiday_reminder_enabled ?? true,
+      holiday_calendar_enabled: snapshot.preferences?.holiday_calendar_enabled ?? true,
     },
   });
 }
@@ -689,9 +753,12 @@ export function toSyncSnapshot(workspace: LocalWorkspace): SyncSnapshot {
     tags: workspace.tags,
     birthdays: workspace.birthdays ?? [],
     anniversaries: workspace.anniversaries ?? [],
+    holidays: workspace.holidays ?? [],
     notes: workspace.notes,
     preferences: {
       knowledge_auto_refine: workspace.preferences?.knowledge_auto_refine !== false,
+      holiday_reminder_enabled: workspace.preferences?.holiday_reminder_enabled !== false,
+      holiday_calendar_enabled: workspace.preferences?.holiday_calendar_enabled !== false,
     },
   };
 }
@@ -700,16 +767,61 @@ export function localSnapshotFingerprint(snapshot: SyncSnapshot) {
   return JSON.stringify(comparableSnapshot(snapshot));
 }
 
-export function localSnapshotContentFingerprint(snapshot: SyncSnapshot) {
-  const { preferences: _preferences, ...content } = comparableSnapshot(snapshot) as Record<string, unknown>;
-  return JSON.stringify(content);
+export function localSnapshotContentFingerprint(snapshot: SyncSnapshot, baseline = "") {
+  const current = comparableSnapshot(snapshot) as unknown as Record<string, unknown>;
+  let baselineShape: Record<string, unknown> | null = null;
+  try {
+    const parsed = baseline ? JSON.parse(baseline) as unknown : null;
+    baselineShape = parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? parsed as Record<string, unknown>
+      : null;
+  } catch {
+    baselineShape = null;
+  }
+  const keys = baselineShape
+    ? Object.keys(baselineShape)
+    : ["events", "tags", "birthdays", "anniversaries", "notes", "preferences"];
+  const projected: Record<string, unknown> = {};
+  for (const key of keys) {
+    if (key === "holidays") continue;
+    if (key === "preferences") {
+      const baselinePreferences = baselineShape?.preferences;
+      if (baselinePreferences && typeof baselinePreferences === "object" && !Array.isArray(baselinePreferences)) {
+        const preferenceKeys = Object.keys(baselinePreferences as Record<string, unknown>);
+        projected.preferences = Object.fromEntries(
+          preferenceKeys.map((preferenceKey) => [
+            preferenceKey,
+            preferenceKey === "knowledge_auto_refine"
+              ? snapshot.preferences?.knowledge_auto_refine ?? true
+              : undefined,
+          ]).filter(([, value]) => value !== undefined),
+        );
+      } else if (current.preferences) {
+        projected.preferences = {
+          knowledge_auto_refine: snapshot.preferences?.knowledge_auto_refine ?? true,
+        };
+      }
+      continue;
+    }
+    if (key in current) projected[key] = current[key];
+  }
+  return JSON.stringify(stableValue(projected));
 }
 
 export function isLegacySnapshotFingerprint(value: string) {
   if (!value) return false;
   try {
     const parsed = JSON.parse(value) as unknown;
-    return Boolean(parsed && typeof parsed === "object" && !("preferences" in parsed));
+    if (!parsed || typeof parsed !== "object") return false;
+    const record = parsed as Record<string, unknown>;
+    if (!("preferences" in record)) return true;
+    const preferences = record.preferences;
+    return Boolean(
+      preferences
+      && typeof preferences === "object"
+      && !("holiday_reminder_enabled" in (preferences as Record<string, unknown>))
+      && !("holiday_calendar_enabled" in (preferences as Record<string, unknown>)),
+    );
   } catch {
     return false;
   }
@@ -724,15 +836,18 @@ export function workspaceFromRemote(
     version: 1,
     updatedAt: Date.now(),
     events: remote.events,
-    tags: remote.tags,
+    tags: sortTags(remote.tags),
     birthdays: remote.birthdays ?? [],
     anniversaries: remote.anniversaries ?? [],
+    holidays: remote.holidays ?? [],
     notes: remote.notes,
     notesLoaded: true,
     stats: calculateStats(remote.events),
     preferences: {
       ...(current.preferences ?? {}),
       knowledge_auto_refine: remote.preferences?.knowledge_auto_refine !== false,
+      holiday_reminder_enabled: remote.preferences?.holiday_reminder_enabled !== false,
+      holiday_calendar_enabled: remote.preferences?.holiday_calendar_enabled !== false,
     },
   };
 }
@@ -747,8 +862,13 @@ function comparableSnapshotParts(snapshot: SyncSnapshot) {
     tags: Array<{ id: string }>;
     birthdays: Array<{ id: string }>;
     anniversaries: Array<{ id: string }>;
+    holidays: Array<{ id: string }>;
     notes: Array<{ id: string }>;
-    preferences: { knowledge_auto_refine: boolean };
+    preferences: {
+      knowledge_auto_refine: boolean;
+      holiday_reminder_enabled: boolean;
+      holiday_calendar_enabled: boolean;
+    };
   };
 }
 
@@ -766,6 +886,7 @@ function snapshotIsSubset(left: SyncSnapshot, right: SyncSnapshot) {
     && containsAll(leftParts.tags, rightParts.tags)
     && containsAll(leftParts.birthdays, rightParts.birthdays)
     && containsAll(leftParts.anniversaries, rightParts.anniversaries)
+    && containsAll(leftParts.holidays, rightParts.holidays)
     && containsAll(leftParts.notes, rightParts.notes);
 }
 
@@ -790,6 +911,7 @@ export interface WorkspaceDiffSummary {
   tags: WorkspaceDiffBucket;
   birthdays: WorkspaceDiffBucket;
   anniversaries: WorkspaceDiffBucket;
+  holidays: WorkspaceDiffBucket;
   notes: WorkspaceDiffBucket;
 }
 
@@ -799,6 +921,7 @@ export function workspaceDiffSummary(workspace: LocalWorkspace, remote: SyncSnap
     tags: Array<{ id: string }>;
     birthdays: Array<{ id: string }>;
     anniversaries: Array<{ id: string }>;
+    holidays: Array<{ id: string }>;
     notes: Array<{ id: string }>;
   };
   const remoteComparable = comparableSnapshot(remote) as unknown as typeof localComparable;
@@ -829,6 +952,7 @@ export function workspaceDiffSummary(workspace: LocalWorkspace, remote: SyncSnap
     tags: compareBucket(localComparable.tags, remoteComparable.tags),
     birthdays: compareBucket(localComparable.birthdays, remoteComparable.birthdays),
     anniversaries: compareBucket(localComparable.anniversaries, remoteComparable.anniversaries),
+    holidays: compareBucket(localComparable.holidays, remoteComparable.holidays),
     notes: compareBucket(localComparable.notes, remoteComparable.notes),
   };
 }
@@ -866,6 +990,7 @@ export async function restoreFromRemoteSnapshot(
     const pendingTagIds = pendingIdsFor(meta, ["tag.create", "tag.update", "tag.delete"]);
     const pendingBirthdayIds = pendingIdsFor(meta, ["birthday.create", "birthday.update", "birthday.delete"]);
     const pendingAnniversaryIds = pendingIdsFor(meta, ["anniversary.create", "anniversary.update", "anniversary.delete"]);
+    const pendingHolidayIds = pendingIdsFor(meta, ["holiday.create", "holiday.update", "holiday.delete", "holiday.restore"]);
     const pendingPreference = meta.queue.some((entry) => entry.mutation.kind === "preference.update");
     const next: LocalWorkspace = {
       ...current,
@@ -875,10 +1000,10 @@ export async function restoreFromRemoteSnapshot(
         ...current.events.filter((item) => pendingEventIds.has(item.id)),
         ...remote.events.filter((item) => !pendingEventIds.has(item.id)),
       ],
-      tags: [
+      tags: sortTags([
         ...current.tags.filter((item) => pendingTagIds.has(item.id)),
         ...remote.tags.filter((item) => !pendingTagIds.has(item.id)),
-      ],
+      ]),
       birthdays: [
         ...current.birthdays.filter((item) => pendingBirthdayIds.has(item.id)),
         ...(remote.birthdays ?? []).filter((item) => !pendingBirthdayIds.has(item.id)),
@@ -886,6 +1011,10 @@ export async function restoreFromRemoteSnapshot(
       anniversaries: [
         ...current.anniversaries.filter((item) => pendingAnniversaryIds.has(item.id)),
         ...(remote.anniversaries ?? []).filter((item) => !pendingAnniversaryIds.has(item.id)),
+      ],
+      holidays: [
+        ...(current.holidays ?? []).filter((item) => pendingHolidayIds.has(item.id)),
+        ...(remote.holidays ?? []).filter((item) => !pendingHolidayIds.has(item.id)),
       ],
       notes: [
         ...current.notes.filter((item) => pendingNoteIds.has(item.id)),

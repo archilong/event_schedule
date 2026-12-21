@@ -1,6 +1,7 @@
 import type { EventItem, ModelProfile, Tag } from "../types";
 import type { AnniversaryItem } from "./anniversaries";
 import type { BirthdayItem } from "./birthdays";
+import type { HolidayItem } from "./holidays";
 
 export type EventDisplayMode = "flat" | "stack";
 
@@ -57,9 +58,16 @@ export function hydrateEventReminder(event: EventItem): EventItem {
   };
 }
 
+export function parseServerDateTime(value: string): Date {
+  const normalized = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(value.trim())
+    ? `${value.trim()}Z`
+    : value;
+  return new Date(normalized);
+}
+
 function validIsoDate(value: unknown): string | null {
   if (typeof value !== "string" || !value.trim()) return null;
-  const parsed = new Date(value);
+  const parsed = parseServerDateTime(value);
   return Number.isFinite(parsed.getTime()) ? value : null;
 }
 
@@ -200,6 +208,19 @@ export function createLocalAnniversary(
   id: string,
   now = new Date().toISOString(),
 ): AnniversaryItem {
+  return {
+    ...payload,
+    id,
+    created_at: now,
+    updated_at: now,
+  };
+}
+
+export function createLocalHoliday(
+  payload: Omit<HolidayItem, "id" | "created_at" | "updated_at">,
+  id: string,
+  now = new Date().toISOString(),
+): HolidayItem {
   return {
     ...payload,
     id,
