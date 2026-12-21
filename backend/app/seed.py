@@ -3,7 +3,7 @@ from sqlmodel import Session, select
 
 from app.config import get_settings
 from app.model_capabilities import normalize_model_capabilities
-from app.models import Event, FreeModelConfig, Holiday, ModelProfile, Source, Tag, User
+from app.models import Event, FreeModelConfig, Holiday, ModelProfile, Source, Tag, User, utc_now
 from app.utils import hash_password
 
 
@@ -42,6 +42,30 @@ BUILTIN_HOLIDAYS = [
     ("laba", "腊八节", "lunar", 12, 8),
     ("little-new-year", "小年", "lunar", 12, 23),
     ("new-years-eve", "除夕", "lunar", 12, 30),
+    ("solar-term-xiaohan", "小寒", "solar", 1, 5),
+    ("solar-term-dahan", "大寒", "solar", 1, 20),
+    ("solar-term-lichun", "立春", "solar", 2, 4),
+    ("solar-term-yushui", "雨水", "solar", 2, 18),
+    ("solar-term-jingzhe", "惊蛰", "solar", 3, 5),
+    ("solar-term-chunfen", "春分", "solar", 3, 20),
+    ("solar-term-qingming", "清明", "solar", 4, 5),
+    ("solar-term-guyu", "谷雨", "solar", 4, 20),
+    ("solar-term-lixia", "立夏", "solar", 5, 5),
+    ("solar-term-xiaoman", "小满", "solar", 5, 21),
+    ("solar-term-mangzhong", "芒种", "solar", 6, 5),
+    ("solar-term-xiazhi", "夏至", "solar", 6, 21),
+    ("solar-term-xiaoshu", "小暑", "solar", 7, 7),
+    ("solar-term-dashu", "大暑", "solar", 7, 23),
+    ("solar-term-liqiu", "立秋", "solar", 8, 7),
+    ("solar-term-chushu", "处暑", "solar", 8, 23),
+    ("solar-term-bailu", "白露", "solar", 9, 7),
+    ("solar-term-qiufen", "秋分", "solar", 9, 23),
+    ("solar-term-hanlu", "寒露", "solar", 10, 8),
+    ("solar-term-shuangjiang", "霜降", "solar", 10, 23),
+    ("solar-term-lidong", "立冬", "solar", 11, 7),
+    ("solar-term-xiaoxue", "小雪", "solar", 11, 22),
+    ("solar-term-daxue", "大雪", "solar", 12, 7),
+    ("solar-term-dongzhi", "冬至", "solar", 12, 22),
 ]
 
 
@@ -83,9 +107,9 @@ def ensure_builtin_holidays(session: Session, user: User) -> int:
             day=day,
             is_leap_month=False,
             builtin_key=key,
-            reminder_enabled=True,
+            reminder_enabled=bool(user.holiday_reminder_enabled),
             reminder_time="10:00",
-            show_on_calendar=True,
+            show_on_calendar=bool(user.holiday_calendar_enabled),
             notes="",
         )
         try:
@@ -98,6 +122,31 @@ def ensure_builtin_holidays(session: Session, user: User) -> int:
             # Concurrent request already initialized this built-in holiday.
             existing_keys.add(key)
     return created
+
+
+def sync_holiday_switches(session: Session, user: User, *, reminder: bool | None = None, calendar: bool | None = None) -> int:
+    rows = list(
+        session.exec(
+            select(Holiday).where(
+                Holiday.user_id == user.id,
+                Holiday.deleted_at.is_(None),
+            )
+        ).all()
+    )
+    changed = 0
+    for item in rows:
+        item_changed = False
+        if reminder is not None and bool(item.reminder_enabled) != reminder:
+            item.reminder_enabled = reminder
+            item_changed = True
+        if calendar is not None and bool(item.show_on_calendar) != calendar:
+            item.show_on_calendar = calendar
+            item_changed = True
+        if item_changed:
+            item.updated_at = utc_now()
+            session.add(item)
+            changed += 1
+    return changed
 
 
 def seed_defaults(session: Session) -> None:

@@ -54,10 +54,10 @@ class Settings(BaseSettings):
     ai_tokens_per_point: int = 10_000
     ai_usage_retention_days: int = 90
     ai_quota_reservation_seconds: int = 600
-    app_update_version: str = "0.0.39"
-    app_update_version_code: int = 46
+    app_update_version: str = "0.0.40"
+    app_update_version_code: int = 47
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.39：修复凌晨图片识别与相对日期误判、内置节日并发初始化、快照兼容性与创建事件时区校验；优化节日离线同步、标签搜索、知识库返回体验，并统一阳历/农历分段选择器。"
+    app_update_notes: str = "事件管家 0.0.40：节日提醒与日历显示总开关同步所有未归档节日的勾选状态，优化节日卡片紧凑布局；新增二十四节气与动态节气日期展示。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

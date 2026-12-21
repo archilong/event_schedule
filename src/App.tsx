@@ -83,7 +83,7 @@ import {
   type AnniversaryOccurrence,
 } from "./utils/anniversaries";
 import {
-  holidayDateLabel,
+  holidayOccurrenceDateLabel,
   holidayOccurrencesInYear,
   upcomingHolidayOccurrences,
   type HolidayItem,
@@ -2082,21 +2082,35 @@ function App() {
               onHolidayReminderEnabledChange={async (enabled) => {
                 const previous = holidayReminderEnabled;
                 setHolidayReminderEnabled(enabled);
+                const now = new Date().toISOString();
+                setHolidays((current) => current.map((item) => (
+                  item.deleted_at ? item : { ...item, reminder_enabled: enabled, updated_at: now }
+                )));
                 try {
                   const saved = await api.updatePreferences({ holiday_reminder_enabled: enabled });
                   setHolidayReminderEnabled(saved.holiday_reminder_enabled);
-                } catch {
+                } catch (error) {
                   setHolidayReminderEnabled(previous);
+                  const remote = await fetchRemoteSnapshot().catch(() => null);
+                  if (remote) setHolidays(remote.holidays ?? []);
+                  throw error;
                 }
               }}
               onHolidayCalendarEnabledChange={async (enabled) => {
                 const previous = holidayCalendarEnabled;
                 setHolidayCalendarEnabled(enabled);
+                const now = new Date().toISOString();
+                setHolidays((current) => current.map((item) => (
+                  item.deleted_at ? item : { ...item, show_on_calendar: enabled, updated_at: now }
+                )));
                 try {
                   const saved = await api.updatePreferences({ holiday_calendar_enabled: enabled });
                   setHolidayCalendarEnabled(saved.holiday_calendar_enabled);
-                } catch {
+                } catch (error) {
                   setHolidayCalendarEnabled(previous);
+                  const remote = await fetchRemoteSnapshot().catch(() => null);
+                  if (remote) setHolidays(remote.holidays ?? []);
+                  throw error;
                 }
               }}
             />
@@ -3880,7 +3894,7 @@ function CalendarView({
               <span className="holiday-agenda-icon"><PartyPopper size={17} /></span>
               <div>
                 <strong>{occurrence.holiday.name}</strong>
-                <span>{holidayDateLabel(occurrence.holiday)}{occurrence.leapFallback ? " · 无闰月按普通月" : ""}</span>
+                <span>{holidayOccurrenceDateLabel(occurrence)}{occurrence.leapFallback ? " · 无闰月按普通月" : ""}</span>
               </div>
             </button>
           ))}
@@ -3971,7 +3985,7 @@ function CalendarView({
               <span className="birthday-detail-icon holiday-detail-icon"><PartyPopper size={22} /></span>
               <div>
                 <h2>{selectedHoliday.holiday.name}</h2>
-                <p>{holidayDateLabel(selectedHoliday.holiday)}{selectedHoliday.leapFallback ? " · 今年没有对应闰月，按普通月显示" : ""}</p>
+                <p>{holidayOccurrenceDateLabel(selectedHoliday)}{selectedHoliday.leapFallback ? " · 今年没有对应闰月，按普通月显示" : ""}</p>
               </div>
               <button className="drawer-close" onClick={() => setSelectedHoliday(null)} aria-label="关闭节日详情">×</button>
             </div>
@@ -5468,7 +5482,7 @@ function buildReminderPlans(
         plans.push({
           id: reminderNotificationId(`${holiday.id}:${occurrence.dateKey}`, "holiday"),
           title: `节日提醒：${holiday.name}`,
-          body: `今天是${holiday.name}（${holidayDateLabel(holiday)}）。`,
+          body: `今天是${holiday.name}（${holidayOccurrenceDateLabel(occurrence)}）。`,
           at,
           rule: "holiday",
           eventTitles: [holiday.name],

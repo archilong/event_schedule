@@ -68,7 +68,7 @@ import {
 } from "../utils/anniversaries";
 import {
   daysUntilHoliday,
-  holidayDateLabel,
+  holidayDateLabelForItem,
   type HolidayCalendarType,
   type HolidayItem,
 } from "../utils/holidays";
@@ -896,11 +896,37 @@ export function NotesModule({
   };
 
   const updateHolidayFlags = async (item: HolidayItem, patch: Partial<Pick<HolidayItem, "reminder_enabled" | "show_on_calendar">>) => {
+    const previous = holidays;
+    applyHolidaysUpdate((current) => current.map((entry) => (
+      entry.id === item.id ? { ...entry, ...patch, updated_at: new Date().toISOString() } : entry
+    )));
     try {
       const saved = await api.updateHoliday(item.id, patch);
       applyHolidaysUpdate((current) => current.map((entry) => entry.id === item.id ? saved : entry));
     } catch (error) {
+      applyHolidaysUpdate(() => previous);
       showMessage(error instanceof Error ? error.message : "更新节日设置失败");
+    }
+  };
+
+  const toggleHolidayMaster = async (
+    field: "reminder_enabled" | "show_on_calendar",
+    enabled: boolean,
+  ) => {
+    const previous = holidays;
+    const now = new Date().toISOString();
+    applyHolidaysUpdate((current) => current.map((entry) => (
+      entry.deleted_at ? entry : { ...entry, [field]: enabled, updated_at: now }
+    )));
+    try {
+      if (field === "reminder_enabled") {
+        await onHolidayReminderEnabledChange?.(enabled);
+      } else {
+        await onHolidayCalendarEnabledChange?.(enabled);
+      }
+    } catch (error) {
+      applyHolidaysUpdate(() => previous);
+      showMessage(error instanceof Error ? error.message : "更新节日总开关失败");
     }
   };
 
@@ -1351,7 +1377,7 @@ export function NotesModule({
           id: "",
           title: "节日",
           plainText: activeHolidays
-            .map((item) => `${item.name} ${holidayDateLabel(item)}${item.notes ? ` ${item.notes}` : ""}`)
+            .map((item) => `${item.name} ${holidayDateLabelForItem(item)}${item.notes ? ` ${item.notes}` : ""}`)
             .join("\n")
             .slice(0, 8000),
           mode: "holidays",
@@ -1377,7 +1403,7 @@ export function NotesModule({
               .slice(0, 8000)
             : mode === "holidays"
               ? activeHolidays
-                .map((item) => `${item.name} ${holidayDateLabel(item)}${item.notes ? ` ${item.notes}` : ""}`)
+                .map((item) => `${item.name} ${holidayDateLabelForItem(item)}${item.notes ? ` ${item.notes}` : ""}`)
                 .join("\n")
                 .slice(0, 8000)
               : "",
@@ -2102,7 +2128,7 @@ export function NotesModule({
                 <input
                   type="checkbox"
                   checked={holidayReminderEnabled}
-                  onChange={(event) => void onHolidayReminderEnabledChange?.(event.target.checked)}
+                  onChange={(event) => void toggleHolidayMaster("reminder_enabled", event.target.checked)}
                 />
                 <span />
               </span>
@@ -2116,7 +2142,7 @@ export function NotesModule({
                 <input
                   type="checkbox"
                   checked={holidayCalendarEnabled}
-                  onChange={(event) => void onHolidayCalendarEnabledChange?.(event.target.checked)}
+                  onChange={(event) => void toggleHolidayMaster("show_on_calendar", event.target.checked)}
                 />
                 <span />
               </span>
@@ -2152,7 +2178,7 @@ export function NotesModule({
                       <div className="birthday-item-main">
                         <div className="birthday-item-head">
                           <strong>{item.name}</strong>
-                          <span>{holidayDateLabel(item)}</span>
+                          <span>{holidayDateLabelForItem(item)}</span>
                         </div>
                         <p>已移入归档</p>
                       </div>
@@ -2186,36 +2212,33 @@ export function NotesModule({
                       <div className="birthday-item-main">
                         <div className="birthday-item-head">
                           <strong>{item.name}</strong>
-                          <span>{holidayDateLabel(item)}</span>
+                          <span>{holidayDateLabelForItem(item)}</span>
                         </div>
-                        <p>{days === 0 ? "就是今天" : days === 1 ? "明天" : days !== null ? `${days} 天后` : "日期待确认"}{item.notes ? ` · ${item.notes}` : ""}</p>
-                        <small>
-                          {item.reminder_enabled ? `每年提醒 · ${item.reminder_time}` : "不提醒"} · {item.show_on_calendar ? "显示在日历" : "不显示在日历"}
-                        </small>
-                        <div className="holiday-item-toggles">
-                          <label
-                            className="holiday-mini-toggle"
-                            onClick={(event) => event.stopPropagation()}
-                          >
-                            <input
-                              type="checkbox"
-                              checked={item.reminder_enabled}
-                              onChange={(event) => void updateHolidayFlags(item, { reminder_enabled: event.target.checked })}
-                            />
-                            <span>提醒</span>
-                          </label>
-                          <label
-                            className="holiday-mini-toggle"
-                            onClick={(event) => event.stopPropagation()}
-                          >
-                            <input
-                              type="checkbox"
-                              checked={item.show_on_calendar}
-                              onChange={(event) => void updateHolidayFlags(item, { show_on_calendar: event.target.checked })}
-                            />
-                            <span>日历显示</span>
-                          </label>
-                        </div>
+                        <p>{days === 0 ? "就是今天" : days === 1 ? "明天" : days !== null ? `${days} 天后` : "日期待确认"}</p>
+                      </div>
+                      <div className="holiday-item-toggles">
+                        <label
+                          className="holiday-mini-toggle"
+                          onClick={(event) => event.stopPropagation()}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={item.reminder_enabled}
+                            onChange={(event) => void updateHolidayFlags(item, { reminder_enabled: event.target.checked })}
+                          />
+                          <span>提醒</span>
+                        </label>
+                        <label
+                          className="holiday-mini-toggle"
+                          onClick={(event) => event.stopPropagation()}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={item.show_on_calendar}
+                            onChange={(event) => void updateHolidayFlags(item, { show_on_calendar: event.target.checked })}
+                          />
+                          <span>日历</span>
+                        </label>
                       </div>
                     </SwipeActionCard>
                   );
@@ -2630,7 +2653,7 @@ export function NotesModule({
               <div>
                 <span className="birthday-kicker holiday-kicker"><PartyPopper size={15} /> 节日</span>
                 <h2>{holidayDetail.name}</h2>
-                <p>{holidayDateLabel(holidayDetail)}</p>
+                <p>{holidayDateLabelForItem(holidayDetail)}</p>
               </div>
               <button type="button" className="app-dialog-close" aria-label="关闭" onClick={() => setHolidayDetail(null)}><X size={18} /></button>
             </div>

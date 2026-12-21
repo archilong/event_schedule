@@ -566,6 +566,18 @@ export function applyMutationToWorkspace(workspace: LocalWorkspace, mutation: Lo
       break;
     case "preference.update":
       next.preferences = { ...(workspace.preferences ?? {}), ...mutation.patch };
+      if (typeof mutation.patch.holiday_reminder_enabled === "boolean") {
+        const enabled = mutation.patch.holiday_reminder_enabled;
+        next.holidays = (workspace.holidays ?? []).map((item) => (
+          item.deleted_at ? item : { ...item, reminder_enabled: enabled, updated_at: new Date().toISOString() }
+        ));
+      }
+      if (typeof mutation.patch.holiday_calendar_enabled === "boolean") {
+        const enabled = mutation.patch.holiday_calendar_enabled;
+        next.holidays = (next.holidays ?? workspace.holidays ?? []).map((item) => (
+          item.deleted_at ? item : { ...item, show_on_calendar: enabled, updated_at: new Date().toISOString() }
+        ));
+      }
       break;
   }
   next.stats = calculateStats(next.events);

@@ -98,8 +98,9 @@ from app.schemas import (
     UserPreferencesRead,
     UserPreferencesUpdate,
 )
-from app.seed import ensure_builtin_holidays, normalize_free_model_defaults, seed_defaults, seed_user_workspace, sync_free_models_for_all_users
+from app.seed import ensure_builtin_holidays, normalize_free_model_defaults, seed_defaults, seed_user_workspace, sync_free_models_for_all_users, sync_holiday_switches
 from app.serializers import read_event, read_free_model, read_profile, read_source, read_tag
+from app.solar_terms import resolve_holiday_month_day
 from app.services.ai import extract_events_from_image_with_profile, extract_events_with_profile, get_default_profile, get_vision_profile, rule_based_extract, transcribe_audio_with_llm
 from app.services.ai_usage import clear_ai_usage_logs, get_ai_usage_summary
 from app.services.asr import transcribe_audio
@@ -414,12 +415,16 @@ def update_user_preferences(
     session: SessionDep,
     user: CurrentUser,
 ) -> UserPreferencesRead:
+    if ensure_builtin_holidays(session, user) or session.new or session.dirty:
+        session.commit()
     if payload.knowledge_auto_refine is not None:
         user.knowledge_auto_refine = payload.knowledge_auto_refine
     if payload.holiday_reminder_enabled is not None:
         user.holiday_reminder_enabled = payload.holiday_reminder_enabled
+        sync_holiday_switches(session, user, reminder=payload.holiday_reminder_enabled)
     if payload.holiday_calendar_enabled is not None:
         user.holiday_calendar_enabled = payload.holiday_calendar_enabled
+        sync_holiday_switches(session, user, calendar=payload.holiday_calendar_enabled)
     user.updated_at = utc_now()
     session.add(user)
     session.commit()
@@ -3560,6 +3565,7 @@ def put_sync_snapshot(
             seen_holiday_ids.add(holiday_id)
     session.flush()
     ensure_builtin_holidays(session, user)
+    session.flush()
     for item in payload.notes:
         if not item.get("id"):
             continue
@@ -3705,12 +3711,13 @@ def _anniversary_read(item: Anniversary) -> AnniversaryRead:
 
 
 def _holiday_read(item: Holiday) -> HolidayRead:
+    month, day = resolve_holiday_month_day(item.builtin_key, item.month, item.day)
     return HolidayRead(
         id=item.id,
         name=item.name,
         calendar_type="lunar" if item.calendar_type == "lunar" else "solar",
-        month=item.month,
-        day=item.day,
+        month=month,
+        day=day,
         is_leap_month=bool(item.is_leap_month),
         builtin_key=item.builtin_key,
         reminder_enabled=bool(item.reminder_enabled),

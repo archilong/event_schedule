@@ -54,6 +54,7 @@ from app.services.notes import (
 )
 from app.services.ocr import extract_text_from_image
 from app.services.relative_dates import has_tomorrow_keyword, shift_event_datetime
+from app.solar_terms import resolve_holiday_month_day
 from app.utils import dumps_json, ensure_aware, loads_json
 
 
@@ -2192,12 +2193,13 @@ class PageToolbox:
         return {"status": "applied", "summary": summary, "anniversary": self._anniversary_payload(item)}
 
     def _holiday_payload(self, item: Holiday) -> dict[str, Any]:
+        month, day = resolve_holiday_month_day(item.builtin_key, item.month, item.day)
         return {
             "id": item.id,
             "name": item.name,
             "calendar_type": "lunar" if item.calendar_type == "lunar" else "solar",
-            "month": item.month,
-            "day": item.day,
+            "month": month,
+            "day": day,
             "is_leap_month": bool(item.is_leap_month),
             "builtin_key": item.builtin_key,
             "reminder_enabled": bool(item.reminder_enabled),
@@ -2481,13 +2483,15 @@ def _task_context_payload(
             .order_by(col(Holiday.month), col(Holiday.day), col(Holiday.name))
         ).all()
         payload["holiday_count"] = len(rows)
-        payload["holidays"] = [
-            {
+        holiday_items = []
+        for item in rows[:200]:
+            month, day = resolve_holiday_month_day(item.builtin_key, item.month, item.day)
+            holiday_items.append({
                 "id": item.id,
                 "name": item.name,
                 "calendar_type": "lunar" if item.calendar_type == "lunar" else "solar",
-                "month": item.month,
-                "day": item.day,
+                "month": month,
+                "day": day,
                 "is_leap_month": bool(item.is_leap_month),
                 "builtin_key": item.builtin_key,
                 "reminder_enabled": bool(item.reminder_enabled),
@@ -2497,9 +2501,8 @@ def _task_context_payload(
                 "deleted_at": _revision(item.deleted_at) or None,
                 "created_at": _revision(item.created_at),
                 "updated_at": _revision(item.updated_at),
-            }
-            for item in rows[:200]
-        ]
+            })
+        payload["holidays"] = holiday_items
     return payload
 
 

@@ -1,6 +1,10 @@
 import solarLunarModule from "solarlunar";
 
-const solarLunar = (solarLunarModule as unknown as { default?: typeof solarLunarModule }).default ?? solarLunarModule;
+type SolarLunarApi = typeof solarLunarModule & { getTerm?: (year: number, term: number) => number };
+
+const solarLunar = (
+  (solarLunarModule as unknown as { default?: SolarLunarApi }).default ?? solarLunarModule
+) as SolarLunarApi;
 
 export type HolidayCalendarType = "solar" | "lunar";
 
@@ -36,6 +40,33 @@ export interface BuiltinHoliday {
   day: number;
 }
 
+export const SOLAR_TERM_HOLIDAYS: BuiltinHoliday[] = [
+  { key: "solar-term-xiaohan", name: "小寒", calendar_type: "solar", month: 1, day: 5 },
+  { key: "solar-term-dahan", name: "大寒", calendar_type: "solar", month: 1, day: 20 },
+  { key: "solar-term-lichun", name: "立春", calendar_type: "solar", month: 2, day: 4 },
+  { key: "solar-term-yushui", name: "雨水", calendar_type: "solar", month: 2, day: 18 },
+  { key: "solar-term-jingzhe", name: "惊蛰", calendar_type: "solar", month: 3, day: 5 },
+  { key: "solar-term-chunfen", name: "春分", calendar_type: "solar", month: 3, day: 20 },
+  { key: "solar-term-qingming", name: "清明", calendar_type: "solar", month: 4, day: 5 },
+  { key: "solar-term-guyu", name: "谷雨", calendar_type: "solar", month: 4, day: 20 },
+  { key: "solar-term-lixia", name: "立夏", calendar_type: "solar", month: 5, day: 5 },
+  { key: "solar-term-xiaoman", name: "小满", calendar_type: "solar", month: 5, day: 21 },
+  { key: "solar-term-mangzhong", name: "芒种", calendar_type: "solar", month: 6, day: 5 },
+  { key: "solar-term-xiazhi", name: "夏至", calendar_type: "solar", month: 6, day: 21 },
+  { key: "solar-term-xiaoshu", name: "小暑", calendar_type: "solar", month: 7, day: 7 },
+  { key: "solar-term-dashu", name: "大暑", calendar_type: "solar", month: 7, day: 23 },
+  { key: "solar-term-liqiu", name: "立秋", calendar_type: "solar", month: 8, day: 7 },
+  { key: "solar-term-chushu", name: "处暑", calendar_type: "solar", month: 8, day: 23 },
+  { key: "solar-term-bailu", name: "白露", calendar_type: "solar", month: 9, day: 7 },
+  { key: "solar-term-qiufen", name: "秋分", calendar_type: "solar", month: 9, day: 23 },
+  { key: "solar-term-hanlu", name: "寒露", calendar_type: "solar", month: 10, day: 8 },
+  { key: "solar-term-shuangjiang", name: "霜降", calendar_type: "solar", month: 10, day: 23 },
+  { key: "solar-term-lidong", name: "立冬", calendar_type: "solar", month: 11, day: 7 },
+  { key: "solar-term-xiaoxue", name: "小雪", calendar_type: "solar", month: 11, day: 22 },
+  { key: "solar-term-daxue", name: "大雪", calendar_type: "solar", month: 12, day: 7 },
+  { key: "solar-term-dongzhi", name: "冬至", calendar_type: "solar", month: 12, day: 22 },
+];
+
 export const BUILTIN_HOLIDAYS: BuiltinHoliday[] = [
   { key: "solar-new-year", name: "元旦", calendar_type: "solar", month: 1, day: 1 },
   { key: "valentine", name: "情人节", calendar_type: "solar", month: 2, day: 14 },
@@ -61,6 +92,7 @@ export const BUILTIN_HOLIDAYS: BuiltinHoliday[] = [
   { key: "laba", name: "腊八节", calendar_type: "lunar", month: 12, day: 8 },
   { key: "little-new-year", name: "小年", calendar_type: "lunar", month: 12, day: 23 },
   { key: "new-years-eve", name: "除夕", calendar_type: "lunar", month: 12, day: 30 },
+  ...SOLAR_TERM_HOLIDAYS,
 ];
 
 const LUNAR_MONTH_NAMES = ["正月", "二月", "三月", "四月", "五月", "六月", "七月", "八月", "九月", "十月", "冬月", "腊月"];
@@ -76,6 +108,26 @@ function dateFromParts(year: number, month: number, day: number) {
   return date;
 }
 
+const SOLAR_TERM_INDEX_BY_KEY = new Map(
+  SOLAR_TERM_HOLIDAYS.map((item, index) => [item.key, index + 1] as const),
+);
+
+export function isSolarTermHoliday(item: { builtin_key?: string | null }) {
+  return Boolean(item.builtin_key && SOLAR_TERM_INDEX_BY_KEY.has(item.builtin_key));
+}
+
+export function solarTermDate(item: { builtin_key?: string | null }, year: number) {
+  const index = item.builtin_key ? SOLAR_TERM_INDEX_BY_KEY.get(item.builtin_key) : undefined;
+  if (!index) return null;
+  try {
+    const day = solarLunar.getTerm?.(year, index) ?? -1;
+    if (!Number.isFinite(day) || day < 1) return null;
+    return dateFromParts(year, Math.ceil(index / 2), day);
+  } catch {
+    return null;
+  }
+}
+
 export function holidayDateKey(value: Date) {
   const year = value.getFullYear();
   const month = String(value.getMonth() + 1).padStart(2, "0");
@@ -83,7 +135,14 @@ export function holidayDateKey(value: Date) {
   return `${year}-${month}-${day}`;
 }
 
-export function holidayDateLabel(item: Pick<HolidayItem, "calendar_type" | "month" | "day" | "is_leap_month">) {
+export function holidayDateLabel(
+  item: Pick<HolidayItem, "calendar_type" | "month" | "day" | "is_leap_month"> & { builtin_key?: string | null },
+  year = new Date().getFullYear(),
+) {
+  if (isSolarTermHoliday(item)) {
+    const date = solarTermDate(item, year);
+    if (date) return `${date.getMonth() + 1}月${date.getDate()}日`;
+  }
   if (item.calendar_type === "lunar") {
     return `${item.is_leap_month ? "闰" : ""}${LUNAR_MONTH_NAMES[item.month - 1] ?? `${item.month}月`}${LUNAR_DAY_NAMES[item.day - 1] ?? `${item.day}日`}`;
   }
@@ -128,6 +187,18 @@ export function holidayOccurrencesInYear(holidays: HolidayItem[], year: number):
   const occurrences: HolidayOccurrence[] = [];
   for (const holiday of holidays) {
     if (holiday.deleted_at) continue;
+    if (isSolarTermHoliday(holiday)) {
+      const date = solarTermDate(holiday, year);
+      if (date) {
+        occurrences.push({
+          holiday,
+          date,
+          dateKey: holidayDateKey(date),
+          leapFallback: false,
+        });
+      }
+      continue;
+    }
     if (holiday.calendar_type === "lunar") {
       for (const lunarYear of [year - 1, year]) {
         const resolved = lunarOccurrenceDate(holiday, lunarYear);
@@ -146,6 +217,21 @@ export function holidayOccurrencesInYear(holidays: HolidayItem[], year: number):
     occurrences.push({ holiday, date, dateKey: holidayDateKey(date), leapFallback: false });
   }
   return occurrences.sort((left, right) => left.date.getTime() - right.date.getTime());
+}
+
+export function holidayOccurrenceDateLabel(occurrence: HolidayOccurrence) {
+  if (isSolarTermHoliday(occurrence.holiday)) {
+    return `${occurrence.date.getMonth() + 1}月${occurrence.date.getDate()}日`;
+  }
+  return holidayDateLabel(occurrence.holiday, occurrence.date.getFullYear());
+}
+
+export function holidayDateLabelForItem(item: HolidayItem, now = new Date()) {
+  if (isSolarTermHoliday(item)) {
+    const occurrence = nextHolidayOccurrence(item, now);
+    if (occurrence) return holidayOccurrenceDateLabel(occurrence);
+  }
+  return holidayDateLabel(item, now.getFullYear());
 }
 
 export function nextHolidayOccurrence(holiday: HolidayItem, now = new Date()) {

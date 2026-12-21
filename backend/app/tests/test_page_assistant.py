@@ -241,6 +241,33 @@ def test_holiday_page_skill_lists_creates_and_updates_holidays():
         assert updated["holiday"]["show_on_calendar"] is False
 
 
+def test_holiday_page_skill_reports_dynamic_solar_term_dates():
+    engine = _engine()
+    with Session(engine) as session:
+        user = _user(session, "holiday-term-user")
+        session.add(Holiday(
+            user_id=user.id,
+            name="冬至",
+            calendar_type="solar",
+            month=12,
+            day=22,
+            builtin_key="solar-term-dongzhi",
+        ))
+        session.commit()
+        task = create_ephemeral_page_task(
+            EphemeralPageTaskStore(),
+            session,
+            user_id=user.id,
+            view="notes",
+            page_kind="holidays",
+            page_label="节日",
+        )
+        toolbox = PageToolbox(session=session, task=task, skill=PAGE_SKILLS[task.skill_id])
+        listed = asyncio.run(toolbox.execute("list_holidays", {"query": "冬至"}))
+        assert listed["holidays"][0]["name"] == "冬至"
+        assert (listed["holidays"][0]["month"], listed["holidays"][0]["day"]) == (12, 22)
+
+
 def test_page_task_attachment_snapshot_and_vision_runner(monkeypatch, tmp_path):
     engine = _engine()
     with Session(engine) as session:
