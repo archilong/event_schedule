@@ -1463,6 +1463,13 @@ export function NotesModule({
     setMode(editorReturnModeRef.current);
   };
 
+  const saveAndReturn = async () => {
+    const saved = await saveCurrent(false);
+    if (!saved) return;
+    setEditorOpen(false);
+    setMode(editorReturnModeRef.current);
+  };
+
   const createNewNote = async () => {
     if (dirty) await saveCurrent(true);
     try {
@@ -1755,7 +1762,7 @@ export function NotesModule({
             <button className="note-footer-toggle danger" disabled={aiBusy} onClick={() => void deleteSelected()}>
               <Trash2 size={15} /> 删除
             </button>
-            <button className="note-save-button" onClick={() => void saveCurrent(false)} disabled={saving || aiBusy}>
+            <button className="note-save-button" onClick={() => void saveAndReturn()} disabled={saving || aiBusy}>
               {saving ? <Loader2 className="spin" size={15} /> : <Check size={15} />} 保存
             </button>
           </div>

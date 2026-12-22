@@ -17,12 +17,16 @@ import org.json.JSONObject;
 public final class PersistentStatusNotification {
     private static final String PREFS = "event_schedule_persistent_status";
     private static final String PAYLOAD_KEY = "payload";
+    private static final String CHILD_COUNT_KEY = "child_count";
     private static final String CHANNEL_ID = "event_butler_persistent_status_v1";
-    private static final int NOTIFICATION_ID = 730001;
+    private static final String GROUP_KEY = "com.eventschedule.app.TODAY_EVENTS";
+    private static final int SUMMARY_NOTIFICATION_ID = 730001;
+    private static final int CHILD_NOTIFICATION_ID_BASE = 731000;
+    private static final int MAX_CHILD_NOTIFICATIONS = 120;
 
     private PersistentStatusNotification() {}
 
-    public static boolean sync(Context context, JSONObject payload) {
+    public static synchronized boolean sync(Context context, JSONObject payload) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
             .putString(PAYLOAD_KEY, payload.toString())
@@ -30,7 +34,7 @@ public final class PersistentStatusNotification {
         return render(context, payload);
     }
 
-    public static boolean restore(Context context) {
+    public static synchronized boolean restore(Context context) {
         SharedPreferences preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String raw = preferences.getString(PAYLOAD_KEY, "");
         if (raw == null || raw.isEmpty()) return false;
@@ -41,67 +45,49 @@ public final class PersistentStatusNotification {
         }
     }
 
-    public static void clear(Context context) {
+    public static synchronized void clear(Context context) {
+        cancelPreviousChildren(context);
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
             .remove(PAYLOAD_KEY)
+            .remove(CHILD_COUNT_KEY)
             .apply();
-        NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID);
+        NotificationManagerCompat.from(context).cancel(SUMMARY_NOTIFICATION_ID);
     }
 
     private static boolean render(Context context, JSONObject payload) {
         createChannel(context);
+        cancelPreviousChildren(context);
+
         int todayCount = payload.optInt("todayCount", 0);
         int pendingCount = payload.optInt("pendingCount", 0);
         int overdueCount = payload.optInt("overdueCount", 0);
         JSONArray items = payload.optJSONArray("items");
-        String title = "今日事件 " + todayCount + " 项 · 待处理 " + pendingCount + " 项";
+        String title = "今日待办 " + todayCount + " 项 · 总待处理 " + pendingCount + " 项";
         if (overdueCount > 0) {
             title += " · 逾期 " + overdueCount;
         }
 
-        StringBuilder eventLines = new StringBuilder();
-        String firstLine = "";
-        int visibleCount = 0;
-        if (items != null && items.length() > 0) {
+        int itemCount = 0;
+        if (items != null) {
             for (int index = 0; index < items.length(); index += 1) {
                 JSONObject item = items.optJSONObject(index);
                 if (item == null) continue;
-                String time = item.optString("time", "");
-                String itemTitle = item.optString("title", "");
-                if (itemTitle.isEmpty()) continue;
-                boolean completed = item.optBoolean("completed", false);
-                String marker = completed ? "✓" : "•";
-                String line = (time.isEmpty() ? "" : time + "  ") + marker + " " + itemTitle;
-                if (eventLines.length() > 0) eventLines.append("\n");
-                eventLines.append(line);
-                if (firstLine.isEmpty()) firstLine = line;
-                visibleCount += 1;
+                if (!item.optString("title", "").isEmpty()) itemCount += 1;
             }
         }
-        String bigText;
-        String compactText;
-        if (visibleCount == 0) {
-            bigText = todayCount > 0 ? "点击查看今日事件" : "今日暂无事件";
-            compactText = bigText;
-        } else {
-            bigText = eventLines.toString();
-            compactText = visibleCount > 1 ? firstLine + " 等 " + visibleCount + " 项" : firstLine;
-        }
-        NotificationCompat.BigTextStyle style = new NotificationCompat.BigTextStyle()
-            .setBigContentTitle(title)
-            .setSummaryText("今日共 " + visibleCount + " 项")
-            .bigText(bigText);
+        String summaryText = itemCount > 0
+            ? "点击展开查看全部 " + itemCount + " 项"
+            : "今日暂无事件";
 
         PendingIntent openEvents = actionIntent(context, MainActivity.ACTION_OPEN_EVENTS, 1);
         PendingIntent openAssistant = actionIntent(context, MainActivity.ACTION_OPEN_ASSISTANT, 2);
         PendingIntent openNotes = actionIntent(context, MainActivity.ACTION_OPEN_NOTES, 3);
 
-        NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_ID)
+        NotificationCompat.Builder summary = new NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(context.getApplicationInfo().icon)
             .setContentTitle(title)
-            .setContentText(compactText)
-            .setStyle(style)
+            .setContentText(summaryText)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
@@ -109,16 +95,70 @@ public final class PersistentStatusNotification {
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
             .setSilent(true)
+            .setGroup(GROUP_KEY)
+            .setGroupSummary(true)
+            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_SUMMARY)
             .setContentIntent(openEvents)
             .addAction(0, "今日待办", openEvents)
             .addAction(0, "问 AI", openAssistant)
             .addAction(0, "记笔记", openNotes);
 
+        NotificationManagerCompat manager = NotificationManagerCompat.from(context);
+        int childCount = 0;
         try {
-            NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, builder.build());
+            manager.notify(SUMMARY_NOTIFICATION_ID, summary.build());
+            if (items != null) {
+                for (int index = 0; index < items.length(); index += 1) {
+                    JSONObject item = items.optJSONObject(index);
+                    if (item == null) continue;
+                    String itemTitle = item.optString("title", "");
+                    if (itemTitle.isEmpty()) continue;
+                    if (childCount >= MAX_CHILD_NOTIFICATIONS) break;
+
+                    String time = item.optString("time", "");
+                    boolean completed = item.optBoolean("completed", false);
+                    String state = completed ? "已完成" : "待处理";
+                    String detail = time.isEmpty() ? state : time + " · " + state;
+
+                    NotificationCompat.Builder child = new NotificationCompat.Builder(context, CHANNEL_ID)
+                        .setSmallIcon(context.getApplicationInfo().icon)
+                        .setContentTitle(itemTitle)
+                        .setContentText(detail)
+                        .setStyle(new NotificationCompat.BigTextStyle().bigText(itemTitle + "\n" + detail))
+                        .setPriority(NotificationCompat.PRIORITY_LOW)
+                        .setCategory(NotificationCompat.CATEGORY_STATUS)
+                        .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                        .setOngoing(true)
+                        .setOnlyAlertOnce(true)
+                        .setShowWhen(false)
+                        .setSilent(true)
+                        .setGroup(GROUP_KEY)
+                        .setGroupSummary(false)
+                        .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_SUMMARY)
+                        .setContentIntent(openEvents);
+                    manager.notify(CHILD_NOTIFICATION_ID_BASE + childCount, child.build());
+                    childCount += 1;
+                }
+            }
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putInt(CHILD_COUNT_KEY, childCount)
+                .apply();
             return true;
         } catch (SecurityException ignored) {
             return false;
+        }
+    }
+
+    private static void cancelPreviousChildren(Context context) {
+        SharedPreferences preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        int previousCount = Math.min(
+            preferences.getInt(CHILD_COUNT_KEY, 0),
+            MAX_CHILD_NOTIFICATIONS
+        );
+        NotificationManagerCompat manager = NotificationManagerCompat.from(context);
+        for (int index = 0; index < previousCount; index += 1) {
+            manager.cancel(CHILD_NOTIFICATION_ID_BASE + index);
         }
     }
 

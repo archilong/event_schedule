@@ -161,7 +161,7 @@ def _optional_regex(value: str) -> str | None:
     stripped = value.strip()
     return stripped or None
 
-app = FastAPI(title="事件管家 API", version="0.0.41")
+app = FastAPI(title="事件管家 API", version="0.0.42")
 
 app.add_middleware(
     CORSMiddleware,

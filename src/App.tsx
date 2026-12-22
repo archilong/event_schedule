@@ -1623,13 +1623,11 @@ function App() {
         .filter((event) => Number.isFinite(new Date(event.deadline_at).getTime()));
       const upcomingWidgetEvents = pendingEvents
         .filter((event) => new Date(event.deadline_at).getTime() >= nowMs)
-        .sort((left, right) => new Date(left.deadline_at).getTime() - new Date(right.deadline_at).getTime())
-        .slice(0, 2);
+        .sort((left, right) => new Date(left.deadline_at).getTime() - new Date(right.deadline_at).getTime());
       const overdueWidgetEvents = pendingEvents
         .filter((event) => new Date(event.deadline_at).getTime() < nowMs)
         .sort((left, right) => new Date(right.deadline_at).getTime() - new Date(left.deadline_at).getTime());
       const widgetEvents = [...upcomingWidgetEvents, ...overdueWidgetEvents]
-        .slice(0, 2)
         .map((event) => ({
           title: event.title,
           time: formatWidgetTime(event.deadline_at),
@@ -4986,6 +4984,24 @@ function EventDrawer({
     });
   };
 
+  const toggleCompleted = async () => {
+    const nextStatus: EventItem["status"] = status === "done" || status === "archived" ? "pending" : "done";
+    setMessage(null);
+    try {
+      const updated = await api.updateEvent(event.id, { status: nextStatus });
+      onEventChanged(hydrateEventReminder({
+        ...updated,
+        status: nextStatus,
+        reminder_enabled: Boolean(event.reminder_enabled),
+        reminder_at: event.reminder_at ?? null,
+      }));
+      setStatus(nextStatus);
+      onClose();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "更新事件状态失败");
+    }
+  };
+
   return (
     <aside className={variant === "gantt-fullscreen" ? "drawer glass gantt-fullscreen-editor" : "drawer glass"} onClick={(event) => event.stopPropagation()}>
       <div className="drawer-header">
@@ -5118,6 +5134,14 @@ function EventDrawer({
           <span className="tag-dot" style={{ background: selectedTag?.color ?? "#8f98a8" }} />
           {selectedTag ? formatTagName(selectedTag, tagMap) : "未分类"}
         </span>
+        <button
+          className="secondary-button drawer-complete-button"
+          title={status === "done" || status === "archived" ? "取消完成状态" : "标记为已完成"}
+          onClick={() => void toggleCompleted()}
+        >
+          <Check size={18} />
+          {status === "done" || status === "archived" ? "取消完成" : "完成"}
+        </button>
         <button className="secondary-button danger drawer-delete-button" onClick={() => void removeEvent()}>
           <Trash2 size={18} />
           删除
