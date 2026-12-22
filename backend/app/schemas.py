@@ -25,13 +25,13 @@ def validate_event_note_images(value: list[str] | None) -> list[str] | None:
 
 
 class LoginRequest(BaseModel):
-    username: str
-    password: str
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=256)
 
 
 class ChangePasswordRequest(BaseModel):
-    current_password: str
-    new_password: str
+    current_password: str = Field(min_length=1, max_length=256)
+    new_password: str = Field(min_length=1, max_length=256)
 
 
 class AuthUserRead(BaseModel):
@@ -88,17 +88,17 @@ class AdminUserSummaryRead(BaseModel):
 
 
 class AdminUserCreate(BaseModel):
-    username: str
-    password: str
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=256)
     seed_workspace: bool = True
 
 
 class AdminUserUpdate(BaseModel):
-    username: Optional[str] = None
+    username: Optional[str] = Field(default=None, max_length=64)
 
 
 class AdminPasswordResetRequest(BaseModel):
-    password: Optional[str] = None
+    password: Optional[str] = Field(default=None, max_length=256)
 
 
 class AdminPasswordResetResponse(BaseModel):

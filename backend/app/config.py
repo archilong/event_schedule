@@ -41,6 +41,11 @@ class Settings(BaseSettings):
     login_rate_limit_per_minute: int = 20
     login_user_rate_limit_per_minute: int = 10
     register_rate_limit_per_minute: int = 5
+    admin_login_rate_limit_per_minute: int = 5
+    auth_session_ttl_days: int = 30
+    admin_session_ttl_days: int = 7
+    password_min_length: int = 8
+    password_max_length: int = 256
     ai_rate_limit_per_minute: int = 30
     page_assistant_max_concurrency: int = 4
     page_assistant_max_queue: int = 8
@@ -54,10 +59,10 @@ class Settings(BaseSettings):
     ai_tokens_per_point: int = 10_000
     ai_usage_retention_days: int = 90
     ai_quota_reservation_seconds: int = 600
-    app_update_version: str = "0.0.44"
-    app_update_version_code: int = 51
+    app_update_version: str = "0.0.45"
+    app_update_version_code: int = 52
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.44：通知栏仅显示当日未完成的待办，已完成事件不再显示。"
+    app_update_notes: str = "事件管家 0.0.45：收紧跨域访问与凭据策略；登录会话增加过期时间；提高密码强度与管理员登录限流；增加安全响应头并禁止敏感接口缓存。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

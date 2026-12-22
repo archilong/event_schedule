@@ -1,5 +1,5 @@
 import base64
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import logging
 import math
@@ -161,16 +161,37 @@ def _optional_regex(value: str) -> str | None:
     stripped = value.strip()
     return stripped or None
 
-app = FastAPI(title="事件管家 API", version="0.0.44")
+app = FastAPI(title="事件管家 API", version="0.0.45")
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_split_origins(settings.cors_allowed_origins),
     allow_origin_regex=_optional_regex(settings.cors_allow_origin_regex),
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    if "x-content-type-options" not in response.headers:
+        response.headers["X-Content-Type-Options"] = "nosniff"
+    if "x-frame-options" not in response.headers:
+        response.headers["X-Frame-Options"] = "DENY"
+    if "referrer-policy" not in response.headers:
+        response.headers["Referrer-Policy"] = "no-referrer"
+    if "permissions-policy" not in response.headers:
+        response.headers["Permissions-Policy"] = "camera=(self), microphone=(self), geolocation=()"
+    forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",", 1)[0].strip().lower()
+    if request.url.scheme == "https" or forwarded_proto == "https":
+        if "strict-transport-security" not in response.headers:
+            response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    public_cache_prefixes = ("/assets/", "/icon-options/", "/admin/assets/", "/app/apk", "/app-icon.png")
+    if not request.url.path.startswith(public_cache_prefixes) and "cache-control" not in response.headers:
+        response.headers["Cache-Control"] = "no-store"
+    return response
 
 UPLOAD_DIR = Path(settings.upload_dir)
 BUTLER_FILE_DIR = Path(settings.butler_file_dir)
@@ -313,9 +334,16 @@ def get_current_user(session: SessionDep, authorization: str | None = Header(def
         raise HTTPException(status_code=401, detail="请先登录")
     token = authorization.removeprefix("Bearer ").strip()
     auth_session = session.get(AuthSession, token)
-    if not auth_session or auth_session.revoked_at is not None:
+    if not auth_session:
         AUTH_TOKENS.pop(token, None)
         raise HTTPException(status_code=401, detail="登录已失效")
+    if auth_session.revoked_at is not None or _session_expired(auth_session.created_at, settings.auth_session_ttl_days):
+        if auth_session.revoked_at is None:
+            auth_session.revoked_at = utc_now()
+            session.add(auth_session)
+            session.commit()
+        AUTH_TOKENS.pop(token, None)
+        raise HTTPException(status_code=401, detail="登录已过期，请重新登录")
     user_id = auth_session.user_id
     AUTH_TOKENS[token] = user_id
     user = session.get(User, user_id)
@@ -332,12 +360,24 @@ def get_current_admin(session: SessionDep, authorization: str | None = Header(de
         raise HTTPException(status_code=401, detail="请先登录管理后台")
     token = authorization.removeprefix("Bearer ").strip()
     auth_session = session.get(AdminSession, token)
-    if not auth_session or auth_session.revoked_at is not None:
+    if not auth_session:
+        raise HTTPException(status_code=401, detail="管理登录已失效")
+    if auth_session.revoked_at is not None or _session_expired(auth_session.created_at, settings.admin_session_ttl_days):
+        if auth_session.revoked_at is None:
+            auth_session.revoked_at = utc_now()
+            session.add(auth_session)
+            session.commit()
         raise HTTPException(status_code=401, detail="管理登录已失效")
     return auth_session.username
 
 
 CurrentAdmin = Annotated[str, Depends(get_current_admin)]
+
+
+def _session_expired(created_at: datetime, ttl_days: int) -> bool:
+    if ttl_days <= 0:
+        return False
+    return ensure_aware(created_at) + timedelta(days=ttl_days) <= utc_now()
 
 
 def _admin_password() -> str:
@@ -382,8 +422,8 @@ def register(payload: LoginRequest, request: Request, session: SessionDep) -> Au
     )
     if len(username) < 3:
         raise HTTPException(status_code=400, detail="用户名至少需要 3 个字符")
-    if len(payload.password) < 6:
-        raise HTTPException(status_code=400, detail="密码至少需要 6 个字符")
+    if len(payload.password) < settings.password_min_length:
+        raise HTTPException(status_code=400, detail=f"密码至少需要 {settings.password_min_length} 个字符")
     existing = session.exec(select(User).where(User.username == username)).first()
     if existing:
         raise HTTPException(status_code=409, detail="用户名已存在")
@@ -473,8 +513,8 @@ def logout(session: SessionDep, authorization: str | None = Header(default=None)
 def change_password(payload: ChangePasswordRequest, session: SessionDep, user: CurrentUser) -> dict[str, str]:
     if not verify_password(payload.current_password, user.password_hash):
         raise HTTPException(status_code=400, detail="当前密码不正确")
-    if len(payload.new_password) < 6:
-        raise HTTPException(status_code=400, detail="新密码至少需要 6 个字符")
+    if len(payload.new_password) < settings.password_min_length:
+        raise HTTPException(status_code=400, detail=f"新密码至少需要 {settings.password_min_length} 个字符")
     user.password_hash = hash_password(payload.new_password)
     user.updated_at = utc_now()
     session.add(user)
@@ -487,7 +527,12 @@ def admin_login(payload: LoginRequest, request: Request, session: SessionDep) ->
     _enforce_rate_limit(
         LOGIN_RATE_LIMITER,
         f"admin-login-ip:{_client_ip(request)}",
-        limit=settings.login_rate_limit_per_minute,
+        limit=settings.admin_login_rate_limit_per_minute,
+    )
+    _enforce_rate_limit(
+        LOGIN_RATE_LIMITER,
+        f"admin-login-user:{payload.username.strip().casefold()}",
+        limit=settings.admin_login_rate_limit_per_minute,
     )
     username_ok = secrets.compare_digest(payload.username.strip(), settings.admin_username)
     password_ok = secrets.compare_digest(payload.password, _admin_password())
@@ -688,8 +733,8 @@ def admin_create_user(payload: AdminUserCreate, session: SessionDep, admin: Curr
     username = payload.username.strip()
     if len(username) < 3:
         raise HTTPException(status_code=400, detail="用户名至少需要 3 个字符")
-    if len(payload.password) < 6:
-        raise HTTPException(status_code=400, detail="密码至少需要 6 个字符")
+    if len(payload.password) < settings.password_min_length:
+        raise HTTPException(status_code=400, detail=f"密码至少需要 {settings.password_min_length} 个字符")
     existing = session.exec(select(User).where(User.username == username)).first()
     if existing:
         raise HTTPException(status_code=409, detail="用户名已存在")
@@ -737,8 +782,8 @@ def admin_reset_user_password(
 ) -> AdminPasswordResetResponse:
     user = _require_admin_user(session, user_id)
     password = payload.password or secrets.token_urlsafe(12)
-    if len(password) < 6:
-        raise HTTPException(status_code=400, detail="密码至少需要 6 个字符")
+    if len(password) < settings.password_min_length:
+        raise HTTPException(status_code=400, detail=f"密码至少需要 {settings.password_min_length} 个字符")
     user.password_hash = hash_password(password)
     user.updated_at = utc_now()
     session.add(user)
