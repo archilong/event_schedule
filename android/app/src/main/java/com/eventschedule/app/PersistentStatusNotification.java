@@ -7,6 +7,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Build;
+import android.service.notification.StatusBarNotification;
 
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
@@ -27,9 +28,15 @@ public final class PersistentStatusNotification {
     private PersistentStatusNotification() {}
 
     public static synchronized boolean sync(Context context, JSONObject payload) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        String serialized = payload.toString();
+        SharedPreferences preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        String previous = preferences.getString(PAYLOAD_KEY, "");
+        if (serialized.equals(previous) && hasActiveSummary(context)) {
+            return true;
+        }
+        preferences
             .edit()
-            .putString(PAYLOAD_KEY, payload.toString())
+            .putString(PAYLOAD_KEY, serialized)
             .apply();
         return render(context, payload);
     }
@@ -57,7 +64,11 @@ public final class PersistentStatusNotification {
 
     private static boolean render(Context context, JSONObject payload) {
         createChannel(context);
-        cancelPreviousChildren(context);
+        SharedPreferences preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        int previousCount = Math.min(
+            preferences.getInt(CHILD_COUNT_KEY, 0),
+            MAX_CHILD_NOTIFICATIONS
+        );
 
         int todayCount = payload.optInt("todayCount", 0);
         int pendingCount = payload.optInt("pendingCount", 0);
@@ -79,6 +90,7 @@ public final class PersistentStatusNotification {
         String summaryText = itemCount > 0
             ? "点击展开查看全部 " + itemCount + " 项"
             : "今日暂无事件";
+        cancelExtraChildren(context, itemCount, previousCount);
 
         PendingIntent openEvents = actionIntent(context, MainActivity.ACTION_OPEN_EVENTS, 1);
         PendingIntent openAssistant = actionIntent(context, MainActivity.ACTION_OPEN_ASSISTANT, 2);
@@ -140,7 +152,7 @@ public final class PersistentStatusNotification {
                     childCount += 1;
                 }
             }
-            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            preferences
                 .edit()
                 .putInt(CHILD_COUNT_KEY, childCount)
                 .apply();
@@ -160,6 +172,26 @@ public final class PersistentStatusNotification {
         for (int index = 0; index < previousCount; index += 1) {
             manager.cancel(CHILD_NOTIFICATION_ID_BASE + index);
         }
+    }
+
+    private static void cancelExtraChildren(Context context, int keepCount, int previousCount) {
+        if (previousCount <= keepCount) return;
+        NotificationManagerCompat manager = NotificationManagerCompat.from(context);
+        int cancelUntil = Math.min(previousCount, MAX_CHILD_NOTIFICATIONS);
+        for (int index = keepCount; index < cancelUntil; index += 1) {
+            manager.cancel(CHILD_NOTIFICATION_ID_BASE + index);
+        }
+    }
+
+    private static boolean hasActiveSummary(Context context) {
+        try {
+            for (StatusBarNotification notification : NotificationManagerCompat.from(context).getActiveNotifications()) {
+                if (notification.getId() == SUMMARY_NOTIFICATION_ID) return true;
+            }
+        } catch (Exception ignored) {
+            // Fall through and render again if the system cannot report active notifications.
+        }
+        return false;
     }
 
     private static PendingIntent actionIntent(Context context, String action, int requestCode) {

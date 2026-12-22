@@ -54,10 +54,10 @@ class Settings(BaseSettings):
     ai_tokens_per_point: int = 10_000
     ai_usage_retention_days: int = 90
     ai_quota_reservation_seconds: int = 600
-    app_update_version: str = "0.0.42"
-    app_update_version_code: int = 49
+    app_update_version: str = "0.0.43"
+    app_update_version_code: int = 50
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.42：通知栏今日待办改为可展开分组；桌面 2×2 小部件支持上下滑动查看更多待办；日历事件详情支持一键标记完成；保存笔记后自动返回记录卡片列表。"
+    app_update_notes: str = "事件管家 0.0.43：通知栏仅显示当日待办，修复通知分组反复闪烁和重复出现的问题。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

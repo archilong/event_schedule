@@ -1615,7 +1615,8 @@ function App() {
         .filter((event) => (
           event.status !== "trashed"
           && event.status !== "archived"
-          && eventOccursOnDay(event, now)
+          && Number.isFinite(new Date(event.deadline_at).getTime())
+          && dateKeyFormatter.format(new Date(event.deadline_at)) === todayKey
         ))
         .sort((left, right) => new Date(left.deadline_at).getTime() - new Date(right.deadline_at).getTime());
       const pendingEvents = events
