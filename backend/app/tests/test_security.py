@@ -18,7 +18,7 @@ def test_security_headers_and_restricted_cors(monkeypatch):
     _prepare_app(monkeypatch)
     with TestClient(main.app) as client:
         response = client.get("/health", headers={"Origin": "https://evil.example"})
-        assert response.status_code == 200
+        assert response.status_code == 403
         assert response.headers["x-content-type-options"] == "nosniff"
         assert response.headers["x-frame-options"] == "DENY"
         assert response.headers["referrer-policy"] == "no-referrer"

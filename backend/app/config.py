@@ -50,10 +50,10 @@ class Settings(BaseSettings):
     ai_tokens_per_point: int = 10_000
     ai_usage_retention_days: int = 90
     ai_quota_reservation_seconds: int = 600
-    app_update_version: str = "0.0.47"
-    app_update_version_code: int = 54
+    app_update_version: str = "0.0.48"
+    app_update_version_code: int = 55
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.47：将 CORS 白名单固定在代码中，禁止环境变量或正则放行任意外部来源，继续保留登录会话过期、密码强度、管理员限流和安全响应头加固。"
+    app_update_notes: str = "事件管家 0.0.48：在服务端直接拒绝非白名单来源的跨域请求，即使平台代理反射 CORS 头也无法访问接口；继续保留登录会话过期、密码强度、管理员限流和安全响应头加固。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

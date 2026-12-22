@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, or_, update
 from sqlalchemy.exc import IntegrityError
@@ -164,7 +164,7 @@ SAFE_CORS_ORIGINS = (
     "ionic://localhost",
 )
 
-app = FastAPI(title="事件管家 API", version="0.0.47")
+app = FastAPI(title="事件管家 API", version="0.0.48")
 
 app.add_middleware(
     CORSMiddleware,
@@ -177,7 +177,11 @@ app.add_middleware(
 
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
-    response = await call_next(request)
+    origin = request.headers.get("origin", "").strip().rstrip("/")
+    if origin and origin not in SAFE_CORS_ORIGINS:
+        response = JSONResponse(status_code=403, content={"detail": "不允许的跨域来源"})
+    else:
+        response = await call_next(request)
     if "x-content-type-options" not in response.headers:
         response.headers["X-Content-Type-Options"] = "nosniff"
     if "x-frame-options" not in response.headers:
