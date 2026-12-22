@@ -24,6 +24,12 @@ def test_security_headers_and_restricted_cors(monkeypatch):
         assert response.headers["referrer-policy"] == "no-referrer"
         assert response.headers["cache-control"] == "no-store"
         assert "access-control-allow-origin" not in response.headers
+        allowed = client.get(
+            "/health",
+            headers={"Origin": "https://yulongcao1616-event-schedule-api.hf.space"},
+        )
+        assert allowed.headers["access-control-allow-origin"] == "https://yulongcao1616-event-schedule-api.hf.space"
+        assert "access-control-allow-credentials" not in allowed.headers
 
 
 def test_expired_user_session_is_rejected(monkeypatch, tmp_path):

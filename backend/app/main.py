@@ -157,16 +157,11 @@ def _split_origins(value: str) -> list[str]:
     return [origin.strip().rstrip("/") for origin in value.split(",") if origin.strip()]
 
 
-def _optional_regex(value: str) -> str | None:
-    stripped = value.strip()
-    return stripped or None
-
-app = FastAPI(title="事件管家 API", version="0.0.45")
+app = FastAPI(title="事件管家 API", version="0.0.46")
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_split_origins(settings.cors_allowed_origins),
-    allow_origin_regex=_optional_regex(settings.cors_allow_origin_regex),
     allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
