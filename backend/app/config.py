@@ -54,10 +54,10 @@ class Settings(BaseSettings):
     ai_tokens_per_point: int = 10_000
     ai_usage_retention_days: int = 90
     ai_quota_reservation_seconds: int = 600
-    app_update_version: str = "0.0.43"
-    app_update_version_code: int = 50
+    app_update_version: str = "0.0.44"
+    app_update_version_code: int = 51
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.43：通知栏仅显示当日待办，修复通知分组反复闪烁和重复出现的问题。"
+    app_update_notes: str = "事件管家 0.0.44：通知栏仅显示当日未完成的待办，已完成事件不再显示。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

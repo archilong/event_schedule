@@ -1613,8 +1613,7 @@ function App() {
       };
       const todayEvents = events
         .filter((event) => (
-          event.status !== "trashed"
-          && event.status !== "archived"
+          eventNeedsAction(event)
           && Number.isFinite(new Date(event.deadline_at).getTime())
           && dateKeyFormatter.format(new Date(event.deadline_at)) === todayKey
         ))
