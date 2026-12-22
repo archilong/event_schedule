@@ -8,17 +8,6 @@ class Settings(BaseSettings):
     persistent_database_path: str = ""
     upload_dir: str = "uploads"
     butler_file_dir: str = "butler_files"
-    cors_allowed_origins: str = (
-        "https://yulongcao1616-event-schedule-api.hf.space,"
-        "https://localhost,"
-        "http://localhost:5173,"
-        "http://127.0.0.1:5173,"
-        "http://localhost,"
-        "http://127.0.0.1,"
-        "capacitor://localhost,"
-        "ionic://localhost"
-    )
-    cors_allow_origin_regex: str = r"https?://(localhost|127\.0\.0\.1)(:\d+)?"
     default_provider: str = "deepseek"
     deepseek_api_key: str = ""
     deepseek_base_url: str = "https://api.deepseek.com"
@@ -61,10 +50,10 @@ class Settings(BaseSettings):
     ai_tokens_per_point: int = 10_000
     ai_usage_retention_days: int = 90
     ai_quota_reservation_seconds: int = 600
-    app_update_version: str = "0.0.46"
-    app_update_version_code: int = 53
+    app_update_version: str = "0.0.47"
+    app_update_version_code: int = 54
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.46：彻底移除宽泛 CORS 正则，只允许白名单来源访问接口，继续保留登录会话过期、密码强度、管理员限流和安全响应头加固。"
+    app_update_notes: str = "事件管家 0.0.47：将 CORS 白名单固定在代码中，禁止环境变量或正则放行任意外部来源，继续保留登录会话过期、密码强度、管理员限流和安全响应头加固。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

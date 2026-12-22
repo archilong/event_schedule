@@ -153,15 +153,22 @@ _butler_turn_worker_id = ""
 _butler_turn_last_lease_renewal = 0.0
 
 
-def _split_origins(value: str) -> list[str]:
-    return [origin.strip().rstrip("/") for origin in value.split(",") if origin.strip()]
+SAFE_CORS_ORIGINS = (
+    "https://yulongcao1616-event-schedule-api.hf.space",
+    "https://localhost",
+    "http://localhost",
+    "http://localhost:5173",
+    "http://127.0.0.1",
+    "http://127.0.0.1:5173",
+    "capacitor://localhost",
+    "ionic://localhost",
+)
 
-
-app = FastAPI(title="事件管家 API", version="0.0.46")
+app = FastAPI(title="事件管家 API", version="0.0.47")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=_split_origins(settings.cors_allowed_origins),
+    allow_origins=list(SAFE_CORS_ORIGINS),
     allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
