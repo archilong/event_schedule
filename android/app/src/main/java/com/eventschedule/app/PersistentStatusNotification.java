@@ -55,35 +55,43 @@ public final class PersistentStatusNotification {
         int pendingCount = payload.optInt("pendingCount", 0);
         int overdueCount = payload.optInt("overdueCount", 0);
         JSONArray items = payload.optJSONArray("items");
-        String title = "今日待办 " + todayCount + " 项 · 总待处理 " + pendingCount + " 项";
+        String title = "今日事件 " + todayCount + " 项 · 待处理 " + pendingCount + " 项";
         if (overdueCount > 0) {
             title += " · 逾期 " + overdueCount;
         }
 
-        NotificationCompat.InboxStyle style = new NotificationCompat.InboxStyle()
-            .setBigContentTitle(title)
-            .setSummaryText("事件管家");
-        StringBuilder compact = new StringBuilder();
-        if (items != null) {
-            for (int index = 0; index < Math.min(items.length(), 5); index += 1) {
+        StringBuilder eventLines = new StringBuilder();
+        String firstLine = "";
+        int visibleCount = 0;
+        if (items != null && items.length() > 0) {
+            for (int index = 0; index < items.length(); index += 1) {
                 JSONObject item = items.optJSONObject(index);
                 if (item == null) continue;
                 String time = item.optString("time", "");
                 String itemTitle = item.optString("title", "");
                 if (itemTitle.isEmpty()) continue;
-                style.addLine((time.isEmpty() ? "" : time + "  ") + "• " + itemTitle);
-                if (compact.length() == 0) {
-                    compact.append(time).append(time.isEmpty() ? "" : " ").append(itemTitle);
-                }
-            }
-            if (items.length() > 5) {
-                style.addLine("还有 " + (items.length() - 5) + " 项今日待办");
+                boolean completed = item.optBoolean("completed", false);
+                String marker = completed ? "✓" : "•";
+                String line = (time.isEmpty() ? "" : time + "  ") + marker + " " + itemTitle;
+                if (eventLines.length() > 0) eventLines.append("\n");
+                eventLines.append(line);
+                if (firstLine.isEmpty()) firstLine = line;
+                visibleCount += 1;
             }
         }
-        if (compact.length() == 0) {
-            compact.append(todayCount > 0 ? "点击查看今日待办" : "今日暂无待办，点击查看全部待办");
-            style.addLine("今日暂无待办");
+        String bigText;
+        String compactText;
+        if (visibleCount == 0) {
+            bigText = todayCount > 0 ? "点击查看今日事件" : "今日暂无事件";
+            compactText = bigText;
+        } else {
+            bigText = eventLines.toString();
+            compactText = visibleCount > 1 ? firstLine + " 等 " + visibleCount + " 项" : firstLine;
         }
+        NotificationCompat.BigTextStyle style = new NotificationCompat.BigTextStyle()
+            .setBigContentTitle(title)
+            .setSummaryText("今日共 " + visibleCount + " 项")
+            .bigText(bigText);
 
         PendingIntent openEvents = actionIntent(context, MainActivity.ACTION_OPEN_EVENTS, 1);
         PendingIntent openAssistant = actionIntent(context, MainActivity.ACTION_OPEN_ASSISTANT, 2);
@@ -92,7 +100,7 @@ public final class PersistentStatusNotification {
         NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(context.getApplicationInfo().icon)
             .setContentTitle(title)
-            .setContentText(compact.toString())
+            .setContentText(compactText)
             .setStyle(style)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
@@ -135,7 +143,7 @@ public final class PersistentStatusNotification {
             "待办常驻状态",
             NotificationManager.IMPORTANCE_LOW
         );
-        channel.setDescription("在通知栏常驻显示今日待办与总待处理数量");
+        channel.setDescription("在通知栏常驻显示今日全部事件与待处理数量");
         channel.setSound(null, null);
         channel.enableVibration(false);
         channel.setShowBadge(false);

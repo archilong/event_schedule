@@ -51,6 +51,8 @@ const EVENT_SORT_OPTIONS: ApplePickerOption[] = [
 interface EventsModuleProps {
   events: EventItem[];
   aiBridgeRef?: MutableRefObject<EventsPageAiBridge | null>;
+  openCreateRequest?: { id: number } | null;
+  onOpenCreateRequestHandled?: (id: number) => void;
   tags: Tag[];
   tagMap: Map<string, Tag>;
   onEventCreated: (event: EventItem) => void;
@@ -81,6 +83,8 @@ const SWIPE_VELOCITY_THRESHOLD = 0.35;
 export function EventsModule({
   events,
   aiBridgeRef,
+  openCreateRequest,
+  onOpenCreateRequestHandled,
   tags,
   tagMap,
   onEventCreated,
@@ -158,6 +162,12 @@ export function EventsModule({
       if (aiBridgeRef.current === bridge) aiBridgeRef.current = null;
     };
   }, [aiBridgeRef]);
+
+  useEffect(() => {
+    if (!openCreateRequest) return;
+    setShowCreate(true);
+    onOpenCreateRequestHandled?.(openCreateRequest.id);
+  }, [onOpenCreateRequestHandled, openCreateRequest]);
 
   const quickCounts: Record<EventQuickFilter, number> = useMemo(
     () => ({

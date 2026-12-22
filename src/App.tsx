@@ -438,9 +438,15 @@ type EventScheduleNativePlugin = {
     todayCount: number;
     pendingCount: number;
     overdueCount: number;
-    items: Array<{ title: string; time: string }>;
+    items: Array<{ title: string; time: string; completed?: boolean }>;
   }) => Promise<{ shown: boolean }>;
   clearPersistentNotification: () => Promise<void>;
+  syncHomeWidget: (payload: {
+    pendingCount: number;
+    items: Array<{ title: string; time: string; at?: number }>;
+  }) => Promise<{ updated: boolean }>;
+  clearHomeWidget: () => Promise<void>;
+  consumePendingAction: () => Promise<{ detail: string | null }>;
   getPermissionStatus: () => Promise<NativePermissionStatus>;
   requestStartupPermissions: () => Promise<NativePermissionStatus>;
   openSystemAlarmSettings: () => Promise<void>;
@@ -668,6 +674,7 @@ function App() {
   const [initialNoteId, setInitialNoteId] = useState<string | null>(null);
   const [activeNoteContext, setActiveNoteContext] = useState<ActiveNoteContext | null>(null);
   const [assistantRequest, setAssistantRequest] = useState<AssistantOpenRequest | null>(null);
+  const [eventCreateRequest, setEventCreateRequest] = useState<{ id: number } | null>(null);
   const [assistantBusyKeys, setAssistantBusyKeys] = useState<Set<string>>(() => new Set());
   const [updatePrompt, setUpdatePrompt] = useState<AppUpdateInfo | null>(null);
   const [updateDownload, setUpdateDownload] = useState<UpdateDownloadState | null>(null);
@@ -693,6 +700,7 @@ function App() {
   const reminderScheduleKeyRef = useRef("");
   const loadedLocalUserIdRef = useRef("");
   const syncingWorkspaceRef = useRef(false);
+  const lastNativeActionRef = useRef<{ key: string; at: number } | null>(null);
 
   eventsRef.current = events;
   tagsRef.current = tags;
@@ -924,6 +932,7 @@ function App() {
     const clearAuthState = () => {
       if (isAndroidBuild && Capacitor.isNativePlatform()) {
         void EventScheduleNative.clearPersistentNotification().catch(() => undefined);
+        void EventScheduleNative.clearHomeWidget().catch(() => undefined);
       }
       setApiToken("");
       setActiveSyncUser("");
@@ -1296,10 +1305,14 @@ function App() {
       && view !== "gantt"
       && !featureVisibility[view]
     ) {
-      setView(primaryViews.find((id) => featureVisibility[id]) ?? "settings");
+      setView(featureVisibility.events
+        ? "events"
+        : (primaryViews.find((id) => featureVisibility[id]) ?? "settings"));
     }
     if (view === "gantt" && !featureVisibility.calendar) {
-      setView(primaryViews.find((id) => featureVisibility[id]) ?? "settings");
+      setView(featureVisibility.events
+        ? "events"
+        : (primaryViews.find((id) => featureVisibility[id]) ?? "settings"));
     }
   }, [featureVisibility, view]);
 
@@ -1450,7 +1463,9 @@ function App() {
         setSettingsSection(null);
         return;
       }
-      const fallbackView = primaryViews.find((id) => featureVisibility[id]) ?? "settings";
+      const fallbackView = featureVisibility.events
+        ? "events"
+        : (primaryViews.find((id) => featureVisibility[id]) ?? "settings");
       if (view !== fallbackView) {
         setView(fallbackView);
         return;
@@ -1566,32 +1581,73 @@ function App() {
   useEffect(() => {
     if (!isAndroidBuild || !Capacitor.isNativePlatform() || !authUser) return undefined;
     const timer = window.setTimeout(() => {
-      const formatter = new Intl.DateTimeFormat("en-CA", {
+      const now = new Date();
+      const nowMs = now.getTime();
+      const dateKeyFormatter = new Intl.DateTimeFormat("en-CA", {
         timeZone: "Asia/Shanghai",
         year: "numeric",
         month: "2-digit",
         day: "2-digit",
       });
-      const todayKey = formatter.format(new Date());
       const timeFormatter = new Intl.DateTimeFormat("zh-CN", {
         timeZone: "Asia/Shanghai",
         hour: "2-digit",
         minute: "2-digit",
         hour12: false,
       });
+      const monthDayFormatter = new Intl.DateTimeFormat("zh-CN", {
+        timeZone: "Asia/Shanghai",
+        month: "numeric",
+        day: "numeric",
+      });
+      const todayKey = dateKeyFormatter.format(now);
+      const tomorrowKey = dateKeyFormatter.format(new Date(nowMs + 24 * 60 * 60 * 1000));
+      const formatWidgetTime = (value: string) => {
+        const deadline = new Date(value);
+        if (!Number.isFinite(deadline.getTime())) return "";
+        const time = timeFormatter.format(deadline);
+        const key = dateKeyFormatter.format(deadline);
+        if (key === todayKey) return `今天 ${time}`;
+        if (key === tomorrowKey) return `明天 ${time}`;
+        return `${monthDayFormatter.format(deadline)} ${time}`;
+      };
       const todayEvents = events
-        .filter((event) =>
-          eventNeedsAction(event)
-          && formatter.format(new Date(event.deadline_at)) === todayKey)
-        .sort((left, right) => compareEvents(left, right, "deadline"));
+        .filter((event) => (
+          event.status !== "trashed"
+          && event.status !== "archived"
+          && eventOccursOnDay(event, now)
+        ))
+        .sort((left, right) => new Date(left.deadline_at).getTime() - new Date(right.deadline_at).getTime());
+      const pendingEvents = events
+        .filter(eventNeedsAction)
+        .filter((event) => Number.isFinite(new Date(event.deadline_at).getTime()));
+      const upcomingWidgetEvents = pendingEvents
+        .filter((event) => new Date(event.deadline_at).getTime() >= nowMs)
+        .sort((left, right) => new Date(left.deadline_at).getTime() - new Date(right.deadline_at).getTime())
+        .slice(0, 2);
+      const overdueWidgetEvents = pendingEvents
+        .filter((event) => new Date(event.deadline_at).getTime() < nowMs)
+        .sort((left, right) => new Date(right.deadline_at).getTime() - new Date(left.deadline_at).getTime());
+      const widgetEvents = [...upcomingWidgetEvents, ...overdueWidgetEvents]
+        .slice(0, 2)
+        .map((event) => ({
+          title: event.title,
+          time: formatWidgetTime(event.deadline_at),
+          at: new Date(event.deadline_at).getTime(),
+        }));
       void EventScheduleNative.syncPersistentNotification({
         todayCount: todayEvents.length,
         pendingCount: displayedStats.pending,
         overdueCount: displayedStats.overdue,
-        items: todayEvents.slice(0, 20).map((event) => ({
+        items: todayEvents.map((event) => ({
           title: event.title,
           time: timeFormatter.format(new Date(event.deadline_at)),
+          completed: event.status === "done",
         })),
+      }).catch(() => undefined);
+      void EventScheduleNative.syncHomeWidget({
+        pendingCount: displayedStats.pending,
+        items: widgetEvents,
       }).catch(() => undefined);
     }, 450);
     return () => window.clearTimeout(timer);
@@ -1604,18 +1660,34 @@ function App() {
         openView?: string;
         openAssistant?: boolean;
         openNotes?: boolean;
+        openCreateEvent?: boolean;
+        assistantPrompt?: string;
+        assistantAutoSend?: boolean;
       }>).detail ?? {};
+      const detailKey = JSON.stringify(detail);
+      const handledAt = Date.now();
+      const lastHandled = lastNativeActionRef.current;
+      if (lastHandled && lastHandled.key === detailKey && handledAt - lastHandled.at < 1500) return;
+      lastNativeActionRef.current = { key: detailKey, at: handledAt };
       if (
         detail.openView === "events"
         || detail.openView === "notes"
         || detail.openView === "butler"
       ) {
-        startNavigation(() => setView(detail.openView as View));
+        setView(detail.openView as View);
       }
-      if (detail.openNotes) startNavigation(() => setView("notes"));
+      if (detail.openNotes) setView("notes");
+      if (detail.openCreateEvent) {
+        setEventCreateRequest({ id: Date.now() });
+      }
       if (detail.openAssistant) {
-        setAssistantRequest({ id: Date.now(), autoSend: false });
+        setAssistantRequest({
+          id: Date.now(),
+          prompt: detail.assistantPrompt,
+          autoSend: Boolean(detail.assistantAutoSend),
+        });
       }
+      void EventScheduleNative.consumePendingAction().catch(() => undefined);
     };
     window.addEventListener("event-schedule-notification-action", handleNotificationAction);
     const pendingAction = (window as typeof window & {
@@ -1625,6 +1697,18 @@ function App() {
       handleNotificationAction(new CustomEvent("event-schedule-notification-action", { detail: pendingAction }));
       delete (window as typeof window & { __eventSchedulePendingAction?: unknown }).__eventSchedulePendingAction;
     }
+    void EventScheduleNative.consumePendingAction()
+      .then((result) => {
+        if (!result?.detail) return;
+        try {
+          handleNotificationAction(new CustomEvent("event-schedule-notification-action", {
+            detail: JSON.parse(result.detail),
+          }));
+        } catch {
+          // Ignore malformed native action payloads.
+        }
+      })
+      .catch(() => undefined);
     return () => window.removeEventListener("event-schedule-notification-action", handleNotificationAction);
   }, []);
 
@@ -1848,6 +1932,7 @@ function App() {
     clearRefreshRetry();
     if (isAndroidBuild && Capacitor.isNativePlatform()) {
       void EventScheduleNative.clearPersistentNotification().catch(() => undefined);
+      void EventScheduleNative.clearHomeWidget().catch(() => undefined);
     }
     setApiToken("");
     setAuthUser(null);
@@ -2119,6 +2204,10 @@ function App() {
             <EventsModule
               events={events}
               aiBridgeRef={eventsAiBridgeRef}
+              openCreateRequest={eventCreateRequest}
+              onOpenCreateRequestHandled={(id) => {
+                setEventCreateRequest((current) => current?.id === id ? null : current);
+              }}
               tags={activeTags}
               tagMap={tagMap}
               onEventCreated={upsertEvent}
@@ -5285,8 +5374,8 @@ function AlarmOverlay({
   }, [settings.sound]);
 
   return createPortal(
-    <div className="alarm-layer app-modal-sheet-layer" role="alertdialog" aria-modal="true" onClick={onClose}>
-      <section className="alarm-modal app-modal-sheet" onClick={(event) => event.stopPropagation()}>
+    <div className="alarm-layer" role="alertdialog" aria-modal="true" onClick={onClose}>
+      <section className="alarm-modal" onClick={(event) => event.stopPropagation()}>
         <div className="alarm-badge">
           <Volume2 size={24} />
         </div>

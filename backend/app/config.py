@@ -54,10 +54,10 @@ class Settings(BaseSettings):
     ai_tokens_per_point: int = 10_000
     ai_usage_retention_days: int = 90
     ai_quota_reservation_seconds: int = 600
-    app_update_version: str = "0.0.40"
-    app_update_version_code: int = 47
+    app_update_version: str = "0.0.41"
+    app_update_version_code: int = 48
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.40：节日提醒与日历显示总开关同步所有未归档节日的勾选状态，优化节日卡片紧凑布局；新增二十四节气与动态节气日期展示。"
+    app_update_notes: str = "事件管家 0.0.41：返回时优先回到事件总览；通知栏列出今日全部事件；强提醒改为居中 Apple 风格弹窗；新增桌面 2×2 待办小部件，支持普通创建、AI 创建与直达事件总览。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

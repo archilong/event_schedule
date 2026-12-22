@@ -4,4 +4,6 @@
     <string name="title_activity_main">事件管家</string>
     <string name="package_name">com.eventschedule.app</string>
     <string name="custom_url_scheme">com.eventschedule.app</string>
+    <string name="widget_label">事件管家待办</string>
+    <string name="widget_description">查看最近待完成事件，并快速普通创建或 AI 创建事件</string>
 </resources>

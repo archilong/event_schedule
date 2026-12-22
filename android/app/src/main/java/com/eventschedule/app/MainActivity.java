@@ -10,6 +10,10 @@ public class MainActivity extends BridgeActivity {
     public static final String ACTION_OPEN_EVENTS = "com.eventschedule.app.OPEN_EVENTS";
     public static final String ACTION_OPEN_NOTES = "com.eventschedule.app.OPEN_NOTES";
     public static final String ACTION_OPEN_ASSISTANT = "com.eventschedule.app.OPEN_ASSISTANT";
+    public static final String ACTION_WIDGET_OPEN_EVENTS = "com.eventschedule.app.WIDGET_OPEN_EVENTS";
+    public static final String ACTION_WIDGET_CREATE_EVENT = "com.eventschedule.app.WIDGET_CREATE_EVENT";
+    public static final String ACTION_WIDGET_AI_CREATE = "com.eventschedule.app.WIDGET_AI_CREATE";
+    private static String pendingActionDetail;
     private String pendingNotificationAction;
 
     @Override
@@ -38,8 +42,12 @@ public class MainActivity extends BridgeActivity {
         String action = intent.getAction();
         if (ACTION_OPEN_EVENTS.equals(action)
             || ACTION_OPEN_NOTES.equals(action)
-            || ACTION_OPEN_ASSISTANT.equals(action)) {
+            || ACTION_OPEN_ASSISTANT.equals(action)
+            || ACTION_WIDGET_OPEN_EVENTS.equals(action)
+            || ACTION_WIDGET_CREATE_EVENT.equals(action)
+            || ACTION_WIDGET_AI_CREATE.equals(action)) {
             pendingNotificationAction = action;
+            pendingActionDetail = detailForAction(action);
         }
     }
 
@@ -49,18 +57,34 @@ public class MainActivity extends BridgeActivity {
         if (webView == null) return;
         String action = pendingNotificationAction;
         pendingNotificationAction = null;
-        String detail;
-        if (ACTION_OPEN_NOTES.equals(action)) {
-            detail = "{\"openView\":\"notes\"}";
-        } else if (ACTION_OPEN_ASSISTANT.equals(action)) {
-            detail = "{\"openAssistant\":true}";
-        } else {
-            detail = "{\"openView\":\"events\"}";
-        }
+        String detail = detailForAction(action);
+        pendingActionDetail = detail;
         String script = "(function(){var d=" + detail + ";"
             + "window.__eventSchedulePendingAction=d;"
             + "window.dispatchEvent(new CustomEvent('event-schedule-notification-action',{detail:d}));"
             + "})();";
         webView.postDelayed(() -> webView.evaluateJavascript(script, null), 350L);
+    }
+
+    public static synchronized String consumePendingActionDetail() {
+        String detail = pendingActionDetail;
+        pendingActionDetail = null;
+        return detail;
+    }
+
+    private static String detailForAction(String action) {
+        if (ACTION_OPEN_NOTES.equals(action)) {
+            return "{\"openView\":\"notes\"}";
+        }
+        if (ACTION_OPEN_ASSISTANT.equals(action)) {
+            return "{\"openAssistant\":true}";
+        }
+        if (ACTION_WIDGET_CREATE_EVENT.equals(action)) {
+            return "{\"openView\":\"events\",\"openCreateEvent\":true}";
+        }
+        if (ACTION_WIDGET_AI_CREATE.equals(action)) {
+            return "{\"openView\":\"events\",\"openAssistant\":true,\"assistantPrompt\":\"帮我创建一个事件\",\"assistantAutoSend\":false}";
+        }
+        return "{\"openView\":\"events\"}";
     }
 }

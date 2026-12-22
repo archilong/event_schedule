@@ -290,6 +290,28 @@ public class EventScheduleNativePlugin extends Plugin {
         call.resolve();
     }
 
+    @PluginMethod
+    public void syncHomeWidget(PluginCall call) {
+        JSObject payload = call.getData();
+        JSObject result = new JSObject();
+        result.put("updated", HomeWidgetProvider.syncAndUpdate(getContext(), payload));
+        call.resolve(result);
+    }
+
+    @PluginMethod
+    public void clearHomeWidget(PluginCall call) {
+        HomeWidgetProvider.clear(getContext());
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void consumePendingAction(PluginCall call) {
+        String detail = MainActivity.consumePendingActionDetail();
+        JSObject result = new JSObject();
+        result.put("detail", detail == null ? JSONObject.NULL : detail);
+        call.resolve(result);
+    }
+
     private void startAlarmVibrationInternal() {
         stopAlarmVibrationInternal();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

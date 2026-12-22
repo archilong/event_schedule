@@ -5123,85 +5123,150 @@ button.nav-item.active.async-button-pending::after {
 
 .alarm-layer {
   z-index: 22000;
-  background: rgba(7, 9, 13, 0.54);
+  padding: max(20px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(20px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  background: rgba(0, 0, 0, 0.42);
+  backdrop-filter: blur(18px) saturate(145%);
+  -webkit-backdrop-filter: blur(18px) saturate(145%);
 }
 
 .alarm-modal {
   display: grid;
+  justify-items: center;
   gap: 14px;
-  width: min(520px, 100%);
-  max-height: min(680px, calc(100dvh - 40px));
-  padding: 20px;
+  width: min(360px, 100%);
+  max-height: min(620px, calc(100dvh - 40px));
+  padding: 22px 18px 18px;
   overflow: hidden;
-  border: 1px solid rgba(255, 255, 255, 0.74);
-  border-radius: 8px;
-  background: #fff;
-  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.76);
+  border-radius: 28px;
+  color: #1d1d1f;
+  background: rgba(248, 248, 250, 0.92);
+  box-shadow:
+    0 28px 80px rgba(0, 0, 0, 0.34),
+    inset 0 1px 0 rgba(255, 255, 255, 0.72);
+  backdrop-filter: blur(28px) saturate(170%);
+  -webkit-backdrop-filter: blur(28px) saturate(170%);
 }
 
 .alarm-badge {
   display: grid;
   place-items: center;
-  width: 52px;
-  height: 52px;
-  border-radius: 8px;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
   color: #fff;
-  background: var(--danger);
+  background: linear-gradient(145deg, #5ac8fa 0%, #0a84ff 55%, #5856d6 100%);
+  box-shadow: 0 8px 20px rgba(10, 132, 255, 0.28);
 }
 
 .alarm-heading {
   display: grid;
+  justify-items: center;
   gap: 6px;
+  text-align: center;
 }
 
 .alarm-heading span {
-  color: var(--danger);
+  color: #0a84ff;
   font-size: 12px;
   font-weight: 800;
+  letter-spacing: 0.04em;
 }
 
 .alarm-heading strong {
-  font-size: 24px;
+  font-size: 21px;
+  font-weight: 700;
   line-height: 1.25;
+  letter-spacing: -0.02em;
 }
 
 .alarm-heading p {
   max-height: 56px;
   margin: 0;
   overflow: auto;
-  color: var(--muted);
-  line-height: 1.55;
+  color: #6e6e73;
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: center;
 }
 
 .alarm-event-list {
   display: grid;
-  gap: 8px;
+  gap: 0;
+  width: 100%;
   min-height: 0;
   max-height: 260px;
+  padding: 4px 0;
   overflow: auto;
+  border-radius: 16px;
+  background: rgba(120, 120, 128, 0.11);
 }
 
 .alarm-event-row {
   display: grid;
-  grid-template-columns: 20px minmax(0, 1fr);
-  gap: 8px;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 9px;
   align-items: center;
-  min-height: 42px;
-  padding: 10px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--sidebar);
+  min-height: 40px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.alarm-event-row + .alarm-event-row {
+  border-top: 1px solid rgba(60, 60, 67, 0.14);
+}
+
+.alarm-event-row svg {
+  color: #0a84ff;
 }
 
 .alarm-event-row span {
   overflow: hidden;
-  font-weight: 700;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  color: #1d1d1f;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: normal;
 }
 
 .alarm-close {
-  min-height: 44px;
+  width: 100%;
+  min-height: 46px;
+  border-radius: 14px !important;
+  background: #0a84ff !important;
+  color: #fff !important;
+  box-shadow: 0 6px 16px rgba(10, 132, 255, 0.24);
+}
+
+:root[data-theme="deep"] .alarm-layer {
+  background: rgba(0, 0, 0, 0.56);
+}
+
+:root[data-theme="deep"] .alarm-modal {
+  color: #f5f5f7;
+  border-color: rgba(255, 255, 255, 0.12);
+  background: rgba(28, 28, 30, 0.92);
+  box-shadow:
+    0 28px 80px rgba(0, 0, 0, 0.5),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+:root[data-theme="deep"] .alarm-heading p {
+  color: #a1a1a6;
+}
+
+:root[data-theme="deep"] .alarm-event-list {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+:root[data-theme="deep"] .alarm-event-row + .alarm-event-row {
+  border-top-color: rgba(255, 255, 255, 0.12);
+}
+
+:root[data-theme="deep"] .alarm-event-row span {
+  color: #f5f5f7;
 }
 
 .create-modal {
