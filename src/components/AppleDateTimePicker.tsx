@@ -246,10 +246,10 @@ export function AppleDateTimePicker({
                 </div>
                 <div className="wheel-datetime-columns">
                   <WheelColumn label="年份" options={yearOptions} value={draft.year} onChange={updateYear} width="24%" />
-                  <WheelColumn label="月份" options={monthOptions} value={draft.month} onChange={updateMonth} width="19%" />
-                  <WheelColumn label="日期" options={dayOptions} value={Math.min(draft.day, maxDay)} onChange={updateDay} width="19%" />
-                  <WheelColumn label="小时" options={hourOptions} value={draft.hour} onChange={updateHour} width="19%" />
-                  <WheelColumn label="分钟" options={minuteOptions} value={draft.minute} onChange={updateMinute} width="19%" />
+                  <WheelColumn label="月份" options={monthOptions} value={draft.month} onChange={updateMonth} width="19%" loop />
+                  <WheelColumn label="日期" options={dayOptions} value={Math.min(draft.day, maxDay)} onChange={updateDay} width="19%" loop />
+                  <WheelColumn label="小时" options={hourOptions} value={draft.hour} onChange={updateHour} width="19%" loop />
+                  <WheelColumn label="分钟" options={minuteOptions} value={draft.minute} onChange={updateMinute} width="19%" loop />
                   <span className="wheel-selection-band" aria-hidden="true" />
                 </div>
               </div>

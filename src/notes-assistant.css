@@ -256,8 +256,8 @@
 }
 
 .notes-record-card.active {
-  border-color: color-mix(in srgb, var(--blue) 45%, var(--line));
-  background: var(--blue-soft);
+  border-color: var(--line);
+  background: var(--surface-subtle);
 }
 
 .notes-record-card-head {

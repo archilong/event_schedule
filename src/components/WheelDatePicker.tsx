@@ -11,53 +11,113 @@ interface WheelColumnProps {
   value: number | null;
   onChange: (value: number | null) => void;
   width?: string;
+  loop?: boolean;
 }
 
 const ITEM_HEIGHT = 44;
 const VISIBLE_ITEMS = 5;
 const PADDING_ITEMS = Math.floor(VISIBLE_ITEMS / 2);
+const LOOP_COPIES_BEFORE = 3;
 
-export function WheelColumn({ label, options, value, onChange, width }: WheelColumnProps) {
+export function WheelColumn({ label, options, value, onChange, width, loop = false }: WheelColumnProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const timeoutRef = useRef<number | null>(null);
+  const correctingRef = useRef(false);
   const selectedIndex = Math.max(0, options.findIndex((option) => option.value === value));
+  const length = Math.max(1, options.length);
+  const repeatCount = loop ? LOOP_COPIES_BEFORE + 5 : 1;
+  const baseOffset = loop ? LOOP_COPIES_BEFORE * length : 0;
+
+  // Render repeated copies when looping so native momentum scrolling stays continuous.
+  const renderOptions: Array<{ option: WheelColumnOption; key: string }> = [];
+  if (!options.length) {
+    renderOptions.push({ option: { value: null, label: "" }, key: "empty" });
+  } else {
+    for (let copy = 0; copy < repeatCount; copy += 1) {
+      options.forEach((option, index) => {
+        renderOptions.push({ option, key: `${copy}-${index}-${String(option.value)}` });
+      });
+    }
+  }
 
   useEffect(() => {
     const container = containerRef.current;
-    if (!container) return;
-    const target = selectedIndex * ITEM_HEIGHT;
+    if (!container || !options.length) return;
+    const target = (baseOffset + selectedIndex) * ITEM_HEIGHT;
     if (Math.abs(container.scrollTop - target) > 2) {
+      correctingRef.current = true;
       container.scrollTop = target;
+      window.setTimeout(() => { correctingRef.current = false; }, 60);
     }
-  }, [selectedIndex]);
+  }, [baseOffset, options.length, selectedIndex]);
 
   useEffect(() => () => {
     if (timeoutRef.current !== null) window.clearTimeout(timeoutRef.current);
   }, []);
 
+  const normalizeScrollPosition = () => {
+    const container = containerRef.current;
+    if (!container || !loop || !length) return;
+    const minOffset = length * ITEM_HEIGHT;
+    const maxOffset = (LOOP_COPIES_BEFORE + 3) * length * ITEM_HEIGHT;
+    const currentTop = container.scrollTop;
+    if (currentTop < minOffset || currentTop > maxOffset) {
+      const span = length * ITEM_HEIGHT;
+      const delta = currentTop - (baseOffset * ITEM_HEIGHT);
+      const normalizedDelta = ((delta % span) + span) % span;
+      correctingRef.current = true;
+      container.scrollTop = baseOffset * ITEM_HEIGHT + normalizedDelta;
+      window.setTimeout(() => { correctingRef.current = false; }, 40);
+    }
+  };
+
   const commitScroll = () => {
     const container = containerRef.current;
-    if (!container) return;
-    const nextIndex = Math.max(0, Math.min(options.length - 1, Math.round(container.scrollTop / ITEM_HEIGHT)));
-    const next = options[nextIndex]?.value ?? null;
+    if (!container || correctingRef.current || !options.length) return;
+    const rawIndex = Math.round(container.scrollTop / ITEM_HEIGHT);
+    const indexInCycle = ((rawIndex % length) + length) % length;
+    const next = options[indexInCycle]?.value ?? null;
     if (next !== value) onChange(next);
+    // Snap back to the middle band silently once momentum finishes.
+    normalizeScrollPosition();
+  };
+
+  const moveByKeyboard = (delta: number) => {
+    if (!options.length) return;
+    const nextIndex = ((selectedIndex + delta) % length + length) % length;
+    onChange(options[nextIndex]?.value ?? null);
   };
 
   return (
     <div className="wheel-column" style={{ width }}>
       <div
         ref={containerRef}
-        className="wheel-column-scroll"
+        className={`wheel-column-scroll${loop ? " is-looping" : ""}`}
         role="listbox"
         aria-label={label}
         tabIndex={0}
         onScroll={() => {
           if (timeoutRef.current !== null) window.clearTimeout(timeoutRef.current);
           timeoutRef.current = window.setTimeout(commitScroll, 90);
+          if (loop) {
+            // Seamless wrap during active scrolling once well outside the middle window.
+            const container = containerRef.current;
+            if (container && !correctingRef.current) {
+              const minBound = length * ITEM_HEIGHT * 0.5;
+              const maxBound = (LOOP_COPIES_BEFORE + 3.5) * length * ITEM_HEIGHT;
+              if (container.scrollTop < minBound || container.scrollTop > maxBound) {
+                normalizeScrollPosition();
+              }
+            }
+          }
         }}
         onKeyDown={(event) => {
           if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
           event.preventDefault();
+          if (loop) {
+            moveByKeyboard(event.key === "ArrowDown" ? 1 : -1);
+            return;
+          }
           const nextIndex = Math.max(
             0,
             Math.min(options.length - 1, selectedIndex + (event.key === "ArrowDown" ? 1 : -1)),
@@ -66,13 +126,21 @@ export function WheelColumn({ label, options, value, onChange, width }: WheelCol
         }}
       >
         <div className="wheel-column-padding" aria-hidden="true" />
-        {options.map((option) => (
+        {renderOptions.map(({ option, key }) => (
           <div
-            key={option.value === null ? "empty" : option.value}
+            key={key}
             className={`wheel-option ${option.value === value ? "selected" : ""}`}
             role="option"
             aria-selected={option.value === value}
-            onClick={() => onChange(option.value)}
+            onClick={() => {
+              onChange(option.value);
+              if (loop && containerRef.current) {
+                const itemIndex = renderOptions.findIndex((entry) => entry.key === key);
+                correctingRef.current = true;
+                containerRef.current.scrollTop = itemIndex * ITEM_HEIGHT;
+                window.setTimeout(() => { correctingRef.current = false; }, 60);
+              }
+            }}
           >
             {option.label}
           </div>

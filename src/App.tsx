@@ -3061,7 +3061,24 @@ function CreateEventModal({
   const [reminderEnabled, setReminderEnabled] = useState(false);
   const [reminderAt, setReminderAt] = useState("");
   const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
+  const [message, setMessageState] = useState<string | null>(null);
+  const messageTimerRef = useRef<number | null>(null);
+  const setMessage = (next: string | null) => {
+    if (messageTimerRef.current !== null) {
+      window.clearTimeout(messageTimerRef.current);
+      messageTimerRef.current = null;
+    }
+    setMessageState(next);
+    if (next) {
+      messageTimerRef.current = window.setTimeout(() => {
+        messageTimerRef.current = null;
+        setMessageState(null);
+      }, 2000);
+    }
+  };
+  useEffect(() => () => {
+    if (messageTimerRef.current !== null) window.clearTimeout(messageTimerRef.current);
+  }, []);
   const tagMap = useMemo(() => new Map(tags.map((tag) => [tag.id, tag])), [tags]);
   const tagPickerOptions = useMemo(() => buildTagPickerOptions(tags, tagMap, "未分类"), [tags, tagMap]);
 
@@ -3102,6 +3119,10 @@ function CreateEventModal({
       const reminderDate = new Date(reminderAt);
       if (Number.isNaN(reminderDate.getTime())) {
         setMessage("请填写有效的提醒时间");
+        return;
+      }
+      if (reminderDate.getTime() > deadline.getTime()) {
+        setMessage("提醒时间不能晚于事件截止时间");
         return;
       }
       reminderIso = reminderDate.toISOString();
@@ -3269,7 +3290,12 @@ function CreateEventModal({
               <EventNoteImageEditor images={noteImages} onChange={setNoteImages} disabled={saving} />
             </div>
           </div>
-          {message && <p className="warning-line">{message}</p>}
+          {message && createPortal(
+            <div className="create-event-top-toast" role="status" aria-live="assertive">
+              {message}
+            </div>,
+            document.body,
+          )}
         </div>
         <div className="modal-actions">
           <button className="secondary-button" onClick={onClose}>取消</button>

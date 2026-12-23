@@ -2800,7 +2800,7 @@ export function NotesModule({
                     });
                   }}
                   onView={() => void openNoteEditor(note)}
-                  className={`notes-record-card ${note.id === selectedId ? "active" : ""}`}
+                  className="notes-record-card"
                 >
                   <div className="notes-record-card-head">
                     {note.pinned && <Pin size={13} />}
