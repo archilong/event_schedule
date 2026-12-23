@@ -129,22 +129,92 @@ export function placeCaretInsideEmptyBlock(element: HTMLElement) {
   selection.addRange(range);
 }
 
-export function syncCheckboxStates(root: ParentNode) {
-  root.querySelectorAll<HTMLInputElement>("input[type='checkbox']").forEach((input) => {
+function normalizeListStructure(root: ParentNode) {
+  root.querySelectorAll<HTMLLIElement>("li").forEach((li) => {
+    const directInputs = Array.from(li.children).filter(
+      (child): child is HTMLInputElement => child instanceof HTMLInputElement && child.type === "checkbox",
+    );
+    if (!directInputs.length) return;
+    for (const extra of directInputs.slice(1)) {
+      if (extra.checked && !directInputs[0].checked) {
+        directInputs[0].checked = true;
+      }
+      extra.remove();
+    }
+    // If browser converted the checklist to <ol>, convert the whole list back to <ul>.
+    const parentList = li.parentElement;
+    if (parentList && parentList.tagName === "OL" && parentList.parentNode) {
+      const ul = document.createElement("ul");
+      for (const child of Array.from(parentList.children)) ul.appendChild(child);
+      parentList.replaceWith(ul);
+    }
+  });
+
+  // Orphan checkboxes outside any <li> (left behind by native execCommand toggling) get wrapped in a checklist.
+  root.querySelectorAll<HTMLInputElement>('input[type="checkbox"]').forEach((input) => {
+    if (input.closest("li")) return;
+    const list = document.createElement("ul");
+    list.className = CHECKLIST_CLASS;
+    const li = document.createElement("li");
+    list.appendChild(li);
+    input.replaceWith(list);
+    li.appendChild(input);
+    while (list.nextSibling && list.nextSibling.nodeType === Node.TEXT_NODE && list.nextSibling.textContent?.trim()) {
+      li.appendChild(list.nextSibling);
+      const br = document.createElement("br");
+      li.appendChild(br);
+      break;
+    }
+  });
+
+  root.querySelectorAll<HTMLLIElement>("li").forEach((li) => {
+    const input = li.querySelector<HTMLInputElement>('input[type="checkbox"]');
+    if (!input) return;
+    const list = li.parentElement;
+    if (!list || (list.tagName !== "UL" && list.tagName !== "OL")) return;
+    if (list.tagName === "OL" && list.parentNode) {
+      const ul = document.createElement("ul");
+      for (const child of Array.from(list.children)) ul.appendChild(child);
+      list.replaceWith(ul);
+    }
+    const ul = li.parentElement as HTMLUListElement;
+    ul.classList.add(CHECKLIST_CLASS);
+    li.classList.add(CHECK_ITEM_CLASS);
+    // Move checkbox to be the first element inside the li if it sits deeper (e.g. inside a div).
+    if (li.firstChild !== input) {
+      li.insertBefore(input, li.firstChild);
+    }
     if (input.checked) {
       input.setAttribute("checked", "");
-      input.closest("li")?.classList.add("is-checked");
+      li.classList.add("is-checked");
     } else {
       input.removeAttribute("checked");
-      input.closest("li")?.classList.remove("is-checked");
+      li.classList.remove("is-checked");
     }
-    const parentList = input.closest("ul");
-    if (parentList) parentList.classList.add(CHECKLIST_CLASS);
-    input.closest("li")?.classList.add(CHECK_ITEM_CLASS);
+  });
+
+  // Strip checklist classes from items without checkboxes if their list is a mixed list.
+  root.querySelectorAll<HTMLLIElement>("li").forEach((li) => {
+    if (li.querySelector('input[type="checkbox"]')) return;
+    li.classList.remove(CHECK_ITEM_CLASS, "is-checked");
+    const list = li.parentElement;
+    if (list && list.tagName === "UL" && !list.querySelector('input[type="checkbox"]')) {
+      list.classList.remove(CHECKLIST_CLASS);
+    }
   });
 }
 
+export function syncCheckboxStates(root: ParentNode) {
+  root.querySelectorAll<HTMLInputElement>("input[type='checkbox']").forEach((input) => {
+    if (input.checked) input.setAttribute("checked", "");
+    else input.removeAttribute("checked");
+  });
+  normalizeListStructure(root);
+}
+
 export function serializeEditorHtml(editor: HTMLElement): string {
+  syncCheckboxStates(editor);
+  // Clean empty <br> artifacts at the end of checklist items without touching the live selection if unchanged.
   const working = editor.cloneNode(true) as HTMLElement;
   working.querySelectorAll("[data-note-editor-ui]").forEach((node) => node.remove());
   working.querySelectorAll(".note-img-selected").forEach((node) => node.classList.remove("note-img-selected"));
@@ -153,7 +223,13 @@ export function serializeEditorHtml(editor: HTMLElement): string {
     if (node.getAttribute("style") === "") node.removeAttribute("style");
   });
   syncCheckboxStates(working);
-  working.querySelectorAll<HTMLUListElement>(`ul.${CHECKLIST_CLASS}`).forEach((list) => {
+  working.querySelectorAll<HTMLLIElement>(`li.${CHECK_ITEM_CLASS}`).forEach((li) => {
+    const input = li.querySelector(":scope > input[type='checkbox']");
+    if (input && input.nextSibling && input.nextSibling.nodeName === "BR" && input.nextSibling.nextSibling) {
+      input.nextSibling.remove();
+    }
+  });
+  working.querySelectorAll<HTMLUListElement>("ul").forEach((list) => {
     if (!list.querySelector("li")) list.remove();
   });
   return working.innerHTML;
@@ -164,6 +240,18 @@ export function prepareEditorDisplayHtml(html: string): string {
   template.innerHTML = html;
   template.content.querySelectorAll("input").forEach((node) => {
     if (node.getAttribute("type") !== "checkbox") node.remove();
+  });
+  // Recover lists that were already saved in broken form: e.g. <ol><li><input type="checkbox">...
+  template.content.querySelectorAll<HTMLLIElement>("li").forEach((li) => {
+    const input = li.querySelector('input[type="checkbox"]');
+    if (input) return;
+    const text = (li.textContent ?? "").trimStart();
+    const match = /^(?:\[[ xX]\]\s*|[☐☑]\s*)/.exec(text);
+    if (!match) return;
+    const checked = match[0].includes("x") || match[0].includes("X") || match[0].includes("☑");
+    li.className = `note-checklist-item${checked ? " is-checked" : ""}`;
+    const restHtml = li.innerHTML.replace(/^(?:\[[ xX]\]|☐|☑)\s*/, "");
+    li.innerHTML = `<input type="checkbox"${checked ? " checked" : ""}>${restHtml || "<br>"}`;
   });
   template.content.querySelectorAll("li").forEach((li) => {
     if (li.querySelector('input[type="checkbox"]')) return;
@@ -432,46 +520,169 @@ export function handleEditorEnter(editor: HTMLElement): boolean {
   return false;
 }
 
-export function toggleChecklistInEditor(editor: HTMLElement) {
-  const list = getCurrentBlock(editor)?.closest("ul") as HTMLElement | null;
-  if (list?.classList.contains(CHECKLIST_CLASS)) {
-    document.execCommand("insertUnorderedList");
-    const afterList = getCurrentBlock(editor)?.closest("ul") as HTMLElement | null;
-    if (!afterList || afterList !== list) {
-      const newList = afterList ?? list;
-      if (newList) {
-        newList.classList.remove(CHECKLIST_CLASS);
-        newList.querySelectorAll("input[type='checkbox']").forEach((input) => input.remove());
-        newList.querySelectorAll("li").forEach((li) => li.classList.remove(CHECK_ITEM_CLASS, "is-checked"));
-      }
+function cleanListItemInnerHtml(li: HTMLElement): string {
+  const clone = li.cloneNode(true) as HTMLElement;
+  clone.querySelectorAll('input[type="checkbox"]').forEach((input) => input.remove());
+  clone.classList.remove(CHECK_ITEM_CLASS, "is-checked");
+  return clone.innerHTML.trim() || "<br>";
+}
+
+function getTopLevelListBlocks(editor: HTMLElement): HTMLElement[] {
+  const selection = window.getSelection();
+  const anchorBlock = getCurrentBlock(editor);
+  if (!selection?.rangeCount || selection.isCollapsed) {
+    if (anchorBlock === editor) return [];
+    if (anchorBlock?.closest("ul, ol")) {
+      const li = anchorBlock.tagName === "LI" ? anchorBlock : anchorBlock.closest("li");
+      return li ? [li] : [];
     }
-    return;
+    return anchorBlock && anchorBlock !== editor ? [anchorBlock] : [];
   }
+  const range = selection.getRangeAt(0).cloneRange();
+  const blocks: HTMLElement[] = [];
+  const allBlocks = Array.from(editor.querySelectorAll<HTMLElement>("li, p, div, h1, h2, h3, blockquote"));
+  for (const candidate of allBlocks) {
+    if (!editor.contains(candidate)) continue;
+    if (candidate.tagName === "LI" && candidate.parentElement?.closest("li")) continue;
+    if (!range.intersectsNode(candidate)) continue;
+    if (candidate.tagName === "LI") {
+      blocks.push(candidate);
+    } else if (candidate.matches("p, h1, h2, h3") || (candidate.tagName === "DIV" && candidate.parentElement === editor)) {
+      if (!candidate.querySelector("li")) blocks.push(candidate);
+    }
+  }
+  if (!blocks.length && anchorBlock && anchorBlock !== editor) blocks.push(anchorBlock);
+  return blocks;
+}
 
-  const currentLi = getCurrentBlock(editor);
-  const existingList = currentLi?.closest("ul, ol") as HTMLElement | null;
-  if (existingList && existingList.parentElement) {
-    const checklist = document.createElement("ul");
-    checklist.className = CHECKLIST_CLASS;
-    existingList.querySelectorAll(":scope > li").forEach((li) => {
-      const next = createCheckItem(li.innerHTML);
-      if (li.classList.contains("is-checked")) {
-        const input = next.querySelector("input")!;
-        input.checked = true;
-        next.classList.add("is-checked");
-        input.setAttribute("checked", "");
-      }
-      checklist.appendChild(next);
+export function toggleEditorListType(editor: HTMLElement, kind: "ul" | "ol" | "check"): void {
+  normalizeListStructure(editor);
+  const anchorBlock = getCurrentBlock(editor);
+  const anchorItem = anchorBlock
+    ? (anchorBlock.tagName === "LI" ? anchorBlock : anchorBlock.closest("li"))
+    : null;
+  const selection = window.getSelection();
+  const hasNonCollapsedSelection = Boolean(selection?.rangeCount && !selection.isCollapsed);
+  const anchorTopBlock = anchorItem
+    ? anchorItem
+    : !hasNonCollapsedSelection && anchorBlock && anchorBlock !== editor
+      ? anchorBlock
+      : null;
+  const currentList = anchorItem?.parentElement as HTMLElement | null;
+  const currentKind = !currentList
+    ? null
+    : currentList.tagName === "OL"
+      ? "ol"
+      : currentList.classList.contains(CHECKLIST_CLASS)
+        ? "check"
+        : "ul";
+
+  const makeItem = (source: HTMLElement): HTMLLIElement => {
+    const li = document.createElement("li");
+    if (kind === "check") {
+      li.className = CHECK_ITEM_CLASS;
+      li.innerHTML = `<input type="checkbox">${cleanListItemInnerHtml(source)}`;
+    } else {
+      li.innerHTML = cleanListItemInnerHtml(source);
+    }
+    return li;
+  };
+
+  // Clicking the already-active list button exits that list back to normal paragraphs.
+  if (currentList && currentKind === kind) {
+    const selected = new Set(getTopLevelListBlocks(editor));
+    const toUnwrap = Array.from(currentList.children).filter(
+      (child): child is HTMLLIElement => child.tagName === "LI" && selected.has(child as HTMLElement),
+    );
+    if (!toUnwrap.length && anchorItem && anchorItem.parentElement === currentList) {
+      toUnwrap.push(anchorItem as HTMLLIElement);
+    }
+    if (!toUnwrap.length) return;
+    const paragraphs = toUnwrap.map((item) => {
+      const p = document.createElement("p");
+      p.innerHTML = kind === "check" ? cleanListItemInnerHtml(item) : (item.innerHTML || "<br>");
+      item.replaceWith(p);
+      return p;
     });
-    existingList.replaceWith(checklist);
-    const targetLi = checklist.querySelector("li");
-    if (targetLi) placeCaretAtEnd(targetLi);
+    const lastPara = paragraphs[paragraphs.length - 1];
+    if (!currentList.children.length) currentList.remove();
+    if (lastPara) placeCaretAtEnd(lastPara);
+    normalizeListStructure(editor);
     return;
   }
 
-  const block = getCurrentBlock(editor);
-  const html = block && block !== editor ? block.innerHTML : "";
-  convertToChecklistFromBlock(editor, block && block !== editor ? block : null, html && html !== "<br>" ? html : "");
+  const selected = new Set(getTopLevelListBlocks(editor));
+  const candidates: HTMLElement[] = [];
+  if (selected.size) {
+    for (const block of selected) if (!candidates.includes(block)) candidates.push(block);
+  } else if (anchorTopBlock) {
+    candidates.push(anchorTopBlock);
+  }
+  if (!candidates.length) {
+    const fallbackP = document.createElement("p");
+    fallbackP.innerHTML = "<br>";
+    editor.appendChild(fallbackP);
+    candidates.push(fallbackP);
+  }
+
+  const convertedLists = new Set<HTMLElement>();
+  let targetCaretItem: HTMLLIElement | null = null;
+  let index = 0;
+
+  while (index < candidates.length) {
+    const firstBlock = candidates[index];
+    const firstUnit = firstBlock.tagName === "LI" && firstBlock.parentElement ? firstBlock.parentElement : firstBlock;
+    if (convertedLists.has(firstUnit)) {
+      index += 1;
+      continue;
+    }
+    convertedLists.add(firstUnit);
+
+    const newList = document.createElement(kind === "ol" ? "ol" : "ul");
+    if (kind === "check") newList.classList.add(CHECKLIST_CLASS);
+    let caretInGroup: HTMLLIElement | null = null;
+
+    if (firstUnit.tagName === "UL" || firstUnit.tagName === "OL") {
+      for (const item of Array.from(firstUnit.children)) {
+        if (item.tagName !== "LI") continue;
+        const li = makeItem(item as HTMLElement);
+        if (item === anchorItem && !caretInGroup) caretInGroup = li;
+        newList.appendChild(li);
+      }
+      firstUnit.replaceWith(newList);
+      index += 1;
+    } else {
+      // Merge consecutive non-list sibling blocks into this list.
+      const group: HTMLElement[] = [];
+      let scan = index;
+      let prevBlock: HTMLElement | null = null;
+      while (scan < candidates.length) {
+        const next = candidates[scan];
+        if (next.tagName === "LI" || next.parentElement !== firstBlock.parentElement) break;
+        if (prevBlock && prevBlock.nextSibling !== next) break;
+        group.push(next);
+        prevBlock = next;
+        scan += 1;
+      }
+      firstBlock.replaceWith(newList);
+      for (const itemBlock of group) {
+        const li = makeItem(itemBlock);
+        if (itemBlock === firstBlock) caretInGroup = li;
+        newList.appendChild(li);
+        itemBlock.remove();
+      }
+      index = Math.max(index + 1, scan);
+    }
+
+    if (!targetCaretItem) targetCaretItem = caretInGroup ?? (newList.firstElementChild as HTMLLIElement | null);
+  }
+
+  if (targetCaretItem) placeCaretAtEnd(targetCaretItem);
+  normalizeListStructure(editor);
+}
+
+export function toggleChecklistInEditor(editor: HTMLElement) {
+  toggleEditorListType(editor, "check");
 }
 
 export function applyImagePresentation(image: HTMLImageElement, widthPercent: number, align: "left" | "center" | "right") {

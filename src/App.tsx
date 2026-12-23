@@ -532,30 +532,6 @@ function formatDownloadBytes(bytes: number) {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-function CloudRefreshButton({ refresh, className = "" }: { refresh: () => Promise<void>; className?: string }) {
-  const [refreshing, setRefreshing] = useState(false);
-  const runRefresh = async () => {
-    setRefreshing(true);
-    try {
-      await refresh();
-    } finally {
-      setRefreshing(false);
-    }
-  };
-
-  return (
-    <button
-      className={`icon-button cloud-refresh-button ${className}`.trim()}
-      title="从云端同步事件"
-      aria-label="从云端同步事件"
-      onClick={() => void runRefresh()}
-      disabled={refreshing}
-    >
-      {refreshing ? <Loader2 className="spin" size={18} /> : <RotateCcw size={18} />}
-    </button>
-  );
-}
-
 function useAsyncButtonFeedback() {
   useEffect(() => {
     type RequestActivity = { id: number; active: boolean };
@@ -2221,7 +2197,6 @@ function App() {
                 setView("butler");
               }}
               requestConfirm={setConfirmAction}
-              renderCloudRefresh={() => <CloudRefreshButton refresh={refresh} />}
               renderCreateModal={({ onClose, onCreated }) => (
                 <CreateEventModal
                   tags={activeTags}
@@ -2243,8 +2218,8 @@ function App() {
               statusLabel={statusLabel}
             />
           )}
-          {view === "calendar" && <CalendarView events={events} birthdays={birthdays} anniversaries={anniversaries} holidays={holidays} holidayCalendarEnabled={holidayCalendarEnabled} tags={activeTags} tagMap={tagMap} onSelect={setSelectedEvent} refresh={refresh} onEventCreated={upsertEvent} onOpenGantt={() => setView("gantt")} />}
-          {view === "gantt" && <GanttView events={events} tags={activeTags} tagMap={tagMap} onSelect={setSelectedEvent} refresh={refresh} onEventChanged={upsertEvent} onBackToCalendar={() => setView("calendar")} />}
+          {view === "calendar" && <CalendarView events={events} birthdays={birthdays} anniversaries={anniversaries} holidays={holidays} holidayCalendarEnabled={holidayCalendarEnabled} tags={activeTags} tagMap={tagMap} onSelect={setSelectedEvent} onEventCreated={upsertEvent} onOpenGantt={() => setView("gantt")} />}
+          {view === "gantt" && <GanttView events={events} tags={activeTags} tagMap={tagMap} onSelect={setSelectedEvent} onEventChanged={upsertEvent} onBackToCalendar={() => setView("calendar")} />}
           {view === "settings" && (
             <SettingsModule
             activeSection={settingsSection}
@@ -3336,7 +3311,6 @@ function CalendarView({
   tags,
   tagMap,
   onSelect,
-  refresh,
   onEventCreated,
   onOpenGantt,
 }: {
@@ -3348,7 +3322,6 @@ function CalendarView({
   tags: Tag[];
   tagMap: Map<string, Tag>;
   onSelect: (event: EventItem) => void;
-  refresh: () => Promise<void>;
   onEventCreated: (event: EventItem) => void;
   onOpenGantt: () => void;
 }) {
@@ -3951,7 +3924,6 @@ function CalendarView({
         <div className="calendar-agenda-head">
           <h3 title={formatAgendaDate(selectedDate)}>{formatAgendaDate(selectedDate)}</h3>
           <div className="calendar-agenda-actions">
-            <CloudRefreshButton refresh={refresh} />
             {calendarCollapsed && (
               <button className="secondary-button calendar-restore-button" onClick={restoreCalendar}>
                 <ChevronDown size={16} />
@@ -4110,7 +4082,6 @@ function GanttView({
   tags,
   tagMap,
   onSelect,
-  refresh,
   onEventChanged,
   onBackToCalendar,
 }: {
@@ -4118,7 +4089,6 @@ function GanttView({
   tags: Tag[];
   tagMap: Map<string, Tag>;
   onSelect: (event: EventItem) => void;
-  refresh: () => Promise<void>;
   onEventChanged: (event: EventItem) => void;
   onBackToCalendar: () => void;
 }) {
@@ -4244,7 +4214,6 @@ function GanttView({
             compact
           />
         </div>
-        <CloudRefreshButton refresh={refresh} />
         <button className="secondary-button gantt-fullscreen-button" onClick={() => void toggleFullscreen()}>
           <Expand size={18} />
           {fullscreen ? "退出全屏" : "全屏横屏"}

@@ -60,7 +60,6 @@ interface EventsModuleProps {
   onSelect: (event: EventItem) => void;
   onAiCreate: () => void;
   requestConfirm: (action: SettingsConfirmAction) => void;
-  renderCloudRefresh: () => ReactNode;
   renderCreateModal: (props: {
     onClose: () => void;
     onCreated: (event: EventItem) => void;
@@ -92,7 +91,6 @@ export function EventsModule({
   onSelect,
   onAiCreate,
   requestConfirm,
-  renderCloudRefresh,
   renderCreateModal,
   buildTagOptions,
   formatTagName,
@@ -405,7 +403,6 @@ export function EventsModule({
           compact
           className="apple-sort-picker"
         />
-        {renderCloudRefresh()}
       </div>
 
       {/* Row 2: Display Mode Toggle (平铺 / 堆叠) + Create Actions */}

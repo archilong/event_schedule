@@ -164,7 +164,7 @@ SAFE_CORS_ORIGINS = (
     "ionic://localhost",
 )
 
-app = FastAPI(title="事件管家 API", version="0.0.50")
+app = FastAPI(title="事件管家 API", version="0.0.51")
 
 app.add_middleware(
     CORSMiddleware,
@@ -5381,4 +5381,5 @@ def web_app_fallback(path_name: str) -> FileResponse:
     if not web_index.exists():
         raise HTTPException(status_code=404, detail="Web app not bundled")
     return FileResponse(web_index)
+
 

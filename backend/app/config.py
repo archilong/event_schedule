@@ -50,10 +50,10 @@ class Settings(BaseSettings):
     ai_tokens_per_point: int = 10_000
     ai_usage_retention_days: int = 90
     ai_quota_reservation_seconds: int = 600
-    app_update_version: str = "0.0.50"
-    app_update_version_code: int = 57
+    app_update_version: str = "0.0.51"
+    app_update_version_code: int = 58
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.50：优化移动端笔记编辑器，支持自动续接编号分点、可勾选待办清单、图片大小与对齐调整、底部贴键盘工具栏与撤销重做；修复事件时间选择点击设置后无法回填的问题。"
+    app_update_notes: str = "事件管家 0.0.51：修复笔记复选框清单保存后重进变成编号列表的问题，已损坏的清单会自动恢复为可勾选状态；删除事件总览和事件日历中的手动刷新按钮，统一由后台自动刷新。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
@@ -62,4 +62,6 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
+
+
 

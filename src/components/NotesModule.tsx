@@ -88,7 +88,7 @@ import {
   prepareEditorDisplayHtml,
   serializeEditorHtml,
   syncCheckboxStates,
-  toggleChecklistInEditor,
+  toggleEditorListType,
   type EditorFormatState,
 } from "../utils/noteEditor";
 import {
@@ -1018,6 +1018,19 @@ export function NotesModule({
       updatePlaceholderClass(resetEditor);
     }
     resetHistory(nextHtml);
+    // Persist automatic structural repair (e.g. checklist saved inside <ol>) on next save/back.
+    const template = document.createElement("template");
+    template.innerHTML = nextHtml;
+    syncCheckboxStates(template.content);
+    const repairedStoredHtml = toStoredAssetUrls(template.innerHTML);
+    const originalStored = note?.content_html ?? "";
+    const hadBrokenChecklist = originalStored.includes('type="checkbox"') && (originalStored.includes("<ol") || !originalStored.includes('class="note-checklist"'));
+    if (note && repairedStoredHtml !== originalStored && hadBrokenChecklist) {
+      setContentHtml(repairedStoredHtml);
+      activeRef.current.contentHtml = repairedStoredHtml;
+      dirtyRef.current = true;
+      setDirty(true);
+    }
     setImageMenu(null);
     setSettingsOpen(false);
     setAiMenuOpen(false);
@@ -1743,16 +1756,7 @@ export function NotesModule({
     setSelectionMenu(null);
     editorRef.current?.focus({ preventScroll: true });
     pushHistorySnapshot();
-    if (kind === "check") {
-      toggleChecklistInEditor(editorRef.current!);
-    } else if (formatState.listType === kind) {
-      document.execCommand("insertUnorderedList");
-    } else if (formatState.listType !== null) {
-      document.execCommand("insertUnorderedList");
-      document.execCommand(kind === "ol" ? "insertOrderedList" : "insertUnorderedList");
-    } else {
-      document.execCommand(kind === "ol" ? "insertOrderedList" : "insertUnorderedList");
-    }
+    toggleEditorListType(editorRef.current!, kind);
     syncEditorHtml();
     pushHistorySnapshot();
   };
@@ -1843,6 +1847,9 @@ export function NotesModule({
 
   const handleEditorInput = (event: ReactFormEvent<HTMLDivElement>) => {
     void event;
+    if (editorRef.current?.querySelector('ol input[type="checkbox"]')) {
+      syncCheckboxStates(editorRef.current);
+    }
     if (!composingRef.current) {
       const editor = editorRef.current;
       if (editor && applyMarkdownShortcutOnSpace(editor)) {
