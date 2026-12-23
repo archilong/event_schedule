@@ -50,10 +50,10 @@ class Settings(BaseSettings):
     ai_tokens_per_point: int = 10_000
     ai_usage_retention_days: int = 90
     ai_quota_reservation_seconds: int = 600
-    app_update_version: str = "0.0.53"
-    app_update_version_code: int = 60
+    app_update_version: str = "0.0.54"
+    app_update_version_code: int = 61
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.53：普通创建事件的逻辑错误改为顶部居中提示并在2秒后自动消失；时间选择的月、日、时、分支持首尾循环拨动；笔记卡片不再显示蓝色选中态。"
+    app_update_notes: str = "事件管家 0.0.54：支持小米手环 9 提醒联动，强提醒通知同步推送至手环，手环点击关闭提醒或清除通知即可同步停止手机铃声、震动与弹窗，另支持稍后 5 分钟提醒与设置内联动测试引导。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
@@ -62,6 +62,7 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
+
 
 
 

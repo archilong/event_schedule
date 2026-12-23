@@ -55,6 +55,30 @@ public class SystemAlarmReceiver extends BroadcastReceiver {
         );
         Bundle fullScreenOptions = buildBackgroundStartOptions();
 
+        Intent dismissIntent = new Intent(context, AlarmDismissReceiver.class)
+            .setAction(AlarmDismissReceiver.ACTION_DISMISS_ALARM)
+            .putExtras(intent)
+            .putExtra(SystemAlarmReceiver.EXTRA_ID, id);
+        PendingIntent dismissPendingIntent = PendingIntent.getBroadcast(
+            context,
+            id + 100000,
+            dismissIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+        Intent snoozeIntent = new Intent(context, AlarmDismissReceiver.class)
+            .setAction(AlarmDismissReceiver.ACTION_DISMISS_ALARM)
+            .putExtras(intent)
+            .putExtra(SystemAlarmReceiver.EXTRA_ID, id)
+            .putExtra(AlarmDismissReceiver.EXTRA_SNOOZE_MINUTES, 5);
+        PendingIntent snoozePendingIntent = PendingIntent.getBroadcast(
+            context,
+            id + 200000,
+            snoozeIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+        // For wearables (e.g. Mi Smart Band 9 via Mi Fitness) also include a standard close action whose action
+        // intent is a plain activity/service-free broadcast. Ongoing=false + deleteIntent ensures swiping on the band
+        // or clearing the notification stops the phone's sound, vibration and pop-up.
         NotificationCompat.Builder builder = new NotificationCompat.Builder(context, channelId)
             .setSmallIcon(context.getApplicationInfo().icon)
             .setContentTitle(intent.getStringExtra(EXTRA_TITLE))
@@ -63,10 +87,22 @@ public class SystemAlarmReceiver extends BroadcastReceiver {
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setOngoing(true)
-            .setAutoCancel(false)
+            .setOngoing(false)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(false)
+            .setDeleteIntent(dismissPendingIntent)
             .setContentIntent(fullScreenIntent)
-            .setFullScreenIntent(fullScreenIntent, true);
+            .setFullScreenIntent(fullScreenIntent, true)
+            .addAction(new NotificationCompat.Action.Builder(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                "关闭提醒",
+                dismissPendingIntent
+            ).setShowsUserInterface(false).build())
+            .addAction(new NotificationCompat.Action.Builder(
+                android.R.drawable.ic_popup_reminder,
+                "稍后5分钟",
+                snoozePendingIntent
+            ).setShowsUserInterface(false).build());
 
         if (vibration) {
             builder.setVibrate(VIBRATION_PATTERN);

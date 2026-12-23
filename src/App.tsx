@@ -434,6 +434,7 @@ type EventScheduleNativePlugin = {
   startAlarmVibration: () => Promise<void>;
   stopAlarmVibration: () => Promise<void>;
   testAlarmVibration: () => Promise<void>;
+  stopBandSyncTest?: () => Promise<void>;
   ensureReminderNotificationChannel: () => Promise<void>;
   syncPersistentNotification: (payload: {
     todayCount: number;
@@ -1384,6 +1385,16 @@ function App() {
   useEffect(() => {
     reminderSettingsRef.current = reminderSettings;
   }, [reminderSettings]);
+
+  useEffect(() => {
+    if (!isAndroidBuild || !Capacitor.isNativePlatform()) return undefined;
+    const onBandAlarmStopped = () => {
+      setAlarmOverlay(null);
+      void EventScheduleNative.stopAlarmVibration().catch(() => undefined);
+    };
+    window.addEventListener("event-schedule-alarm-stopped", onBandAlarmStopped);
+    return () => window.removeEventListener("event-schedule-alarm-stopped", onBandAlarmStopped);
+  }, []);
 
   useEffect(() => {
     if (!isAndroidBuild || !Capacitor.isNativePlatform()) return undefined;

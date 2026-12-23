@@ -4,6 +4,9 @@ import android.app.KeyguardManager;
 import android.app.NotificationManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.BroadcastReceiver;
+import androidx.core.content.ContextCompat;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -53,12 +56,15 @@ public class SystemAlarmActivity extends AppCompatActivity {
     private MediaPlayer mediaPlayer;
     private Vibrator vibrator;
     private int alarmId;
+    private BroadcastReceiver stopReceiver;
+    private boolean receiverRegistered;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prepareWindow();
         alarmId = getIntent().getIntExtra(SystemAlarmReceiver.EXTRA_ID, 0);
+        registerStopReceiver();
         startAlarmEffects(getIntent());
         setContentView(buildContentView());
     }
@@ -75,7 +81,37 @@ public class SystemAlarmActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         stopAlarmEffects();
+        unregisterStopReceiver();
         super.onDestroy();
+    }
+
+    private void registerStopReceiver() {
+        if (receiverRegistered) return;
+        stopReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (!AlarmDismissReceiver.ACTION_STOP_ALARM_EFFECTS.equals(intent.getAction())) return;
+                int targetId = intent.getIntExtra(SystemAlarmReceiver.EXTRA_ID, 0);
+                boolean stopAll = intent.getBooleanExtra(AlarmDismissReceiver.EXTRA_STOP_ALL, false);
+                if (stopAll || targetId == 0 || targetId == alarmId) {
+                    runOnUiThread(() -> finishAlarm());
+                }
+            }
+        };
+        IntentFilter filter = new IntentFilter(AlarmDismissReceiver.ACTION_STOP_ALARM_EFFECTS);
+        ContextCompat.registerReceiver(this, stopReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED);
+        receiverRegistered = true;
+    }
+
+    private void unregisterStopReceiver() {
+        if (!receiverRegistered || stopReceiver == null) return;
+        try {
+            unregisterReceiver(stopReceiver);
+        } catch (IllegalArgumentException ignored) {
+            // Already unregistered.
+        }
+        receiverRegistered = false;
+        stopReceiver = null;
     }
 
     private void prepareWindow() {

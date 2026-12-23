@@ -21,10 +21,10 @@ ENV BACKUP_GIT_REPO=https://github.com/archilong/event_schedule_basement.git
 ENV BACKUP_GIT_BRANCH=data-backup
 ENV BACKUP_GIT_WORK_DIR=/tmp/event-schedule-backup-git
 ENV ASR_MODEL_PATH=/app/models/vosk-model-small-cn-0.22
-ENV APP_UPDATE_VERSION=0.0.53
-ENV APP_UPDATE_VERSION_CODE=60
+ENV APP_UPDATE_VERSION=0.0.54
+ENV APP_UPDATE_VERSION_CODE=61
 ENV APP_UPDATE_APK_URL=https://yulongcao1616-event-schedule-api.hf.space/app/apk
-ENV APP_UPDATE_NOTES="事件管家 0.0.53：普通创建事件的逻辑错误改为顶部居中提示并在2秒后自动消失；时间选择的月、日、时、分支持首尾循环拨动；笔记卡片不再显示蓝色选中态。"
+ENV APP_UPDATE_NOTES="事件管家 0.0.54：支持小米手环 9 提醒联动，强提醒通知同步推送至手环，手环点击关闭提醒或清除通知即可同步停止手机铃声、震动与弹窗，另支持稍后 5 分钟提醒与设置内联动测试引导。"
 ENV APP_UPDATE_REQUIRED=false
 ENV SQLITE_BUSY_TIMEOUT_SECONDS=15
 ENV SQLITE_SNAPSHOT_INTERVAL_SECONDS=30
@@ -53,6 +53,7 @@ RUN mkdir -p /data/uploads /data/butler-files /app/models \
 EXPOSE 7860
 
 CMD ["sh", "-c", "python -m uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-7860} --workers ${WEB_CONCURRENCY:-4}"]
+
 
 
 

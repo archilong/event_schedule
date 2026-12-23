@@ -227,6 +227,82 @@ public class EventScheduleNativePlugin extends Plugin {
     }
 
     @PluginMethod
+    public void getWearableStatus(PluginCall call) {
+        JSObject result = new JSObject();
+        boolean miFitness = isPackageInstalled("com.xiaomi.wearable");
+        boolean zeppLife = isPackageInstalled("com.xiaomi.hm.health");
+        boolean miWear = isPackageInstalled("com.mi.health");
+        result.put("miFitnessInstalled", miFitness);
+        result.put("zeppLifeInstalled", zeppLife);
+        result.put("miWearInstalled", miWear);
+        result.put("hasCompanionApp", miFitness || zeppLife || miWear);
+        result.put("manufacturer", Build.MANUFACTURER == null ? "" : Build.MANUFACTURER);
+        result.put("isMiuiOrHyperOs", isMiuiDevice() || isXiaomiDevice());
+        call.resolve(result);
+    }
+
+    private boolean isPackageInstalled(String packageName) {
+        try {
+            getContext().getPackageManager().getPackageInfo(packageName, 0);
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private boolean isXiaomiDevice() {
+        String brand = Build.BRAND == null ? "" : Build.BRAND.toLowerCase();
+        String manufacturer = Build.MANUFACTURER == null ? "" : Build.MANUFACTURER.toLowerCase();
+        return brand.contains("xiaomi") || brand.contains("redmi") || manufacturer.contains("xiaomi");
+    }
+
+    @PluginMethod
+    public void openWearableCompanionApp(PluginCall call) {
+        String target = call.getString("target", "mi_fitness");
+        String packageName = "com.xiaomi.wearable";
+        if ("zepp_life".equals(target)) packageName = "com.xiaomi.hm.health";
+        Intent launch = getContext().getPackageManager().getLaunchIntentForPackage(packageName);
+        if (launch != null) {
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(launch);
+            call.resolve();
+            return;
+        }
+        try {
+            Intent store = new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + packageName));
+            store.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(store);
+            call.resolve();
+        } catch (Exception ignored) {
+            call.reject("未安装小米运动健康，请先在应用商店下载并连接小米手环 9");
+        }
+    }
+
+    @PluginMethod
+    public void openNotificationListenerSettings(PluginCall call) {
+        Intent intent = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        startSettingsActivity(intent);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void startBandSyncTest(PluginCall call) {
+        AlarmDismissReceiver.triggerTestAlarm(getContext());
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void stopBandSyncTest(PluginCall call) {
+        Intent stop = new Intent(getContext(), AlarmDismissReceiver.class)
+            .setAction(AlarmDismissReceiver.ACTION_DISMISS_ALARM)
+            .putExtra(SystemAlarmReceiver.EXTRA_ID, AlarmDismissReceiver.TEST_ALARM_ID)
+            .putExtra(AlarmDismissReceiver.EXTRA_STOP_ALL, true);
+        getContext().sendBroadcast(stop);
+        call.resolve();
+    }
+
+    @PluginMethod
     public void startAlarmVibration(PluginCall call) {
         startAlarmVibrationInternal();
         call.resolve();

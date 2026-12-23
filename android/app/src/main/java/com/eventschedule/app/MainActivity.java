@@ -1,6 +1,10 @@
 package com.eventschedule.app;
 
 import android.os.Bundle;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.IntentFilter;
+import androidx.core.content.ContextCompat;
 import android.content.Intent;
 import android.webkit.WebView;
 
@@ -15,12 +19,14 @@ public class MainActivity extends BridgeActivity {
     public static final String ACTION_WIDGET_AI_CREATE = "com.eventschedule.app.WIDGET_AI_CREATE";
     private static String pendingActionDetail;
     private String pendingNotificationAction;
+    private BroadcastReceiver alarmStoppedReceiver;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(EventScheduleNativePlugin.class);
         super.onCreate(savedInstanceState);
         captureNotificationAction(getIntent());
+        registerAlarmStoppedBridge();
     }
 
     @Override
@@ -29,6 +35,43 @@ public class MainActivity extends BridgeActivity {
         setIntent(intent);
         captureNotificationAction(intent);
         dispatchNotificationAction();
+    }
+
+    @Override
+    public void onDestroy() {
+        if (alarmStoppedReceiver != null) {
+            try {
+                unregisterReceiver(alarmStoppedReceiver);
+            } catch (IllegalArgumentException ignored) {
+                // Already unregistered.
+            }
+            alarmStoppedReceiver = null;
+        }
+        super.onDestroy();
+    }
+
+    private void registerAlarmStoppedBridge() {
+        if (alarmStoppedReceiver != null) return;
+        alarmStoppedReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (!AlarmDismissReceiver.ACTION_STOP_ALARM_EFFECTS.equals(intent.getAction())) return;
+                if (getBridge() == null || getBridge().getWebView() == null) return;
+                getBridge().getWebView().post(() -> {
+                    if (getBridge() == null || getBridge().getWebView() == null) return;
+                    getBridge().getWebView().evaluateJavascript(
+                        "window.dispatchEvent(new CustomEvent('event-schedule-alarm-stopped'));",
+                        null
+                    );
+                });
+            }
+        };
+        ContextCompat.registerReceiver(
+            this,
+            alarmStoppedReceiver,
+            new IntentFilter(AlarmDismissReceiver.ACTION_STOP_ALARM_EFFECTS),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        );
     }
 
     @Override

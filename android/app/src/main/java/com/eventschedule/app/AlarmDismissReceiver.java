@@ -1,0 +1,94 @@
+package com.eventschedule.app;
+
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+
+import androidx.core.app.NotificationManagerCompat;
+
+public class AlarmDismissReceiver extends BroadcastReceiver {
+    public static final String ACTION_DISMISS_ALARM = "com.eventschedule.app.ALARM_DISMISS";
+    public static final String ACTION_STOP_ALARM_EFFECTS = "com.eventschedule.app.STOP_ALARM_EFFECTS";
+    public static final String ACTION_TEST_ALARM = "com.eventschedule.app.TEST_BAND_ALARM";
+    public static final String EXTRA_SNOOZE_MINUTES = "snoozeMinutes";
+    public static final String EXTRA_STOP_ALL = "stopAll";
+    public static final int TEST_ALARM_ID = 918273;
+
+    @Override
+    public void onReceive(Context context, Intent intent) {
+        String action = intent.getAction();
+        if (ACTION_TEST_ALARM.equals(action)) {
+            triggerTestAlarm(context);
+            return;
+        }
+        if (!ACTION_DISMISS_ALARM.equals(action)) return;
+
+        int alarmId = intent.getIntExtra(SystemAlarmReceiver.EXTRA_ID, 0);
+        int snoozeMinutes = intent.getIntExtra(EXTRA_SNOOZE_MINUTES, 0);
+        boolean stopAll = intent.getBooleanExtra(EXTRA_STOP_ALL, false);
+
+        NotificationManagerCompat manager = NotificationManagerCompat.from(context);
+        if (alarmId != 0) {
+            manager.cancel(alarmId);
+            // Also cancel potential snooze copies for this id.
+            manager.cancel(snoozeIdFor(alarmId));
+        }
+
+        // Stop the ringing MediaPlayer and Vibrator inside any open alarm activity, plus WebView alarms.
+        Intent stopBroadcast = new Intent(ACTION_STOP_ALARM_EFFECTS)
+            .setPackage(context.getPackageName())
+            .putExtra(SystemAlarmReceiver.EXTRA_ID, alarmId)
+            .putExtra(EXTRA_STOP_ALL, stopAll || alarmId == TEST_ALARM_ID);
+        context.sendBroadcast(stopBroadcast);
+
+        if (snoozeMinutes > 0 && alarmId != 0) {
+            scheduleSnooze(context, intent, alarmId, snoozeMinutes);
+        }
+    }
+
+    public static int snoozeIdFor(int originalId) {
+        return 700000 + Math.abs(originalId % 100000);
+    }
+
+    private static void scheduleSnooze(Context context, Intent source, int originalId, int snoozeMinutes) {
+        Intent snooze = new Intent(context, SystemAlarmReceiver.class)
+            .setAction(SystemAlarmReceiver.ACTION_SYSTEM_ALARM)
+            .putExtra(SystemAlarmReceiver.EXTRA_ID, snoozeIdFor(originalId))
+            .putExtra(SystemAlarmReceiver.EXTRA_TITLE, source.getStringExtra(SystemAlarmReceiver.EXTRA_TITLE) != null
+                ? source.getStringExtra(SystemAlarmReceiver.EXTRA_TITLE)
+                : "稍后提醒")
+            .putExtra(SystemAlarmReceiver.EXTRA_BODY, source.getStringExtra(SystemAlarmReceiver.EXTRA_BODY) != null
+                ? source.getStringExtra(SystemAlarmReceiver.EXTRA_BODY)
+                : "已推迟 5 分钟再次提醒")
+            .putExtra(SystemAlarmReceiver.EXTRA_EVENT_TITLES, source.getStringExtra(SystemAlarmReceiver.EXTRA_EVENT_TITLES))
+            .putExtra(SystemAlarmReceiver.EXTRA_SOUND, source.getBooleanExtra(SystemAlarmReceiver.EXTRA_SOUND, true))
+            .putExtra(SystemAlarmReceiver.EXTRA_VIBRATION, source.getBooleanExtra(SystemAlarmReceiver.EXTRA_VIBRATION, true))
+            .putExtra(SystemAlarmReceiver.EXTRA_REPEATS_DAILY, false);
+        long triggerAt = System.currentTimeMillis() + snoozeMinutes * 60_000L;
+        SystemAlarmReceiver.schedule(context, snooze, triggerAt);
+    }
+
+    public static void triggerTestAlarm(Context context) {
+        Intent alarm = new Intent(context, SystemAlarmReceiver.class)
+            .setAction(SystemAlarmReceiver.ACTION_SYSTEM_ALARM)
+            .putExtra(SystemAlarmReceiver.EXTRA_ID, TEST_ALARM_ID)
+            .putExtra(SystemAlarmReceiver.EXTRA_TITLE, "小米手环 9 联动测试")
+            .putExtra(SystemAlarmReceiver.EXTRA_BODY, "手环收到提醒后，点「关闭提醒」或清除这条通知，手机会同步停止响铃和震动。")
+            .putExtra(SystemAlarmReceiver.EXTRA_EVENT_TITLES, "[\"手表/手环联动测试事件\"]")
+            .putExtra(SystemAlarmReceiver.EXTRA_SOUND, true)
+            .putExtra(SystemAlarmReceiver.EXTRA_VIBRATION, true)
+            .putExtra(SystemAlarmReceiver.EXTRA_REPEATS_DAILY, false);
+        alarm.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
+        context.sendBroadcast(alarm);
+
+        // Safety net: stop test alarm automatically after 90 seconds if unattended.
+        android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
+        handler.postDelayed(() -> {
+            Intent stop = new Intent(context, AlarmDismissReceiver.class)
+                .setAction(ACTION_DISMISS_ALARM)
+                .putExtra(SystemAlarmReceiver.EXTRA_ID, TEST_ALARM_ID)
+                .putExtra(EXTRA_STOP_ALL, true);
+            context.sendBroadcast(stop);
+        }, 90_000L);
+    }
+}
