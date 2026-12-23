@@ -18,7 +18,7 @@ from sqlmodel import Session, select
 
 from app.config import get_settings
 from app.db import engine, snapshot_sqlite_database
-from app.models import Anniversary, Birthday, ButlerChange, ButlerConversation, ButlerGeneratedFile, ButlerMessage, ButlerTurn, Event, ExtractionJob, FreeModelConfig, Holiday, KnowledgeCard, KnowledgeChunk, ModelProfile, Note, NoteAsset, NoteRevision, Source, SourceType, Tag, User
+from app.models import Anniversary, Birthday, ButlerChange, ButlerConversation, ButlerGeneratedFile, ButlerMessage, ButlerTurn, Event, ExtractionJob, FreeModelConfig, Holiday, KnowledgeCard, KnowledgeChunk, ModelProfile, Note, NoteAsset, NoteGroup, NoteRevision, Source, SourceType, Tag, User
 
 
 logger = logging.getLogger(__name__)
@@ -230,6 +230,7 @@ def _export_json(backup_dir: Path) -> None:
             "butler_generated_files": [
                 item.model_dump(mode="json") for item in session.exec(select(ButlerGeneratedFile)).all()
             ],
+            "note_groups": [item.model_dump(mode="json") for item in session.exec(select(NoteGroup)).all()],
             "notes": [item.model_dump(mode="json") for item in session.exec(select(Note)).all()],
             "note_assets": [item.model_dump(mode="json") for item in session.exec(select(NoteAsset)).all()],
             "note_revisions": [item.model_dump(mode="json") for item in session.exec(select(NoteRevision)).all()],

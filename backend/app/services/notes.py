@@ -580,6 +580,7 @@ def read_note(note: Note, card: KnowledgeCard | None = None) -> NoteRead:
         content_html=note.content_html,
         plain_text=note.plain_text,
         tags=tags,
+        group_id=note.group_id,
         linked_event_id=note.linked_event_id,
         pinned=note.pinned,
         knowledge_enabled=note.knowledge_enabled,

@@ -1,6 +1,7 @@
 import type {
   KnowledgeOverview,
   KnowledgeSearchHit,
+  NoteGroup,
   NoteItem,
 } from "../types";
 import type { BirthdayItem } from "./birthdays";
@@ -20,6 +21,7 @@ export interface NotesLocalCache {
   version: 1;
   updatedAt: number;
   notes: NoteItem[];
+  noteGroups?: NoteGroup[];
   birthdays: BirthdayItem[];
   anniversaries: AnniversaryItem[];
   holidays: HolidayItem[];
@@ -35,6 +37,7 @@ export function createEmptyNotesCache(): NotesLocalCache {
     version: 1,
     updatedAt: Date.now(),
     notes: [],
+    noteGroups: [],
     birthdays: [],
     anniversaries: [],
     holidays: [],
@@ -74,6 +77,7 @@ function normalizeNote(value: unknown): NoteItem | null {
     id: note.id,
     title: typeof note.title === "string" ? note.title : "未命名笔记",
     content_html: typeof note.content_html === "string" ? note.content_html : "",
+    group_id: typeof note.group_id === "string" && note.group_id ? note.group_id : null,
     plain_text: typeof note.plain_text === "string" ? note.plain_text : "",
     tags: Array.isArray(note.tags)
       ? note.tags.filter((item): item is string => typeof item === "string")
@@ -230,6 +234,9 @@ function normalizeNotesCache(
     notes: parsed.notes
       .map(normalizeNote)
       .filter((note): note is NoteItem => Boolean(note)),
+    noteGroups: Array.isArray(parsed.noteGroups)
+      ? parsed.noteGroups.filter((item): item is NoteGroup => Boolean(item && typeof item.id === "string" && typeof item.name === "string"))
+      : [],
     birthdays: Array.isArray(parsed.birthdays)
       ? parsed.birthdays
           .map(normalizeBirthday)

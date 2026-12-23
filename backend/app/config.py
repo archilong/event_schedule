@@ -50,10 +50,10 @@ class Settings(BaseSettings):
     ai_tokens_per_point: int = 10_000
     ai_usage_retention_days: int = 90
     ai_quota_reservation_seconds: int = 600
-    app_update_version: str = "0.0.51"
-    app_update_version_code: int = 58
+    app_update_version: str = "0.0.52"
+    app_update_version_code: int = 59
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.51：修复笔记复选框清单保存后重进变成编号列表的问题，已损坏的清单会自动恢复为可勾选状态；删除事件总览和事件日历中的手动刷新按钮，统一由后台自动刷新。"
+    app_update_notes: str = "事件管家 0.0.52：修复线上后端清单复选框标签被过滤导致保存重进变成黑点的问题；新增笔记分组管理，支持新建、编辑、删除分组及左滑移动分组，默认未分组；撤销与重做按钮移至保存按钮左侧。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
@@ -62,6 +62,7 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
+
 
 
 

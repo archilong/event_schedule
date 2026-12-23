@@ -226,12 +226,23 @@ export type PageAssistantStreamEvent =
       message: string;
     };
 
+export interface NoteGroup {
+  id: string;
+  name: string;
+  color: string;
+  sort_order: number;
+  note_count?: number;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface NoteItem {
   id: string;
   title: string;
   content_html: string;
   plain_text: string;
   tags: string[];
+  group_id?: string | null;
   linked_event_id: string | null;
   pinned: boolean;
   knowledge_enabled: boolean;
@@ -413,6 +424,7 @@ export interface AppUpdateInfo {
 export interface SyncSnapshot {
   events: EventItem[];
   tags: Tag[];
+  note_groups?: NoteGroup[];
   birthdays: import("./utils/birthdays").BirthdayItem[];
   anniversaries: AnniversaryItem[];
   holidays: HolidayItem[];

@@ -28,7 +28,7 @@ from app.db import (
     run_in_session_thread,
 )
 from app.model_capabilities import normalize_model_capabilities, supports_native_vision
-from app.models import AIQuotaPeriod, AIQuotaReservation, AIUsageLog, AdminSession, AuthSession, Anniversary, Birthday, ButlerChange, ButlerConversation, ButlerGeneratedFile, ButlerMessage, ButlerTurn, Event, EventStatus, ExtractionJob, ExtractionMethod, FreeModelConfig, Holiday, KnowledgeCard, KnowledgeChunk, ModelProfile, Note, NoteAsset, NoteRevision, Priority, Source, SourceType, Tag, User, new_id, utc_now
+from app.models import AIQuotaPeriod, AIQuotaReservation, AIUsageLog, AdminSession, AuthSession, Anniversary, Birthday, ButlerChange, ButlerConversation, ButlerGeneratedFile, ButlerMessage, ButlerTurn, Event, EventStatus, ExtractionJob, ExtractionMethod, FreeModelConfig, Holiday, KnowledgeCard, KnowledgeChunk, ModelProfile, Note, NoteAsset, NoteGroup, NoteRevision, Priority, Source, SourceType, Tag, User, new_id, utc_now
 from app.schemas import (
     AIUsageClearRead,
     AIUsageSummaryRead,
@@ -82,6 +82,9 @@ from app.schemas import (
     ModelProfileUpdate,
     NoteAssetRead,
     NoteCreate,
+    NoteGroupCreate,
+    NoteGroupRead,
+    NoteGroupUpdate,
     NoteRead,
     NoteRevisionRead,
     NoteUpdate,
@@ -164,7 +167,7 @@ SAFE_CORS_ORIGINS = (
     "ionic://localhost",
 )
 
-app = FastAPI(title="事件管家 API", version="0.0.51")
+app = FastAPI(title="事件管家 API", version="0.0.52")
 
 app.add_middleware(
     CORSMiddleware,
@@ -3269,9 +3272,15 @@ def bootstrap(session: SessionDep, user: CurrentUser) -> BootstrapRead:
         .where(Holiday.user_id == user.id, Holiday.deleted_at == None)  # noqa: E711
         .order_by(col(Holiday.month), col(Holiday.day), col(Holiday.name))
     ).all()
+    note_groups = session.exec(
+        select(NoteGroup)
+        .where(NoteGroup.user_id == user.id)
+        .order_by(col(NoteGroup.sort_order), col(NoteGroup.created_at), col(NoteGroup.id))
+    ).all()
     return BootstrapRead(
         events=_read_events_with_sources(events, session),
         tags=[read_tag(tag) for tag in tags],
+        note_groups=[_note_group_read(item) for item in note_groups],
         models=[read_profile(profile) for profile in profiles],
         birthdays=[_birthday_read(item) for item in birthdays],
         anniversaries=[_anniversary_read(item) for item in anniversaries],
@@ -3344,7 +3353,13 @@ def get_sync_snapshot(session: SessionDep, user: CurrentUser) -> SyncSnapshotRea
             )
         ).all()
         card_by_note = {card.note_id: card for card in cards}
+    note_groups = session.exec(
+        select(NoteGroup)
+        .where(NoteGroup.user_id == user.id)
+        .order_by(col(NoteGroup.sort_order), col(NoteGroup.created_at), col(NoteGroup.id))
+    ).all()
     return SyncSnapshotRead(
+        note_groups=[_note_group_read(item).model_dump(mode="json") for item in note_groups],
         events=[_snapshot_event_dict(item, source_types.get(item.source_id or "")) for item in events],
         tags=[
             {
@@ -3407,6 +3422,8 @@ def put_sync_snapshot(
     session.exec(sql_delete(KnowledgeCard).where(KnowledgeCard.user_id == user.id))
     session.exec(sql_delete(NoteRevision).where(NoteRevision.user_id == user.id))
     session.exec(sql_delete(Note).where(Note.user_id == user.id))
+    if payload.note_groups is not None:
+        session.exec(sql_delete(NoteGroup).where(NoteGroup.user_id == user.id))
     session.exec(sql_delete(Event).where(Event.user_id == user.id))
     session.exec(sql_delete(Birthday).where(Birthday.user_id == user.id))
     session.exec(sql_delete(Anniversary).where(Anniversary.user_id == user.id))
@@ -3617,10 +3634,32 @@ def put_sync_snapshot(
     session.flush()
     ensure_builtin_holidays(session, user)
     session.flush()
+    group_ids: set[str] = set()
+    if payload.note_groups is not None:
+        for idx, item in enumerate(payload.note_groups):
+            if not item.get("id") or not str(item.get("name") or "").strip():
+                continue
+            group_id = str(item["id"])[:64]
+            group_ids.add(group_id)
+            session.add(NoteGroup(
+                id=group_id,
+                user_id=user.id,
+                name=str(item["name"]).strip()[:60],
+                color=str(item.get("color") or "#3b82f6")[:16],
+                sort_order=int(item.get("sort_order") if item.get("sort_order") is not None else idx),
+                created_at=_parse_snapshot_datetime(item.get("created_at")) or utc_now(),
+                updated_at=_parse_snapshot_datetime(item.get("updated_at")) or utc_now(),
+            ))
+    else:
+        existing_groups = session.exec(select(NoteGroup).where(NoteGroup.user_id == user.id)).all()
+        group_ids = {item.id for item in existing_groups}
+    session.flush()
     for item in payload.notes:
         if not item.get("id"):
             continue
         content_html = sanitize_note_html(str(item.get("content_html") or ""))
+        raw_group_id = str(item.get("group_id"))[:64] if item.get("group_id") else None
+        group_id = raw_group_id if raw_group_id in group_ids else None
         linked_event_id = (
             str(item["linked_event_id"])[:64]
             if item.get("linked_event_id") and str(item["linked_event_id"])[:64] in event_ids
@@ -3633,6 +3672,7 @@ def put_sync_snapshot(
             content_html=content_html,
             plain_text=plain_text_from_html(content_html) or str(item.get("plain_text") or "")[:1_000_000],
             tags_json=dumps_json(item.get("tags") or []),
+            group_id=group_id,
             linked_event_id=linked_event_id,
             pinned=bool(item.get("pinned")),
             knowledge_enabled=bool(item.get("knowledge_enabled", True)),
@@ -4152,6 +4192,116 @@ def restore_holiday(holiday_id: str, session: SessionDep, user: CurrentUser) -> 
     return _holiday_read(item)
 
 
+def _note_group_read(item: NoteGroup) -> NoteGroupRead:
+    return NoteGroupRead(
+        id=item.id,
+        name=item.name,
+        color=item.color or "#3b82f6",
+        sort_order=item.sort_order or 0,
+        created_at=ensure_aware(item.created_at),
+        updated_at=ensure_aware(item.updated_at),
+    )
+
+
+def _validate_note_group(session: Session, user_id: str, group_id: Optional[str]) -> Optional[str]:
+    if not group_id:
+        return None
+    item = session.get(NoteGroup, group_id)
+    if not item or item.user_id != user_id:
+        return None
+    return item.id
+
+
+def _require_note_group(session: Session, user_id: str, group_id: str) -> NoteGroup:
+    item = session.get(NoteGroup, group_id)
+    if not item or item.user_id != user_id:
+        raise HTTPException(status_code=404, detail="分组不存在")
+    return item
+
+
+@app.get("/note-groups", response_model=list[NoteGroupRead])
+def list_note_groups(session: SessionDep, user: CurrentUser) -> list[NoteGroupRead]:
+    items = session.exec(
+        select(NoteGroup)
+        .where(NoteGroup.user_id == user.id)
+        .order_by(col(NoteGroup.sort_order), col(NoteGroup.created_at), col(NoteGroup.id))
+    ).all()
+    counts: dict[str, int] = {}
+    for note in session.exec(select(Note).where(Note.user_id == user.id, Note.deleted_at == None)).all():  # noqa: E711
+        if note.group_id:
+            counts[note.group_id] = counts.get(note.group_id, 0) + 1
+    return [
+        NoteGroupRead(**_note_group_read(item).model_dump(exclude={"note_count"}), note_count=counts.get(item.id, 0))
+        for item in items
+    ]
+
+
+@app.post("/note-groups", response_model=NoteGroupRead)
+def create_note_group(payload: NoteGroupCreate, session: SessionDep, user: CurrentUser) -> NoteGroupRead:
+    name = payload.name.strip()[:60]
+    if not name:
+        raise HTTPException(status_code=422, detail="请填写分组名称")
+    existing = session.exec(select(NoteGroup).where(NoteGroup.user_id == user.id)).all()
+    if payload.id:
+        for item in existing:
+            if item.id == payload.id:
+                return _note_group_read(item)
+    duplicate = next((item for item in existing if item.name == name), None)
+    if duplicate:
+        return _note_group_read(duplicate)
+    sort_order = max((item.sort_order or 0 for item in existing), default=-1) + 1
+    item = NoteGroup(
+        id=payload.id or None,
+        user_id=user.id,
+        name=name,
+        color=(payload.color or "#3b82f6")[:16],
+        sort_order=sort_order,
+    ) if payload.id else NoteGroup(
+        user_id=user.id,
+        name=name,
+        color=(payload.color or "#3b82f6")[:16],
+        sort_order=sort_order,
+    )
+    session.add(item)
+    session.commit()
+    session.refresh(item)
+    return _note_group_read(item)
+
+
+@app.patch("/note-groups/{group_id}", response_model=NoteGroupRead)
+def update_note_group(group_id: str, payload: NoteGroupUpdate, session: SessionDep, user: CurrentUser) -> NoteGroupRead:
+    item = _require_note_group(session, user.id, group_id)
+    data = payload.model_dump(exclude_unset=True)
+    if "name" in data:
+        name = str(data["name"] or "").strip()[:60]
+        if not name:
+            raise HTTPException(status_code=422, detail="分组名称不能为空")
+        item.name = name
+    if "color" in data and data["color"]:
+        item.color = str(data["color"])[:16]
+    if "sort_order" in data and data["sort_order"] is not None:
+        item.sort_order = int(data["sort_order"])
+    item.updated_at = utc_now()
+    session.add(item)
+    session.commit()
+    session.refresh(item)
+    return _note_group_read(item)
+
+
+@app.delete("/note-groups/{group_id}")
+def delete_note_group(group_id: str, session: SessionDep, user: CurrentUser) -> dict[str, str]:
+    item = _require_note_group(session, user.id, group_id)
+    notes = session.exec(select(Note).where(Note.user_id == user.id, Note.group_id == group_id)).all()
+    now = utc_now()
+    for note in notes:
+        note.group_id = None
+        note.updated_at = now
+        session.add(note)
+    session.delete(item)
+    session.commit()
+    return {"status": "deleted"}
+
+
 @app.post("/notes", response_model=NoteRead)
 def create_note(
     payload: NoteCreate,
@@ -4174,6 +4324,7 @@ def create_note(
         content_html=content_html,
         plain_text=plain_text_from_html(content_html) or payload.plain_text.strip()[:1_000_000],
         tags_json=dumps_json(_clean_note_tags(payload.tags)),
+        group_id=_validate_note_group(session, user.id, payload.group_id),
         linked_event_id=payload.linked_event_id,
         pinned=payload.pinned,
         knowledge_enabled=payload.knowledge_enabled,
@@ -4209,6 +4360,8 @@ def update_note(
         _validate_note_event_link(session, user.id, data["linked_event_id"])
     if "tags" in data:
         data["tags_json"] = dumps_json(_clean_note_tags(data.pop("tags")))
+    if "group_id" in data:
+        data["group_id"] = _validate_note_group(session, user.id, data["group_id"])
     if "title" in data:
         data["title"] = str(data["title"] or "").strip()[:200] or "未命名笔记"
     if "content_html" in data:
@@ -5381,5 +5534,6 @@ def web_app_fallback(path_name: str) -> FileResponse:
     if not web_index.exists():
         raise HTTPException(status_code=404, detail="Web app not bundled")
     return FileResponse(web_index)
+
 
 

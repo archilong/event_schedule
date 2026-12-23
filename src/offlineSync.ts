@@ -1,6 +1,7 @@
 import type {
   EventItem,
   ModelProfile,
+  NoteGroup,
   NoteItem,
   Stats,
   SyncSnapshot,
@@ -28,6 +29,7 @@ export interface LocalWorkspace {
   holidays: HolidayItem[];
   stats: Stats | null;
   notes: NoteItem[];
+  noteGroups?: NoteGroup[];
   notesLoaded: boolean;
   preferences?: Record<string, unknown>;
   butler?: Record<string, unknown>;
@@ -43,6 +45,9 @@ export type LocalMutation =
   | { kind: "note.create"; entity: NoteItem }
   | { kind: "note.update"; id: string; patch: Partial<NoteItem> }
   | { kind: "note.delete"; id: string }
+  | { kind: "noteGroup.create"; entity: NoteGroup }
+  | { kind: "noteGroup.update"; id: string; patch: Partial<NoteGroup> }
+  | { kind: "noteGroup.delete"; id: string }
   | { kind: "birthday.create"; entity: BirthdayItem }
   | { kind: "birthday.update"; id: string; patch: Partial<BirthdayItem> }
   | { kind: "birthday.delete"; id: string }
@@ -168,6 +173,7 @@ export function createEmptyWorkspace(): LocalWorkspace {
     holidays: [],
     stats: null,
     notes: [],
+    noteGroups: [],
     notesLoaded: false,
     preferences: {},
     butler: {},
@@ -188,6 +194,7 @@ function normalizeWorkspace(value: Partial<LocalWorkspace> | null | undefined): 
     holidays: Array.isArray(value.holidays) ? value.holidays : [],
     stats: value.stats ?? null,
     notes: Array.isArray(value.notes) ? value.notes : [],
+    noteGroups: Array.isArray(value.noteGroups) ? value.noteGroups : [],
     notesLoaded: Boolean(value.notesLoaded),
     preferences: value.preferences && typeof value.preferences === "object" ? value.preferences : {},
     butler: value.butler && typeof value.butler === "object" ? value.butler : {},
@@ -307,6 +314,7 @@ export function mergeServerWorkspaceData(
     events?: EventItem[];
     tags?: Tag[];
     notes?: NoteItem[];
+    noteGroups?: NoteGroup[];
     birthdays?: BirthdayItem[];
     anniversaries?: AnniversaryItem[];
     holidays?: HolidayItem[];
@@ -336,6 +344,13 @@ export function mergeServerWorkspaceData(
           || mutation.kind === "note.update"
           || mutation.kind === "note.delete")
         .map((mutation) => mutation.kind === "note.create" ? mutation.entity.id : mutation.id),
+    );
+    const pendingNoteGroupIds = new Set(
+      currentMeta.queue
+        .map((entry) => entry.mutation)
+        .filter((mutation): mutation is Extract<LocalMutation, { kind: "noteGroup.create" | "noteGroup.update" | "noteGroup.delete" }> =>
+          mutation.kind === "noteGroup.create" || mutation.kind === "noteGroup.update" || mutation.kind === "noteGroup.delete")
+        .map((mutation) => mutation.kind === "noteGroup.create" ? mutation.entity.id : mutation.id),
     );
     const pendingPreference = currentMeta.queue.some((entry) => entry.mutation.kind === "preference.update");
     const pendingBirthdayIds = new Set(
@@ -388,6 +403,7 @@ export function mergeServerWorkspaceData(
       events: [...current.events],
       tags: [...current.tags],
       notes: [...current.notes],
+      noteGroups: [...(current.noteGroups ?? [])],
       birthdays: [...current.birthdays],
       anniversaries: [...current.anniversaries],
       holidays: [...(current.holidays ?? [])],
@@ -411,6 +427,12 @@ export function mergeServerWorkspaceData(
         ...remoteTags,
         ...current.tags.filter((tag) => !pendingTagIds.has(tag.id) && !remoteTags.some((incoming) => incoming.id === tag.id)),
       ]);
+    }
+    if (patch.noteGroups) {
+      next.noteGroups = [
+        ...patch.noteGroups.filter((group) => !pendingNoteGroupIds.has(group.id)),
+        ...(next.noteGroups ?? []).filter((group) => pendingNoteGroupIds.has(group.id) && !patch.noteGroups!.some((incoming) => incoming.id === group.id)),
+      ].sort((left, right) => (left.sort_order ?? 0) - (right.sort_order ?? 0));
     }
     if (patch.notes?.length) {
       next.notes = upsert(next.notes, patch.notes.filter((note) => !pendingNoteIds.has(note.id)));
@@ -513,6 +535,16 @@ export function applyMutationToWorkspace(workspace: LocalWorkspace, mutation: Lo
     case "note.delete":
       next.notes = workspace.notes.filter((item) => item.id !== mutation.id);
       next.notesLoaded = true;
+      break;
+    case "noteGroup.create":
+      next.noteGroups = upsert(workspace.noteGroups ?? [], mutation.entity).sort((left, right) => (left.sort_order ?? 0) - (right.sort_order ?? 0));
+      break;
+    case "noteGroup.update":
+      next.noteGroups = (workspace.noteGroups ?? []).map((item) => item.id === mutation.id ? { ...item, ...mutation.patch } : item);
+      break;
+    case "noteGroup.delete":
+      next.noteGroups = (workspace.noteGroups ?? []).filter((item) => item.id !== mutation.id);
+      next.notes = workspace.notes.map((item) => item.group_id === mutation.id ? { ...item, group_id: null } : item);
       break;
     case "birthday.create":
       next.birthdays = upsert(workspace.birthdays, mutation.entity);
@@ -725,6 +757,7 @@ function comparableNote(note: NoteItem) {
     title: note.title,
     content_html: note.content_html || "",
     tags: Array.isArray(note.tags) ? note.tags : [],
+    group_id: note.group_id ?? null,
     linked_event_id: note.linked_event_id ?? null,
     pinned: Boolean(note.pinned),
     knowledge_enabled: note.knowledge_enabled !== false,
@@ -743,6 +776,7 @@ function comparableSnapshot(snapshot: SyncSnapshot) {
       tag_id: event.tag_id && tagIds.has(event.tag_id) ? event.tag_id : null,
       source_id: event.source_id ?? null,
     }))),
+    note_groups: sortById((snapshot.note_groups ?? []).map((group) => ({ id: group.id, name: group.name, color: group.color, sort_order: group.sort_order ?? 0 }))),
     tags: sortById(snapshot.tags.map(comparableTag)),
     birthdays: sortById((snapshot.birthdays ?? []).map(comparableBirthday)),
     anniversaries: sortById((snapshot.anniversaries ?? []).map(comparableAnniversary)),
@@ -763,10 +797,14 @@ export function toSyncSnapshot(workspace: LocalWorkspace): SyncSnapshot {
   return {
     events: workspace.events,
     tags: workspace.tags,
+    note_groups: workspace.noteGroups ?? [],
     birthdays: workspace.birthdays ?? [],
     anniversaries: workspace.anniversaries ?? [],
     holidays: workspace.holidays ?? [],
-    notes: workspace.notes,
+    notes: workspace.notes.map((note) => {
+      const groupIds = new Set((workspace.noteGroups ?? []).map((g) => g.id));
+      return { ...note, group_id: note.group_id && groupIds.has(note.group_id) ? note.group_id : null };
+    }),
     preferences: {
       knowledge_auto_refine: workspace.preferences?.knowledge_auto_refine !== false,
       holiday_reminder_enabled: workspace.preferences?.holiday_reminder_enabled !== false,
@@ -792,7 +830,7 @@ export function localSnapshotContentFingerprint(snapshot: SyncSnapshot, baseline
   }
   const keys = baselineShape
     ? Object.keys(baselineShape)
-    : ["events", "tags", "birthdays", "anniversaries", "notes", "preferences"];
+    : ["events", "tags", "birthdays", "anniversaries", "note_groups", "notes", "preferences"];
   const projected: Record<string, unknown> = {};
   for (const key of keys) {
     if (key === "holidays") continue;
@@ -849,6 +887,7 @@ export function workspaceFromRemote(
     updatedAt: Date.now(),
     events: remote.events,
     tags: sortTags(remote.tags),
+    noteGroups: remote.note_groups ?? [],
     birthdays: remote.birthdays ?? [],
     anniversaries: remote.anniversaries ?? [],
     holidays: remote.holidays ?? [],

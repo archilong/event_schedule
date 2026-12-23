@@ -15,6 +15,9 @@ import {
   Edit3,
   FilePlus2,
   FileText,
+  FolderInput,
+  FolderPlus,
+  FolderCog,
   Heading2,
   Heart,
   ImagePlus,
@@ -54,6 +57,7 @@ import type {
   KnowledgeCard,
   KnowledgeOverview,
   KnowledgeSearchHit,
+  NoteGroup,
   NoteItem,
   NoteRevision,
 } from "../types";
@@ -110,6 +114,7 @@ function SwipeActionCard({
   onOpenChange,
   onEdit,
   onDelete,
+  onMove,
   onView,
   className,
   children,
@@ -119,12 +124,13 @@ function SwipeActionCard({
   onOpenChange: (id: string | null) => void;
   onEdit: () => void;
   onDelete: () => void;
+  onMove?: () => void;
   onView: () => void;
   className: string;
   children: ReactNode;
 }) {
   const open = openId === id;
-  const ACTION_WIDTH = 126;
+  const ACTION_WIDTH = onMove ? 186 : 126;
   const startRef = useRef<{ x: number; y: number; baseOffset: number; pointerId: number; horizontal: boolean | null } | null>(null);
   const draggingRef = useRef(false);
   const offsetRef = useRef(0);
@@ -198,7 +204,8 @@ function SwipeActionCard({
       style={{ "--swipe-offset": `${visualOffset}px` } as CSSProperties}
       data-dragging={isDragging ? "true" : "false"}
     >
-      <div className="swipe-action-buttons" aria-hidden={!open}>
+      <div className={`swipe-action-buttons${onMove ? " has-move" : ""}`} aria-hidden={!open}>
+        {onMove && <button type="button" className="swipe-move-button" disabled={!open} onClick={() => { onOpenChange(null); onMove(); }}>移动</button>}
         <button type="button" className="swipe-edit-button" disabled={!open} onClick={() => { onOpenChange(null); onEdit(); }}>编辑</button>
         <button type="button" className="swipe-delete-button" disabled={!open} onClick={() => { onOpenChange(null); onDelete(); }}>删除</button>
       </div>
@@ -331,6 +338,15 @@ export function NotesModule({
   const [editorOpen, setEditorOpen] = useState(false);
   const editorReturnModeRef = useRef<"notes" | "knowledge">("notes");
   const [notes, setNotes] = useState<NoteItem[]>([]);
+  const [noteGroups, setNoteGroups] = useState<NoteGroup[]>([]);
+  const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
+  const [groupManageOpen, setGroupManageOpen] = useState(false);
+  const [groupNameDraft, setGroupNameDraft] = useState("");
+  const [groupColorDraft, setGroupColorDraft] = useState("#3b82f6");
+  const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
+  const [groupSubmitting, setGroupSubmitting] = useState(false);
+  const [moveTargetNote, setMoveTargetNote] = useState<NoteItem | null>(null);
+  const [moveNewGroupName, setMoveNewGroupName] = useState("");
   const [birthdays, setBirthdays] = useState<BirthdayItem[]>([]);
   const [anniversaries, setAnniversaries] = useState<AnniversaryItem[]>([]);
   const [holidays, setHolidays] = useState<HolidayItem[]>([]);
@@ -381,6 +397,7 @@ export function NotesModule({
   const [contentHtml, setContentHtml] = useState("");
   const [tagsText, setTagsText] = useState("");
   const [pinned, setPinned] = useState(false);
+  const [editorGroupId, setEditorGroupId] = useState<string | null>(null);
   const [knowledgeEnabled, setKnowledgeEnabled] = useState(true);
   const [dirty, setDirty] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -438,6 +455,7 @@ export function NotesModule({
     title: "",
     contentHtml: "",
     tagsText: "",
+    groupId: null as string | null,
     pinned: false,
     knowledgeEnabled: true,
   });
@@ -446,6 +464,7 @@ export function NotesModule({
     title,
     contentHtml,
     tagsText,
+    groupId: editorGroupId,
     pinned,
     knowledgeEnabled,
   };
@@ -455,12 +474,22 @@ export function NotesModule({
     () => notes.find((note) => note.id === selectedId) ?? null,
     [notes, selectedId],
   );
+  const groupMap = useMemo(() => new Map(noteGroups.map((group) => [group.id, group])), [noteGroups]);
+  const ungroupedNotesCount = useMemo(
+    () => notes.filter((note) => !note.group_id || !groupMap.has(note.group_id)).length,
+    [notes, groupMap],
+  );
   const visibleNotes = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
-    if (!query) return notes;
-    return notes.filter((note) =>
+    const inGroup = notes.filter((note) => {
+      if (selectedGroupId === null) return true;
+      if (selectedGroupId === "ungrouped") return !note.group_id || !groupMap.has(note.group_id);
+      return note.group_id === selectedGroupId;
+    });
+    if (!query) return inGroup;
+    return inGroup.filter((note) =>
       `${note.title} ${note.plain_text} ${note.tags.join(" ")}`.toLowerCase().includes(query));
-  }, [notes, searchQuery]);
+  }, [notes, searchQuery, selectedGroupId, groupMap]);
   const sortedBirthdays = useMemo(
     () => [...birthdays].sort((left, right) => {
       const leftDays = daysUntilBirthday(left) ?? Number.MAX_SAFE_INTEGER;
@@ -1005,6 +1034,7 @@ export function NotesModule({
     setTitle(note?.title ?? "");
     setContentHtml(note?.content_html ?? "");
     setTagsText(note?.tags?.join("，") ?? "");
+    setEditorGroupId(note?.group_id ?? null);
     setPinned(Boolean(note?.pinned));
     setKnowledgeEnabled(note?.knowledge_enabled ?? true);
     setDirty(false);
@@ -1087,6 +1117,7 @@ export function NotesModule({
         title: snapshot.title.trim() || "未命名笔记",
         content_html: snapshot.contentHtml,
         tags,
+        group_id: snapshot.groupId,
         pinned: snapshot.pinned,
         knowledge_enabled: snapshot.knowledgeEnabled,
       });
@@ -1095,6 +1126,7 @@ export function NotesModule({
         activeRef.current.id === snapshot.id
         && activeRef.current.title === snapshot.title
         && activeRef.current.tagsText === snapshot.tagsText
+        && activeRef.current.groupId === snapshot.groupId
         && activeRef.current.pinned === snapshot.pinned
         && activeRef.current.knowledgeEnabled === snapshot.knowledgeEnabled
         && (editorRef.current ? toStoredAssetUrls(serializeEditorHtml(editorRef.current)) : snapshot.contentHtml) === snapshot.contentHtml
@@ -1128,8 +1160,15 @@ export function NotesModule({
     if (dirtyRef.current) return;
     if (!background) setLoading(true);
     try {
-      const result = await api.notes();
+      const [result, serverGroups] = await Promise.all([
+        api.notes(),
+        api.noteGroups().catch(() => null),
+      ]);
       await api.mergeNotesToLocal(result);
+      if (serverGroups) {
+        await api.mergeNoteGroupsToLocal(serverGroups);
+        setNoteGroups(serverGroups);
+      }
       const localResult = getCachedLocalWorkspace(accountId)?.notes ?? result;
       onNotesSynced?.(localResult);
       applyNotesFromLocal(localResult, preferredId);
@@ -1159,8 +1198,15 @@ export function NotesModule({
   const refreshListOnly = async () => {
     if (dirtyRef.current) return;
     try {
-      const result = await api.notes();
+      const [result, serverGroups] = await Promise.all([
+        api.notes(),
+        api.noteGroups().catch(() => null),
+      ]);
       await api.mergeNotesToLocal(result);
+      if (serverGroups) {
+        await api.mergeNoteGroupsToLocal(serverGroups);
+        setNoteGroups(serverGroups);
+      }
       const localResult = getCachedLocalWorkspace(accountId)?.notes ?? result;
       onNotesSynced?.(localResult);
       applyNotesFromLocal(localResult);
@@ -1179,6 +1225,7 @@ export function NotesModule({
       cacheReadyRef.current = true;
       if (cached) {
         setNotes(cached.notes);
+        setNoteGroups(cached.noteGroups ?? []);
         setBirthdays(cached.birthdays);
         setAnniversaries(cached.anniversaries);
         setHolidays(cached.holidays);
@@ -1208,8 +1255,8 @@ export function NotesModule({
 
   useEffect(() => {
     if (!cacheReady) return;
-    persistCache({ notes });
-  }, [cacheReady, notes, persistCache]);
+    persistCache({ notes, noteGroups });
+  }, [cacheReady, notes, noteGroups, persistCache]);
 
   useEffect(() => {
     if (!cacheReady) return;
@@ -1245,6 +1292,11 @@ export function NotesModule({
       }
       applyNotesFromLocal(localNotes, activeRef.current.id);
     };
+    const syncNoteGroups = () => {
+      const localGroups = getCachedLocalWorkspace(accountId)?.noteGroups;
+      if (localGroups) setNoteGroups(localGroups);
+    };
+    syncNoteGroups();
     const syncBirthdays = () => {
       const localBirthdays = getCachedLocalWorkspace(accountId)?.birthdays;
       if (!localBirthdays) return;
@@ -1265,6 +1317,7 @@ export function NotesModule({
     };
     const unsubscribe = subscribeLocalSync(() => {
       syncNotes();
+      syncNoteGroups();
       syncBirthdays();
       syncAnniversaries();
       syncHolidays();
@@ -2099,6 +2152,121 @@ export function NotesModule({
     imageInputRef.current?.click();
   };
 
+  const loadGroupsOnly = async () => {
+    try {
+      const groups = await api.noteGroups();
+      await api.mergeNoteGroupsToLocal(groups);
+      setNoteGroups(getCachedLocalWorkspace(accountId)?.noteGroups ?? groups);
+    } catch {
+      // Keep cached/local groups.
+    }
+  };
+
+  const refreshLocalNotesAfterGroupChange = () => {
+    const localNotes = getCachedLocalWorkspace(accountId)?.notes;
+    if (localNotes) setNotes(localNotes);
+    const localGroups = getCachedLocalWorkspace(accountId)?.noteGroups;
+    if (localGroups) setNoteGroups(localGroups);
+    onNotesChanged?.();
+  };
+
+  const submitGroupDraft = async () => {
+    const name = groupNameDraft.trim();
+    if (!name) {
+      showMessage("请填写分组名称");
+      return;
+    }
+    setGroupSubmitting(true);
+    try {
+      if (editingGroupId) {
+        await api.updateNoteGroup(editingGroupId, { name, color: groupColorDraft });
+        setNoteGroups((current) => current.map((group) => group.id === editingGroupId ? { ...group, name, color: groupColorDraft } : group));
+        showMessage("分组已更新");
+      } else {
+        const created = await api.createNoteGroup({ name, color: groupColorDraft });
+        setNoteGroups((current) => current.some((item) => item.id === created.id) ? current : [...current, created]);
+        showMessage("分组已创建");
+      }
+      setGroupNameDraft("");
+      setGroupColorDraft("#3b82f6");
+      setEditingGroupId(null);
+      await loadGroupsOnly();
+    } catch (error) {
+      showMessage(error instanceof Error ? error.message : "分组保存失败");
+    } finally {
+      setGroupSubmitting(false);
+    }
+  };
+
+  const removeGroup = (group: NoteGroup) => {
+    setGroupManageOpen(false);
+    setEditingGroupId(null);
+    setDialog({
+      title: "删除分组",
+      message: `确定删除分组「${group.name}」吗？分组内的笔记不会被删除，会自动移回未分组。`,
+      confirmLabel: "删除分组",
+      tone: "danger",
+      onConfirm: async () => {
+        await api.deleteNoteGroup(group.id);
+        const nextGroups = noteGroups.filter((item) => item.id !== group.id);
+        setNoteGroups(nextGroups);
+        setNotes((current) => current.map((note) => note.group_id === group.id ? { ...note, group_id: null } : note));
+        if (selectedGroupId === group.id) setSelectedGroupId("ungrouped");
+        refreshLocalNotesAfterGroupChange();
+        await loadGroupsOnly();
+        showMessage("分组已删除，组内笔记已移回未分组");
+      },
+    });
+  };
+
+  const moveNoteToGroup = async (note: NoteItem, targetGroupId: string | null) => {
+    const resolvedGroup = targetGroupId && groupMap.has(targetGroupId) ? targetGroupId : null;
+    const optimistic = { ...note, group_id: resolvedGroup, updated_at: new Date().toISOString() };
+    setNotes((current) => current.map((item) => item.id === note.id ? optimistic : item));
+    if (activeRef.current.id === note.id) {
+      setEditorGroupId(resolvedGroup);
+      activeRef.current.groupId = resolvedGroup;
+    }
+    setMoveTargetNote(null);
+    try {
+      const saved = await api.updateNote(note.id, { group_id: resolvedGroup });
+      setNotes((current) => current.map((item) => item.id === note.id ? { ...item, ...saved } : item));
+      await loadGroupsOnly();
+      onNotesChanged?.();
+      showMessage(resolvedGroup ? `已移动到「${groupMap.get(resolvedGroup)?.name ?? "分组"}」` : "已移回未分组");
+    } catch (error) {
+      setNotes((current) => current.map((item) => item.id === note.id ? note : item));
+      showMessage(error instanceof Error ? error.message : "移动分组失败");
+    }
+  };
+
+  const moveNoteToNewGroup = async () => {
+    const note = moveTargetNote;
+    const name = moveNewGroupName.trim();
+    if (!note || !name) return;
+    try {
+      const created = await api.createNoteGroup({ name, color: "#3b82f6" });
+      setMoveNewGroupName("");
+      await loadGroupsOnly();
+      await moveNoteToGroup(note, created.id);
+    } catch (error) {
+      showMessage(error instanceof Error ? error.message : "新建并移动失败");
+    }
+  };
+
+  useEffect(() => {
+    if (!moveTargetNote && !groupManageOpen) return undefined;
+    const onBack = (event: Event) => {
+      if (dialog) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (moveTargetNote) setMoveTargetNote(null);
+      else setGroupManageOpen(false);
+    };
+    window.addEventListener("event-schedule-app-back", onBack, true);
+    return () => window.removeEventListener("event-schedule-app-back", onBack, true);
+  }, [dialog, groupManageOpen, moveTargetNote]);
+
   const activePrompt = () => {
     if (!selectedId) return "";
     return `请基于当前笔记《${title || "未命名笔记"}》（note_id: ${selectedId}）`;
@@ -2120,6 +2288,28 @@ export function NotesModule({
             </button>
             <div className="note-editor-status" aria-live="polite">
               {aiBusy ? <><Loader2 className="spin" size={13} /> AI 修改中</> : saving ? <><Loader2 className="spin" size={13} /> 保存中</> : dirty ? "未保存" : "已保存"}
+            </div>
+            <div className="note-header-undo-group" role="group" aria-label="撤销与重做">
+              <button
+                type="button"
+                className="note-header-icon-button"
+                onPointerDown={(event) => event.preventDefault()}
+                onClick={() => handleUndoRedo("undo")}
+                title="撤销"
+                aria-label="撤销"
+              >
+                <Undo2 size={18} />
+              </button>
+              <button
+                type="button"
+                className="note-header-icon-button"
+                onPointerDown={(event) => event.preventDefault()}
+                onClick={() => handleUndoRedo("redo")}
+                title="重做 / 反撤销"
+                aria-label="重做"
+              >
+                <Redo2 size={18} />
+              </button>
             </div>
             <button className="note-save-header-button" onClick={() => void saveAndReturn()} disabled={saving || aiBusy}>
               保存
@@ -2272,9 +2462,7 @@ export function NotesModule({
               <button type="button" className="note-toolbar-icon" onPointerDown={handleToolbarPointerDown} onClick={() => runEditorCommand("justifyLeft")} title="左对齐" aria-label="左对齐"><AlignLeft size={19} /></button>
               <button type="button" className="note-toolbar-icon" onPointerDown={handleToolbarPointerDown} onClick={() => runEditorCommand("justifyCenter")} title="居中对齐" aria-label="居中对齐"><AlignCenter size={19} /></button>
               <button type="button" className="note-toolbar-icon" onPointerDown={handleToolbarPointerDown} onClick={() => runEditorCommand("removeFormat")} title="清除格式" aria-label="清除格式"><RemoveFormatting size={19} /></button>
-              <span className="note-toolbar-divider" aria-hidden="true" />
-              <button type="button" className="note-toolbar-icon" onPointerDown={handleToolbarPointerDown} onClick={() => handleUndoRedo("undo")} title="撤销" aria-label="撤销"><Undo2 size={19} /></button>
-              <button type="button" className="note-toolbar-icon" onPointerDown={handleToolbarPointerDown} onClick={() => handleUndoRedo("redo")} title="重做" aria-label="重做"><Redo2 size={19} /></button>
+
             </div>
             <button
               type="button"
@@ -2391,6 +2579,20 @@ export function NotesModule({
                   <button type="button" className="note-icon-close" onClick={() => setSettingsOpen(false)} aria-label="关闭笔记设置"><X size={18} /></button>
                 </div>
                 <div className="note-settings-group">
+                  <label className="note-settings-field">
+                    <span>所属分组</span>
+                    <select
+                      value={editorGroupId ?? ""}
+                      disabled={aiBusy}
+                      onChange={(event) => {
+                        setEditorGroupId(event.target.value || null);
+                        markDirty();
+                      }}
+                    >
+                      <option value="">未分组</option>
+                      {noteGroups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
+                    </select>
+                  </label>
                   <label className="note-settings-field">
                     <span>标签</span>
                     <input
@@ -2518,6 +2720,51 @@ export function NotesModule({
                 placeholder="搜索记录"
               />
             </label>
+            <div className="notes-group-bar" role="group" aria-label="笔记分组">
+              <div className="notes-group-chips">
+                <button
+                  type="button"
+                  className={selectedGroupId === null ? "notes-group-chip active" : "notes-group-chip"}
+                  onClick={() => setSelectedGroupId(null)}
+                >
+                  全部 <span>{notes.length}</span>
+                </button>
+                <button
+                  type="button"
+                  className={selectedGroupId === "ungrouped" ? "notes-group-chip active" : "notes-group-chip"}
+                  onClick={() => setSelectedGroupId("ungrouped")}
+                >
+                  未分组 <span>{ungroupedNotesCount}</span>
+                </button>
+                {noteGroups.map((group) => {
+                  const count = notes.filter((note) => note.group_id === group.id).length;
+                  return (
+                    <button
+                      type="button"
+                      key={group.id}
+                      className={selectedGroupId === group.id ? "notes-group-chip active" : "notes-group-chip"}
+                      onClick={() => setSelectedGroupId(group.id)}
+                    >
+                      <i style={{ backgroundColor: group.color }} /> {group.name} <span>{count}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <button
+                type="button"
+                className="notes-group-manage-button"
+                onClick={() => {
+                  setGroupManageOpen(true);
+                  setEditingGroupId(null);
+                  setGroupNameDraft("");
+                  void loadGroupsOnly();
+                }}
+                aria-label="新建和管理分组"
+                title="分组管理"
+              >
+                <FolderCog size={17} />
+              </button>
+            </div>
             <div className="notes-card-grid">
               {loading ? (
                 <div className="notes-empty"><Loader2 className="spin" size={18} /> 正在加载记录</div>
@@ -2533,6 +2780,7 @@ export function NotesModule({
                   openId={openSwipeId}
                   onOpenChange={setOpenSwipeId}
                   onEdit={() => void openNoteEditor(note)}
+                  onMove={() => { setMoveTargetNote(note); setMoveNewGroupName(""); }}
                   onDelete={() => {
                     setOpenSwipeId(null);
                     setSelectedId(note.id);
@@ -2559,6 +2807,12 @@ export function NotesModule({
                     <strong>{note.title || "未命名笔记"}</strong>
                   </div>
                   <p>{note.plain_text.slice(0, 160) || "空白记录"}</p>
+                  {note.group_id && groupMap.get(note.group_id) ? (
+                    <div className="notes-card-group-tag">
+                      <i style={{ backgroundColor: groupMap.get(note.group_id)!.color }} />
+                      {groupMap.get(note.group_id)!.name}
+                    </div>
+                  ) : null}
                   <div className="notes-record-card-meta">
                     <span>{formatNoteTime(note.updated_at)}</span>
                     <span className={`knowledge-dot ${note.knowledge_status}`}>
@@ -3386,6 +3640,115 @@ export function NotesModule({
           </aside>
         </div>
       )}
+      {groupManageOpen && createPortal(
+        <div className="app-dialog-layer note-group-modal-layer" role="presentation" onClick={() => { if (!groupSubmitting) setGroupManageOpen(false); }}>
+          <section className="note-group-sheet" role="dialog" aria-modal="true" aria-label="分组管理" onClick={(event) => event.stopPropagation()}>
+            <div className="note-group-sheet-head">
+              <div>
+                <strong><FolderCog size={18} /> 分组管理</strong>
+                <span>分组内的笔记删除分组后会自动回到未分组</span>
+              </div>
+              <button type="button" className="note-icon-close" onClick={() => setGroupManageOpen(false)} aria-label="关闭分组管理"><X size={18} /></button>
+            </div>
+
+            <div className="note-group-create-box">
+              <input
+                value={groupNameDraft}
+                onChange={(event) => setGroupNameDraft(event.target.value)}
+                placeholder={editingGroupId ? "修改分组名称" : "输入新分组名称"}
+                maxLength={60}
+                onKeyDown={(event) => { if (event.key === "Enter") void submitGroupDraft(); }}
+              />
+              <div className="note-group-color-row" aria-label="分组颜色">
+                {["#3b82f6", "#8b5cf6", "#ec4899", "#f59e0b", "#10b981", "#06b6d4"].map((color) => (
+                  <button
+                    type="button"
+                    key={color}
+                    className={groupColorDraft === color ? "active" : ""}
+                    style={{ backgroundColor: color }}
+                    onClick={() => setGroupColorDraft(color)}
+                    aria-label={`选择颜色 ${color}`}
+                  />
+                ))}
+              </div>
+              <div className="note-group-create-actions">
+                {editingGroupId && <button type="button" className="app-dialog-secondary" onClick={() => { setEditingGroupId(null); setGroupNameDraft(""); }}>取消修改</button>}
+                <button type="button" className="app-dialog-primary" disabled={groupSubmitting || !groupNameDraft.trim()} onClick={() => void submitGroupDraft()}>
+                  {editingGroupId ? "保存修改" : "新建分组"}
+                </button>
+              </div>
+            </div>
+
+            <div className="note-group-list">
+              {noteGroups.length === 0 ? (
+                <div className="note-group-empty">还没有分组，新建一个分组来整理记录吧</div>
+              ) : noteGroups.map((group) => {
+                const count = notes.filter((note) => note.group_id === group.id).length;
+                return (
+                  <div className="note-group-item" key={group.id}>
+                    <span className="note-group-item-dot" style={{ backgroundColor: group.color }} />
+                    <div className="note-group-item-text">
+                      <strong>{group.name}</strong>
+                      <span>{count} 篇记录</span>
+                    </div>
+                    <button type="button" className="note-group-item-btn" onClick={() => { setEditingGroupId(group.id); setGroupNameDraft(group.name); setGroupColorDraft(group.color || "#3b82f6"); }}>编辑</button>
+                    <button type="button" className="note-group-item-btn danger" onClick={() => removeGroup(group)}>删除</button>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        </div>,
+        document.body,
+      )}
+
+      {moveTargetNote && createPortal(
+        <div className="app-dialog-layer note-group-modal-layer" role="presentation" onClick={() => setMoveTargetNote(null)}>
+          <section className="note-group-sheet note-move-sheet" role="dialog" aria-modal="true" aria-label="移动到分组" onClick={(event) => event.stopPropagation()}>
+            <div className="note-group-sheet-head">
+              <div>
+                <strong><FolderInput size={18} /> 移动到分组</strong>
+                <span>当前笔记：{moveTargetNote.title || "未命名笔记"}</span>
+              </div>
+              <button type="button" className="note-icon-close" onClick={() => setMoveTargetNote(null)} aria-label="关闭移动窗口"><X size={18} /></button>
+            </div>
+            <div className="note-move-options">
+              <button
+                type="button"
+                className={`note-move-option ${!moveTargetNote.group_id ? "active" : ""}`}
+                onClick={() => void moveNoteToGroup(moveTargetNote, null)}
+              >
+                <span>未分组</span>
+                {!moveTargetNote.group_id && <Check size={16} />}
+              </button>
+              {noteGroups.map((group) => (
+                <button
+                  type="button"
+                  key={group.id}
+                  className={`note-move-option ${moveTargetNote.group_id === group.id ? "active" : ""}`}
+                  onClick={() => void moveNoteToGroup(moveTargetNote, group.id)}
+                >
+                  <span><i style={{ backgroundColor: group.color }} /> {group.name}</span>
+                  {moveTargetNote.group_id === group.id && <Check size={16} />}
+                </button>
+              ))}
+            </div>
+            <div className="note-move-create-row">
+              <input
+                value={moveNewGroupName}
+                onChange={(event) => setMoveNewGroupName(event.target.value)}
+                placeholder="新建分组并移入…"
+                onKeyDown={(event) => { if (event.key === "Enter") void moveNoteToNewGroup(); }}
+              />
+              <button type="button" className="app-dialog-primary" disabled={!moveNewGroupName.trim()} onClick={() => void moveNoteToNewGroup()}>
+                移入
+              </button>
+            </div>
+          </section>
+        </div>,
+        document.body,
+      )}
+
       <AppDialog request={dialog} onClose={() => setDialog(null)} />
     </section>
   );

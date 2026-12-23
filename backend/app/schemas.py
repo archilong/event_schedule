@@ -347,12 +347,35 @@ class ModelProfileRead(BaseModel):
     updated_at: datetime
 
 
+class NoteGroupCreate(BaseModel):
+    id: Optional[str] = Field(default=None, max_length=64)
+    name: str = Field(min_length=1, max_length=60)
+    color: str = Field(default="#3b82f6", max_length=16)
+
+
+class NoteGroupUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, max_length=60)
+    color: Optional[str] = Field(default=None, max_length=16)
+    sort_order: Optional[int] = None
+
+
+class NoteGroupRead(BaseModel):
+    id: str
+    name: str
+    color: str = "#3b82f6"
+    sort_order: int = 0
+    note_count: int = 0
+    created_at: datetime
+    updated_at: datetime
+
+
 class NoteCreate(BaseModel):
     id: Optional[str] = Field(default=None, max_length=64)
     title: str = Field(default="未命名笔记", max_length=200)
     content_html: str = Field(default="", max_length=2_000_000)
     plain_text: str = Field(default="", max_length=1_000_000)
     tags: list[str] = Field(default_factory=list)
+    group_id: Optional[str] = None
     linked_event_id: Optional[str] = None
     pinned: bool = False
     knowledge_enabled: bool = True
@@ -363,6 +386,7 @@ class NoteUpdate(BaseModel):
     content_html: Optional[str] = Field(default=None, max_length=2_000_000)
     plain_text: Optional[str] = Field(default=None, max_length=1_000_000)
     tags: Optional[list[str]] = None
+    group_id: Optional[str] = None
     linked_event_id: Optional[str] = None
     pinned: Optional[bool] = None
     knowledge_enabled: Optional[bool] = None
@@ -383,6 +407,7 @@ class NoteRead(BaseModel):
     content_html: str
     plain_text: str
     tags: list[str] = Field(default_factory=list)
+    group_id: Optional[str] = None
     linked_event_id: Optional[str] = None
     pinned: bool = False
     knowledge_enabled: bool = True
@@ -766,6 +791,7 @@ class StatsRead(BaseModel):
 class BootstrapRead(BaseModel):
     events: list[EventRead] = Field(default_factory=list)
     tags: list[TagRead] = Field(default_factory=list)
+    note_groups: list[NoteGroupRead] = Field(default_factory=list)
     models: list[ModelProfileRead] = Field(default_factory=list)
     birthdays: list[BirthdayRead] = Field(default_factory=list)
     anniversaries: list[AnniversaryRead] = Field(default_factory=list)
@@ -779,6 +805,7 @@ class SyncSnapshotRead(BaseModel):
     birthdays: list[dict[str, Any]] = Field(default_factory=list)
     anniversaries: list[dict[str, Any]] = Field(default_factory=list)
     holidays: list[dict[str, Any]] = Field(default_factory=list)
+    note_groups: list[dict[str, Any]] = Field(default_factory=list)
     notes: list[dict[str, Any]] = Field(default_factory=list)
     preferences: dict[str, Any] = Field(default_factory=dict)
 
@@ -789,6 +816,7 @@ class SyncSnapshotWrite(BaseModel):
     birthdays: list[dict[str, Any]] = Field(default_factory=list)
     anniversaries: list[dict[str, Any]] = Field(default_factory=list)
     holidays: Optional[list[dict[str, Any]]] = None
+    note_groups: Optional[list[dict[str, Any]]] = None
     notes: list[dict[str, Any]] = Field(default_factory=list)
     preferences: dict[str, Any] = Field(default_factory=dict)
 

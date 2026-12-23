@@ -278,12 +278,23 @@ class Note(SQLModel, table=True):
     content_html: str = Field(default="", sa_column=Column(Text))
     plain_text: str = Field(default="", sa_column=Column(Text))
     tags_json: str = Field(default="[]", sa_column=Column(Text))
+    group_id: Optional[str] = Field(default=None, index=True)
     linked_event_id: Optional[str] = Field(default=None, index=True)
     pinned: bool = Field(default=False, index=True)
     knowledge_enabled: bool = Field(default=True, index=True)
     deleted_at: Optional[datetime] = Field(default=None, index=True)
     created_at: datetime = Field(default_factory=utc_now, index=True)
     updated_at: datetime = Field(default_factory=utc_now, index=True)
+
+
+class NoteGroup(SQLModel, table=True):
+    id: str = Field(default_factory=new_id, primary_key=True)
+    user_id: str = Field(foreign_key="user.id", index=True)
+    name: str = Field(default="未命名分组", max_length=60)
+    color: str = Field(default="#3b82f6", max_length=16)
+    sort_order: int = Field(default=0, index=True)
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)
 
 
 class Birthday(SQLModel, table=True):

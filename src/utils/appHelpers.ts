@@ -169,7 +169,7 @@ export function createLocalEvent(payload: Record<string, unknown>, id: string, n
 }
 
 export function createLocalNote(
-  payload: Partial<Pick<import("../types").NoteItem, "title" | "content_html" | "plain_text" | "tags" | "linked_event_id" | "pinned" | "knowledge_enabled">>,
+  payload: Partial<Pick<import("../types").NoteItem, "title" | "content_html" | "plain_text" | "tags" | "group_id" | "linked_event_id" | "pinned" | "knowledge_enabled">>,
   id: string,
   now = new Date().toISOString(),
 ): import("../types").NoteItem {
@@ -180,6 +180,7 @@ export function createLocalNote(
     content_html: html,
     plain_text: String(payload.plain_text || ""),
     tags: Array.isArray(payload.tags) ? payload.tags : [],
+    group_id: payload.group_id ?? null,
     linked_event_id: payload.linked_event_id ?? null,
     pinned: Boolean(payload.pinned),
     knowledge_enabled: payload.knowledge_enabled !== false,

@@ -1,4 +1,4 @@
-import type { AIUsageSummary, AppUpdateInfo, AuthResponse, AuthUser, ButlerChatResponse, ButlerConversation, ButlerMessage, ButlerSyncResponse, Draft, EventItem, ExtractResponse, KnowledgeOverview, KnowledgeSearchResult, ModelProfile, NoteAsset, NoteItem, NoteRevision, PageAssistantTask, Source, Stats, Tag, SyncSnapshot } from "./types";
+import type { AIUsageSummary, AppUpdateInfo, AuthResponse, AuthUser, ButlerChatResponse, ButlerConversation, ButlerMessage, ButlerSyncResponse, Draft, EventItem, ExtractResponse, KnowledgeOverview, KnowledgeSearchResult, ModelProfile, NoteAsset, NoteGroup, NoteItem, NoteRevision, PageAssistantTask, Source, Stats, Tag, SyncSnapshot } from "./types";
 import type { BirthdayItem } from "./utils/birthdays";
 import type { AnniversaryItem } from "./utils/anniversaries";
 import type { HolidayItem } from "./utils/holidays";
@@ -363,6 +363,9 @@ function mutationResultPatch(
     case "note.create":
     case "note.update":
       return { notes: [response as NoteItem] };
+    case "noteGroup.create":
+    case "noteGroup.update":
+      return { noteGroups: [response as NoteGroup] };
     case "birthday.create":
     case "birthday.update":
       return { birthdays: [response as BirthdayItem] };
@@ -422,18 +425,53 @@ async function pushMutation(mutation: LocalMutation): Promise<unknown> {
           content_html: mutation.entity.content_html,
           plain_text: mutation.entity.plain_text,
           tags: mutation.entity.tags,
+          group_id: mutation.entity.group_id ?? null,
           pinned: mutation.entity.pinned,
           knowledge_enabled: mutation.entity.knowledge_enabled,
         }),
       });
-    case "note.update":
+    case "note.update": {
+      const patch = { ...mutation.patch };
+      if (patch.group_id && patch.group_id.startsWith("local-")) {
+        const workspace = await loadLocalWorkspace(activeLocalUserId);
+        const group = workspace?.noteGroups?.find((item) => item.id === patch.group_id);
+        if (group) {
+          await request<NoteGroup>("/note-groups", {
+            method: "POST",
+            body: JSON.stringify({ id: group.id, name: group.name, color: group.color }),
+          });
+        } else {
+          patch.group_id = null;
+        }
+      }
       return request<NoteItem>(`/notes/${encodeURIComponent(mutation.id)}`, {
         method: "PATCH",
-        body: JSON.stringify(mutation.patch),
+        body: JSON.stringify(patch),
         timeoutMs: 30_000,
       });
+    }
     case "note.delete":
       return request(`/notes/${encodeURIComponent(mutation.id)}`, { method: "DELETE" });
+    case "noteGroup.create":
+      return request<NoteGroup>("/note-groups", {
+        method: "POST",
+        body: JSON.stringify({
+          id: mutation.entity.id,
+          name: mutation.entity.name,
+          color: mutation.entity.color,
+        }),
+      });
+    case "noteGroup.update":
+      return request<NoteGroup>(`/note-groups/${encodeURIComponent(mutation.id)}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          ...(mutation.patch.name !== undefined ? { name: mutation.patch.name } : {}),
+          ...(mutation.patch.color !== undefined ? { color: mutation.patch.color } : {}),
+          ...(mutation.patch.sort_order !== undefined ? { sort_order: mutation.patch.sort_order } : {}),
+        }),
+      });
+    case "noteGroup.delete":
+      return request(`/note-groups/${encodeURIComponent(mutation.id)}`, { method: "DELETE" });
     case "birthday.create":
       return request<BirthdayItem>("/birthdays", {
         method: "POST",
@@ -855,13 +893,50 @@ export const api = {
     const current = (await loadLocalWorkspace(activeLocalUserId))?.holidays.find((item) => item.id === id);
     return { ...(current as HolidayItem), deleted_at: null, updated_at: new Date().toISOString() };
   },
-  createNote: async (payload: Partial<Pick<NoteItem, "title" | "content_html" | "plain_text" | "tags" | "linked_event_id" | "pinned" | "knowledge_enabled">>) => {
+  noteGroups: () => request<NoteGroup[]>("/note-groups"),
+  mergeNoteGroupsToLocal: async (groups: NoteGroup[]) => {
+    if (!activeLocalUserId) return;
+    await mergeServerWorkspaceData(activeLocalUserId, { noteGroups: groups });
+  },
+  createNoteGroup: async (payload: { name: string; color?: string }) => {
+    const now = new Date().toISOString();
+    const uuid = typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+          const r = Math.random() * 16 | 0;
+          return (c === "x" ? r : (r & 0x3 | 0x8)).toString(16);
+        });
+    const entity: NoteGroup = {
+      id: uuid,
+      name: payload.name,
+      color: payload.color || "#3b82f6",
+      sort_order: Date.now() % 1000000,
+      created_at: now,
+      updated_at: now,
+    };
+    await persistMutation({ kind: "noteGroup.create", entity });
+    void flushOfflineMutations();
+    const current = (await loadLocalWorkspace(activeLocalUserId))?.noteGroups?.find((item) => item.id === entity.id);
+    return current ?? entity;
+  },
+  updateNoteGroup: async (id: string, payload: Partial<Pick<NoteGroup, "name" | "color" | "sort_order">>) => {
+    await persistMutation({ kind: "noteGroup.update", id, patch: payload });
+    void flushOfflineMutations();
+    const current = (await loadLocalWorkspace(activeLocalUserId))?.noteGroups?.find((item) => item.id === id);
+    return { ...(current as NoteGroup), ...payload, updated_at: new Date().toISOString() };
+  },
+  deleteNoteGroup: async (id: string) => {
+    await persistMutation({ kind: "noteGroup.delete", id });
+    void flushOfflineMutations();
+    return { status: "deleted" };
+  },
+  createNote: async (payload: Partial<Pick<NoteItem, "title" | "content_html" | "plain_text" | "tags" | "group_id" | "linked_event_id" | "pinned" | "knowledge_enabled">>) => {
     const entity = createLocalNote(payload, `local-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
     await persistMutation({ kind: "note.create", entity });
     void flushOfflineMutations();
     return entity;
   },
-  updateNote: async (id: string, payload: Partial<Pick<NoteItem, "title" | "content_html" | "plain_text" | "tags" | "linked_event_id" | "pinned" | "knowledge_enabled">> & { source?: string }) => {
+  updateNote: async (id: string, payload: Partial<Pick<NoteItem, "title" | "content_html" | "plain_text" | "tags" | "group_id" | "linked_event_id" | "pinned" | "knowledge_enabled">> & { source?: string }) => {
     await persistMutation({ kind: "note.update", id, patch: payload });
     void flushOfflineMutations();
     const current = (await loadLocalWorkspace(activeLocalUserId))?.notes.find((item) => item.id === id);

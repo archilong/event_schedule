@@ -307,6 +307,9 @@ def migrate_sqlite() -> None:
             columns = {column["name"] for column in inspector.get_columns(table)}
             if "user_id" not in columns:
                 connection.execute(text(f"ALTER TABLE {table} ADD COLUMN user_id VARCHAR DEFAULT ''"))
+        note_columns = {column["name"] for column in inspector.get_columns("note")} if "note" in inspector.get_table_names() else set()
+        if "note" in inspector.get_table_names() and "group_id" not in note_columns:
+            connection.execute(text("ALTER TABLE note ADD COLUMN group_id VARCHAR"))
         tag_columns = {column["name"] for column in inspector.get_columns("tag")}
         if "deleted_at" not in tag_columns:
             connection.execute(text("ALTER TABLE tag ADD COLUMN deleted_at DATETIME"))
