@@ -5,6 +5,7 @@ import android.app.NotificationManager;
 import android.content.Context;
 import android.content.Intent;
 import android.service.notification.NotificationListenerService;
+import android.service.notification.NotificationListenerService.RankingMap;
 import android.service.notification.StatusBarNotification;
 import android.text.TextUtils;
 
@@ -30,8 +31,20 @@ public class AlarmNotificationListenerService extends NotificationListenerServic
 
     @Override
     public void onNotificationRemoved(StatusBarNotification sbn) {
-        super.onNotificationRemoved(sbn);
+        onNotificationRemoved(sbn, null, 0);
+    }
+
+    @Override
+    public void onNotificationRemoved(StatusBarNotification sbn, RankingMap rankingMap) {
+        onNotificationRemoved(sbn, rankingMap, 0);
+    }
+
+    @Override
+    public void onNotificationRemoved(StatusBarNotification sbn, RankingMap rankingMap, int reason) {
         if (sbn == null || sbn.getPackageName() == null || !getPackageName().equals(sbn.getPackageName())) {
+            return;
+        }
+        if (reason == REASON_APP_CANCEL || reason == REASON_APP_CANCEL_ALL || reason == REASON_CHANNEL_BANNED || reason == REASON_TIMEOUT) {
             return;
         }
         Notification notification = sbn.getNotification();
@@ -42,7 +55,9 @@ public class AlarmNotificationListenerService extends NotificationListenerServic
             return;
         }
 
-        NotificationManagerCompat.from(this).cancel(sbn.getId());
+        if (Notification.CATEGORY_ALARM.equals(notification.category)) {
+            NotificationManagerCompat.from(this).cancel(sbn.getId());
+        }
         AlarmEffects.stopAll();
 
         Intent dismiss = new Intent(this, AlarmDismissReceiver.class)
@@ -64,7 +79,7 @@ public class AlarmNotificationListenerService extends NotificationListenerServic
         if (Notification.CATEGORY_ALARM.equals(notification.category)) return true;
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O && notification.getChannelId() != null) {
             String channelId = notification.getChannelId();
-            return channelId.startsWith("event_butler_system_alarm_");
+            return channelId.startsWith("event_butler_system_alarm_") || channelId.startsWith(BandPulseController.CHANNEL_ID);
         }
         return false;
     }

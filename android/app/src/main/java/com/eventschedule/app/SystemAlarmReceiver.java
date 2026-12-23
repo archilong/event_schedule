@@ -121,6 +121,14 @@ public class SystemAlarmReceiver extends BroadcastReceiver {
         } catch (SecurityException ignored) {
             // Android 13+ can deny notification permission; AlarmClock still wakes and keeps a status-bar alarm.
         }
+
+        BandPulseController.start(
+            context,
+            id,
+            intent.getStringExtra(EXTRA_TITLE),
+            intent.getStringExtra(EXTRA_BODY)
+        );
+
         try {
             if (fullScreenOptions != null) {
                 fullScreenIntent.send(context, 0, null, null, null, null, fullScreenOptions);

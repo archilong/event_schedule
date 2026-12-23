@@ -2041,7 +2041,7 @@ function WearableSyncCard() {
     if (!Capacitor.isNativePlatform()) return;
     try {
       await WearableNative.openNotificationListenerSettings();
-      setNotice("请在「事件管家提醒同步」或「事件管家」中开启通知使用权，返回后此处会自动更新状态。");
+      setNotice("通知使用权为可选增强：不开也能通过「清除通知」关闭提醒；开启后部分机型响应更直接。");
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "打开通知使用权设置失败。");
     }
@@ -2063,7 +2063,7 @@ function WearableSyncCard() {
       return;
     }
     setTesting(true);
-    setNotice("联动测试已开始：观察小米手环 9 是否震动弹出「手环联动测试」。手环不支持自定义按钮时，直接在通知列表左滑/清除该条通知即可同步停掉手机提醒。");
+    setNotice("连续震动测试已开始：手环会每隔约 3 秒震动一次。请在【手环上】清除这条通知，测试手机铃声、震动是否同步停止。");
     try {
       const res = await WearableNative.startBandSyncTest();
       if (!res.appNotificationsEnabled) {
@@ -2121,14 +2121,14 @@ function WearableSyncCard() {
         <div className="wearable-guide-box">
           <p className="wearable-guide-title">只需「小米运动健康」，按以下 4 步设置一次：</p>
           <ol className="wearable-guide-steps">
-            <li><strong>先让事件管家出现在小米运动健康的应用列表里</strong>：点下方「发送测试通知」让手机产生一条通知（或让任意一个待办提醒响一次）。新装且没发过通知的 App 不会出现在列表里。</li>
-            <li>打开<strong>小米运动健康</strong> → 底部「设备」→ 选择<strong>小米手环 9</strong> → <strong>「消息通知」</strong> → 打开总开关，并在应用列表中开启<strong>「事件管家」</strong>。</li>
-            <li>回到本页点<strong>「授权通知使用权」</strong>，在列表中找到<strong>「事件管家提醒同步」/「事件管家」</strong>并开启（用于接收手环端清除通知的信号）。</li>
-            <li>手环端关闭方式：小米手环 9 固件一般不显示第三方通知按钮，<strong>在手环通知列表里左滑/长按清除这条通知</strong>，即可同步停止手机的铃声、震动和弹窗。</li>
+            <li>只需打开<strong>小米运动健康</strong> → 底部「设备」→ <strong>小米手环 9</strong> → <strong>「消息通知」</strong> → 开启应用转发里的<strong>「事件管家」</strong>。你<strong>不需要</strong>再给自己的 App 开通知使用权。</li>
+            <li><strong>连续震动原理</strong>：强提醒触发后，APP 会在手机上保持静音，同时每 3 秒给手环推送一条无声通知脉冲，让手环像闹钟一样持续震动（最长持续 2 分钟，不吵手机）。</li>
+            <li><strong>关闭方式</strong>：手环连续震动时，在<strong>手环的通知列表里清除这条提醒通知</strong>（或手机通知栏清除带「震动提醒」字样的通知），手机铃声、震动、弹窗和手环脉冲会<strong>全部一起停止</strong>。</li>
+            <li><strong>通知使用权（可选）</strong>：不开权限时靠系统「清除通知」回调关闭；如果在个别系统上清除无效，再点下方「授权通知使用权」开启双保险。</li>
           </ol>
           <div className="wearable-action-grid">
             <button type="button" className="wearable-pill-btn block" onClick={() => void openListenerSettings()}>
-              授权通知使用权
+              通知使用权(可选)
             </button>
             <button type="button" className="wearable-pill-btn block subtle" onClick={() => void openAppNotifications()}>
               系统通知权限

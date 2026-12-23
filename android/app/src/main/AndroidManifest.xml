@@ -45,6 +45,11 @@
             android:exported="false" />
 
         <receiver
+            android:name=".BandPulseController"
+            android:enabled="true"
+            android:exported="false" />
+
+        <receiver
             android:name=".BootReceiver"
             android:enabled="true"
             android:exported="true">

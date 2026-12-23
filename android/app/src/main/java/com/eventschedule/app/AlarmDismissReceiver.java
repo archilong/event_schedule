@@ -12,6 +12,7 @@ public class AlarmDismissReceiver extends BroadcastReceiver {
     public static final String ACTION_TEST_ALARM = "com.eventschedule.app.TEST_BAND_ALARM";
     public static final String EXTRA_SNOOZE_MINUTES = "snoozeMinutes";
     public static final String EXTRA_STOP_ALL = "stopAll";
+    public static final String EXTRA_FROM_PULSE = "fromPulse";
     public static final int TEST_ALARM_ID = 918273;
 
     @Override
@@ -26,6 +27,8 @@ public class AlarmDismissReceiver extends BroadcastReceiver {
         int alarmId = intent.getIntExtra(SystemAlarmReceiver.EXTRA_ID, 0);
         int snoozeMinutes = intent.getIntExtra(EXTRA_SNOOZE_MINUTES, 0);
         boolean stopAll = intent.getBooleanExtra(EXTRA_STOP_ALL, false);
+
+        BandPulseController.stop(context, true);
 
         NotificationManagerCompat manager = NotificationManagerCompat.from(context);
         if (alarmId != 0) {

@@ -360,6 +360,7 @@ public class SystemAlarmActivity extends AppCompatActivity {
 
     private void finishAlarm() {
         stopAlarmEffects();
+        BandPulseController.stop(this, true);
         NotificationManager notificationManager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         if (notificationManager != null) notificationManager.cancel(alarmId);
         AlarmEffects.untrackNotification(alarmId);
