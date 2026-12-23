@@ -50,10 +50,10 @@ class Settings(BaseSettings):
     ai_tokens_per_point: int = 10_000
     ai_usage_retention_days: int = 90
     ai_quota_reservation_seconds: int = 600
-    app_update_version: str = "0.0.54"
-    app_update_version_code: int = 61
+    app_update_version: str = "0.0.55"
+    app_update_version_code: int = 62
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.54：支持小米手环 9 提醒联动，强提醒通知同步推送至手环，手环点击关闭提醒或清除通知即可同步停止手机铃声、震动与弹窗，另支持稍后 5 分钟提醒与设置内联动测试引导。"
+    app_update_notes: str = "事件管家 0.0.55：修复通知使用权设置列表找不到事件管家的问题；优化小米运动健康联动流程与清除通知同步停铃/震动链路；修复提醒设置界面按钮错位。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

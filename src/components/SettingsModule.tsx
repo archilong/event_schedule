@@ -1976,68 +1976,105 @@ function AppleUpdatesSubpage({
 type WearableNativeBridge = {
   getWearableStatus: () => Promise<{
     miFitnessInstalled: boolean;
-    zeppLifeInstalled: boolean;
+    miFitnessGlobalInstalled: boolean;
     hasCompanionApp: boolean;
+    notificationAccessGranted: boolean;
+    appNotificationsEnabled: boolean;
     isMiuiOrHyperOs: boolean;
   }>;
-  openWearableCompanionApp: (payload: { target: string }) => Promise<void>;
+  openWearableCompanionApp: () => Promise<void>;
+  openAppNotificationSettings: () => Promise<void>;
   openNotificationListenerSettings: () => Promise<void>;
-  startBandSyncTest: () => Promise<void>;
+  startBandSyncTest: () => Promise<{ appNotificationsEnabled: boolean; notificationAccessGranted: boolean }>;
   stopBandSyncTest: () => Promise<void>;
 };
 
 const WearableNative = registerPlugin<WearableNativeBridge>("EventScheduleNative");
 
 function WearableSyncCard() {
-  const [companionStatus, setCompanionStatus] = useState<string>("检测中…");
+  const [companionInstalled, setCompanionInstalled] = useState<boolean | null>(null);
+  const [listenerGranted, setListenerGranted] = useState<boolean | null>(null);
+  const [notificationsEnabled, setNotificationsEnabled] = useState<boolean | null>(null);
   const [testing, setTesting] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const testTimerRef = useRef<number | null>(null);
 
   const loadStatus = async () => {
-    if (!Capacitor.isNativePlatform()) {
-      setCompanionStatus("请在手机 APP 中配置小米运动健康");
-      return;
-    }
+    if (!Capacitor.isNativePlatform()) return;
     try {
       const status = await WearableNative.getWearableStatus();
-      if (status.miFitnessInstalled) setCompanionStatus("已安装小米运动健康");
-      else if (status.zeppLifeInstalled) setCompanionStatus("已安装 Zepp Life（小米运动）");
-      else setCompanionStatus("未检测到小米运动健康，点击可下载安装");
+      setCompanionInstalled(status.hasCompanionApp);
+      setListenerGranted(status.notificationAccessGranted);
+      setNotificationsEnabled(status.appNotificationsEnabled);
     } catch {
-      setCompanionStatus("状态读取不可用");
+      setNotice("状态读取失败，请重试。");
     }
   };
 
   useEffect(() => {
     void loadStatus();
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void loadStatus();
+    };
+    window.addEventListener("focus", loadStatus);
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
+      window.removeEventListener("focus", loadStatus);
+      document.removeEventListener("visibilitychange", onVisible);
       if (testTimerRef.current !== null) window.clearTimeout(testTimerRef.current);
     };
   }, []);
 
-  const openCompanion = async (target: "mi_fitness" | "zepp_life") => {
+  const openCompanion = async () => {
     if (!Capacitor.isNativePlatform()) {
-      setNotice("请在安卓 APP 中操作");
+      setNotice("请在安卓 APP 中配置小米运动健康。");
       return;
     }
     try {
-      await WearableNative.openWearableCompanionApp({ target });
+      await WearableNative.openWearableCompanionApp();
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "打开失败，请前往应用商店下载小米运动健康");
+      setNotice(error instanceof Error ? error.message : "未安装小米运动健康，请先在应用商店下载。");
     }
   };
 
   const openListenerSettings = async () => {
     if (!Capacitor.isNativePlatform()) return;
-    await WearableNative.openNotificationListenerSettings().catch(() => undefined);
+    try {
+      await WearableNative.openNotificationListenerSettings();
+      setNotice("请在「事件管家提醒同步」或「事件管家」中开启通知使用权，返回后此处会自动更新状态。");
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "打开通知使用权设置失败。");
+    }
+  };
+
+  const openAppNotifications = async () => {
+    if (!Capacitor.isNativePlatform()) return;
+    await WearableNative.openAppNotificationSettings().catch(() => undefined);
   };
 
   const startTest = async () => {
-    if (!Capacitor.isNativePlatform()) return;
+    if (!Capacitor.isNativePlatform()) {
+      setNotice("请在安卓 APP 中测试联动。");
+      return;
+    }
+    if (notificationsEnabled === false) {
+      setNotice("请先开启事件管家的系统通知权限，否则手机和手环都收不到提醒。");
+      await openAppNotifications();
+      return;
+    }
     setTesting(true);
-    setNotice("已开始模拟强提醒：观察小米手环 9 是否震动并弹出提醒卡片，然后在手环上点「关闭提醒」（或清除该通知）。");
-    await WearableNative.startBandSyncTest().catch(() => undefined);
+    setNotice("联动测试已开始：观察小米手环 9 是否震动弹出「手环联动测试」。手环不支持自定义按钮时，直接在通知列表左滑/清除该条通知即可同步停掉手机提醒。");
+    try {
+      const res = await WearableNative.startBandSyncTest();
+      if (!res.appNotificationsEnabled) {
+        setNotice("检测到事件管家系统通知被关闭，已为你打开通知设置，开启后请重新点击测试。");
+        await openAppNotifications();
+      } else if (!res.notificationAccessGranted) {
+        setNotice("测试已发出（未开启通知使用权也能推送到手环）。开启通知使用权后，手环端关闭通知才能自动停掉手机铃声。");
+      }
+    } catch {
+      setNotice("测试触发失败，请检查通知权限与系统闹钟权限。");
+    }
     if (testTimerRef.current !== null) window.clearTimeout(testTimerRef.current);
     testTimerRef.current = window.setTimeout(() => {
       setTesting(false);
@@ -2047,35 +2084,57 @@ function WearableSyncCard() {
 
   const stopTest = async () => {
     setTesting(false);
-    setNotice("测试提醒已停止。若手环在 1 秒内同步停止提醒或通知消失，说明关闭联动正常。");
+    setNotice("测试提醒已停止。");
     if (testTimerRef.current !== null) window.clearTimeout(testTimerRef.current);
     await WearableNative.stopBandSyncTest().catch(() => undefined);
   };
 
+  const statusBadge = (label: string, ok: boolean | null) => (
+    <span className={`wearable-status-badge ${ok === null ? "" : ok ? "ok" : "warn"}`}>
+      {ok === null ? label : ok ? `${label}：已开启` : `${label}：未开启`}
+    </span>
+  );
+
   return (
     <div className="apple-group-section wearable-sync-section">
-      <span className="apple-group-label">小米手环 9 联动</span>
-      <div className="apple-group-card">
-        <div className="apple-list-row static">
+      <span className="apple-group-label">小米手环 9 联动（小米运动健康）</span>
+      <div className="apple-group-card wearable-card">
+        <div className="apple-list-row static wearable-companion-row">
           <span className="apple-row-icon blue"><Watch size={16} /></span>
           <div className="apple-row-text">
             <span className="apple-row-title">小米运动健康</span>
-            <small className="apple-row-sub">{companionStatus} · 点击打开 APP</small>
+            <small className="apple-row-sub">
+              {companionInstalled === null ? "正在检测安装状态…" : companionInstalled ? "已安装，点击右侧按钮打开" : "未检测到，点击右侧去下载安装"}
+            </small>
           </div>
-          <button type="button" className="settings-inline-action" onClick={() => void openCompanion("mi_fitness")}>打开</button>
+          <button type="button" className="wearable-pill-btn" onClick={() => void openCompanion()}>
+            {companionInstalled ? "打开" : "下载"}
+          </button>
         </div>
+
+        <div className="wearable-status-chips">
+          {statusBadge("应用通知", notificationsEnabled)}
+          {statusBadge("通知使用权", listenerGranted)}
+          <button type="button" className="wearable-refresh-link" onClick={() => void loadStatus()}>刷新状态</button>
+        </div>
+
         <div className="wearable-guide-box">
-          <p className="wearable-guide-title">让手机响铃和手环震动同步开启、手环关闭同步停止手机，只需完成一次授权：</p>
+          <p className="wearable-guide-title">只需「小米运动健康」，按以下 4 步设置一次：</p>
           <ol className="wearable-guide-steps">
-            <li>打开 <strong>小米运动健康</strong> → 底部「设备」→ 点你的 <strong>小米手环 9</strong> → 进入 <strong>「消息通知」</strong>，开启「消息通知」总开关。</li>
-            <li>在应用列表里找到 <strong>「事件管家」</strong> 并勾选开启通知提醒（若列表里没看到，先在系统里允许事件管家发通知）。</li>
-            <li>在小米运动健康的「消息通知」页面，检查 <strong>「通知使用权」</strong> 是否为已开启状态；未开启时点下方按钮去打开。</li>
-            <li>小米手环 9 支持在通知卡片下方显示<strong>「关闭提醒」</strong>操作按钮；如果你的界面只显示清除图标，<strong>清除/关闭该条通知</strong>同样会同步停掉手机的铃声、震动和弹窗。</li>
+            <li><strong>先让事件管家出现在小米运动健康的应用列表里</strong>：点下方「发送测试通知」让手机产生一条通知（或让任意一个待办提醒响一次）。新装且没发过通知的 App 不会出现在列表里。</li>
+            <li>打开<strong>小米运动健康</strong> → 底部「设备」→ 选择<strong>小米手环 9</strong> → <strong>「消息通知」</strong> → 打开总开关，并在应用列表中开启<strong>「事件管家」</strong>。</li>
+            <li>回到本页点<strong>「授权通知使用权」</strong>，在列表中找到<strong>「事件管家提醒同步」/「事件管家」</strong>并开启（用于接收手环端清除通知的信号）。</li>
+            <li>手环端关闭方式：小米手环 9 固件一般不显示第三方通知按钮，<strong>在手环通知列表里左滑/长按清除这条通知</strong>，即可同步停止手机的铃声、震动和弹窗。</li>
           </ol>
-          <div className="wearable-guide-actions">
-            <button type="button" className="settings-inline-action" onClick={() => void openListenerSettings()}>检查通知使用权</button>
-            <button type="button" className="settings-inline-action subtle" onClick={() => void openCompanion("zepp_life")}>用 Zepp Life 打开</button>
+          <div className="wearable-action-grid">
+            <button type="button" className="wearable-pill-btn block" onClick={() => void openListenerSettings()}>
+              授权通知使用权
+            </button>
+            <button type="button" className="wearable-pill-btn block subtle" onClick={() => void openAppNotifications()}>
+              系统通知权限
+            </button>
           </div>
+          <p className="wearable-footnote">说明：「通知使用权」页面和「消息通知」应用列表是两个不同开关，都需要开启。前者在系统设置里，后者在小米运动健康里。</p>
         </div>
       </div>
       <div className="wearable-test-row">
@@ -2085,7 +2144,7 @@ function WearableSyncCard() {
           </button>
         ) : (
           <button type="button" className="apple-primary-cta wearable-start-btn" onClick={() => void startTest()}>
-            <Watch size={18} /> 测试手环联动提醒
+            <Watch size={18} /> 发送测试通知
           </button>
         )}
       </div>

@@ -53,8 +53,6 @@ public class SystemAlarmActivity extends AppCompatActivity {
     private static final int DARK_SEPARATOR = 0xFF3A3A3C;
     private static final int APPLE_BLUE = 0xFF0A84FF;
 
-    private MediaPlayer mediaPlayer;
-    private Vibrator vibrator;
     private int alarmId;
     private BroadcastReceiver stopReceiver;
     private boolean receiverRegistered;
@@ -364,83 +362,22 @@ public class SystemAlarmActivity extends AppCompatActivity {
         stopAlarmEffects();
         NotificationManager notificationManager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         if (notificationManager != null) notificationManager.cancel(alarmId);
+        AlarmEffects.untrackNotification(alarmId);
         finishAndRemoveTask();
     }
 
     private void startAlarmEffects(Intent intent) {
         stopAlarmEffects();
         if (intent.getBooleanExtra(SystemAlarmReceiver.EXTRA_SOUND, true)) {
-            startSound();
+            AlarmEffects.startSound(getApplicationContext());
         }
         if (intent.getBooleanExtra(SystemAlarmReceiver.EXTRA_VIBRATION, true)) {
-            startVibration();
-        }
-    }
-
-    private void startSound() {
-        try {
-            Uri alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
-            if (alarmUri == null) {
-                alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
-            }
-            mediaPlayer = new MediaPlayer();
-            mediaPlayer.setDataSource(this, alarmUri);
-            mediaPlayer.setAudioAttributes(new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ALARM)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build());
-            mediaPlayer.setLooping(true);
-            mediaPlayer.prepare();
-            mediaPlayer.start();
-        } catch (Exception ignored) {
-            stopSound();
-        }
-    }
-
-    private void startVibration() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            VibratorManager manager = (VibratorManager) getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
-            vibrator = manager == null ? null : manager.getDefaultVibrator();
-        } else {
-            vibrator = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
-        }
-        if (vibrator == null) return;
-        long[] pattern = new long[] { 0, 700, 250, 700, 250, 1000 };
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            VibrationAttributes attributes = new VibrationAttributes.Builder()
-                .setUsage(VibrationAttributes.USAGE_ALARM)
-                .build();
-            vibrator.vibrate(VibrationEffect.createWaveform(pattern, 0), attributes);
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            AudioAttributes attributes = new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ALARM)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build();
-            vibrator.vibrate(VibrationEffect.createWaveform(pattern, 0), attributes);
-        } else {
-            vibrator.vibrate(pattern, 0);
+            AlarmEffects.startVibration(getApplicationContext());
         }
     }
 
     private void stopAlarmEffects() {
-        stopSound();
-        if (vibrator != null) {
-            vibrator.cancel();
-            vibrator = null;
-        }
-    }
-
-    private void stopSound() {
-        if (mediaPlayer == null) return;
-        try {
-            if (mediaPlayer.isPlaying()) {
-                mediaPlayer.stop();
-            }
-        } catch (IllegalStateException ignored) {
-            // Already stopped.
-        }
-        mediaPlayer.release();
-        mediaPlayer = null;
+        AlarmEffects.stopAll();
     }
 
     private String[] parseEventTitles(String raw) {

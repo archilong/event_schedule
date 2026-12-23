@@ -32,7 +32,13 @@ public class AlarmDismissReceiver extends BroadcastReceiver {
             manager.cancel(alarmId);
             // Also cancel potential snooze copies for this id.
             manager.cancel(snoozeIdFor(alarmId));
+            AlarmEffects.untrackNotification(alarmId);
         }
+        if (stopAll) {
+            AlarmEffects.cancelTrackedNotifications(context);
+        }
+
+        AlarmEffects.stopAll();
 
         // Stop the ringing MediaPlayer and Vibrator inside any open alarm activity, plus WebView alarms.
         Intent stopBroadcast = new Intent(ACTION_STOP_ALARM_EFFECTS)

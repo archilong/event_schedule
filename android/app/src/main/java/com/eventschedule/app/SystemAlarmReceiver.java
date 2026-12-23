@@ -117,6 +117,7 @@ public class SystemAlarmReceiver extends BroadcastReceiver {
 
         try {
             NotificationManagerCompat.from(context).notify(id, builder.build());
+            AlarmEffects.trackNotification(id);
         } catch (SecurityException ignored) {
             // Android 13+ can deny notification permission; AlarmClock still wakes and keeps a status-bar alarm.
         }
@@ -177,6 +178,8 @@ public class SystemAlarmReceiver extends BroadcastReceiver {
             pendingIntent.cancel();
         }
         NotificationManagerCompat.from(context).cancel(id);
+        AlarmEffects.untrackNotification(id);
+        AlarmEffects.stopAll();
     }
 
     private static void createChannel(Context context) {

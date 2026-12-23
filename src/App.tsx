@@ -435,6 +435,7 @@ type EventScheduleNativePlugin = {
   stopAlarmVibration: () => Promise<void>;
   testAlarmVibration: () => Promise<void>;
   stopBandSyncTest?: () => Promise<void>;
+  stopAllActiveAlarms?: () => Promise<void>;
   ensureReminderNotificationChannel: () => Promise<void>;
   syncPersistentNotification: (payload: {
     todayCount: number;
@@ -2368,7 +2369,11 @@ function App() {
         <AlarmOverlay
           overlay={alarmOverlay}
           settings={reminderSettings.alarm}
-          onClose={() => setAlarmOverlay(null)}
+          onClose={() => {
+            setAlarmOverlay(null);
+            void EventScheduleNative.stopAlarmVibration?.().catch(() => undefined);
+            void EventScheduleNative.stopAllActiveAlarms?.().catch(() => undefined);
+          }}
         />
       )}
       {showPermissionPrompt && permissionStatus && (

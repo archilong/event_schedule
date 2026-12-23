@@ -26,6 +26,7 @@ import android.webkit.MimeTypeMap;
 
 import androidx.core.content.FileProvider;
 import androidx.core.app.NotificationCompat;
+import androidx.core.app.NotificationManagerCompat;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -72,7 +73,6 @@ public class EventScheduleNativePlugin extends Plugin {
     private static final long MAX_MARKDOWN_PREVIEW_BYTES = 2L * 1024L * 1024L;
     private MediaRecorder recorder;
     private File outputFile;
-    private Vibrator alarmVibrator;
     private final List<Integer> scheduledAlarmIds = new ArrayList<>();
 
     @PluginMethod
@@ -230,12 +230,12 @@ public class EventScheduleNativePlugin extends Plugin {
     public void getWearableStatus(PluginCall call) {
         JSObject result = new JSObject();
         boolean miFitness = isPackageInstalled("com.xiaomi.wearable");
-        boolean zeppLife = isPackageInstalled("com.xiaomi.hm.health");
-        boolean miWear = isPackageInstalled("com.mi.health");
+        boolean miFitnessGlobal = isPackageInstalled("com.mi.health");
         result.put("miFitnessInstalled", miFitness);
-        result.put("zeppLifeInstalled", zeppLife);
-        result.put("miWearInstalled", miWear);
-        result.put("hasCompanionApp", miFitness || zeppLife || miWear);
+        result.put("miFitnessGlobalInstalled", miFitnessGlobal);
+        result.put("hasCompanionApp", miFitness || miFitnessGlobal);
+        result.put("notificationAccessGranted", AlarmNotificationListenerService.isAccessGranted(getContext()));
+        result.put("appNotificationsEnabled", NotificationManagerCompat.from(getContext()).areNotificationsEnabled());
         result.put("manufacturer", Build.MANUFACTURER == null ? "" : Build.MANUFACTURER);
         result.put("isMiuiOrHyperOs", isMiuiDevice() || isXiaomiDevice());
         call.resolve(result);
@@ -258,18 +258,18 @@ public class EventScheduleNativePlugin extends Plugin {
 
     @PluginMethod
     public void openWearableCompanionApp(PluginCall call) {
-        String target = call.getString("target", "mi_fitness");
-        String packageName = "com.xiaomi.wearable";
-        if ("zepp_life".equals(target)) packageName = "com.xiaomi.hm.health";
-        Intent launch = getContext().getPackageManager().getLaunchIntentForPackage(packageName);
-        if (launch != null) {
-            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            getContext().startActivity(launch);
-            call.resolve();
-            return;
+        String[] candidates = new String[] { "com.xiaomi.wearable", "com.mi.health" };
+        for (String packageName : candidates) {
+            Intent launch = getContext().getPackageManager().getLaunchIntentForPackage(packageName);
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(launch);
+                call.resolve();
+                return;
+            }
         }
         try {
-            Intent store = new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + packageName));
+            Intent store = new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=com.xiaomi.wearable"));
             store.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             getContext().startActivity(store);
             call.resolve();
@@ -280,15 +280,47 @@ public class EventScheduleNativePlugin extends Plugin {
 
     @PluginMethod
     public void openNotificationListenerSettings(PluginCall call) {
-        Intent intent = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS);
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        startSettingsActivity(intent);
-        call.resolve();
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                Intent detail = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
+                    .putExtra(
+                        Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
+                        new android.content.ComponentName(getContext(), AlarmNotificationListenerService.class).flattenToString()
+                    );
+                startSettingsActivity(detail);
+            } else {
+                startSettingsActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
+            }
+            call.resolve();
+        } catch (Exception firstError) {
+            try {
+                startSettingsActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
+                call.resolve();
+            } catch (Exception secondError) {
+                openAppDetailsFallback(call, secondError, "无法打开通知使用权设置");
+            }
+        }
     }
 
     @PluginMethod
     public void startBandSyncTest(PluginCall call) {
+        NotificationManagerCompat.from(getContext()).cancel(AlarmDismissReceiver.TEST_ALARM_ID);
         AlarmDismissReceiver.triggerTestAlarm(getContext());
+        JSObject result = new JSObject();
+        result.put("appNotificationsEnabled", NotificationManagerCompat.from(getContext()).areNotificationsEnabled());
+        result.put("notificationAccessGranted", AlarmNotificationListenerService.isAccessGranted(getContext()));
+        call.resolve(result);
+    }
+
+    @PluginMethod
+    public void stopAllActiveAlarms(PluginCall call) {
+        Intent stop = new Intent(getContext(), AlarmDismissReceiver.class)
+            .setAction(AlarmDismissReceiver.ACTION_DISMISS_ALARM)
+            .putExtra(SystemAlarmReceiver.EXTRA_ID, AlarmDismissReceiver.TEST_ALARM_ID)
+            .putExtra(AlarmDismissReceiver.EXTRA_STOP_ALL, true);
+        getContext().sendBroadcast(stop);
+        AlarmEffects.cancelTrackedNotifications(getContext());
+        AlarmEffects.stopAll();
         call.resolve();
     }
 
@@ -304,25 +336,20 @@ public class EventScheduleNativePlugin extends Plugin {
 
     @PluginMethod
     public void startAlarmVibration(PluginCall call) {
-        startAlarmVibrationInternal();
+        AlarmEffects.startVibration(getContext());
         call.resolve();
     }
 
     @PluginMethod
     public void stopAlarmVibration(PluginCall call) {
-        stopAlarmVibrationInternal();
+        AlarmEffects.stopVibration();
         call.resolve();
     }
 
     @PluginMethod
     public void testAlarmVibration(PluginCall call) {
-        startAlarmVibrationInternal();
-        Vibrator activeVibrator = alarmVibrator;
-        new Handler(Looper.getMainLooper()).postDelayed(() -> {
-            if (activeVibrator != null && activeVibrator == alarmVibrator) {
-                stopAlarmVibrationInternal();
-            }
-        }, 1800L);
+        AlarmEffects.startVibration(getContext());
+        new Handler(Looper.getMainLooper()).postDelayed(AlarmEffects::stopVibration, 1800L);
         call.resolve();
     }
 
@@ -386,39 +413,6 @@ public class EventScheduleNativePlugin extends Plugin {
         JSObject result = new JSObject();
         result.put("detail", detail == null ? JSONObject.NULL : detail);
         call.resolve(result);
-    }
-
-    private void startAlarmVibrationInternal() {
-        stopAlarmVibrationInternal();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            VibratorManager manager = (VibratorManager) getContext().getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
-            alarmVibrator = manager == null ? null : manager.getDefaultVibrator();
-        } else {
-            alarmVibrator = (Vibrator) getContext().getSystemService(Context.VIBRATOR_SERVICE);
-        }
-        if (alarmVibrator == null || !alarmVibrator.hasVibrator()) return;
-        long[] pattern = new long[] { 0, 700, 250, 700, 250, 1000 };
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            VibrationAttributes attributes = new VibrationAttributes.Builder()
-                .setUsage(VibrationAttributes.USAGE_ALARM)
-                .build();
-            alarmVibrator.vibrate(VibrationEffect.createWaveform(pattern, 0), attributes);
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            AudioAttributes attributes = new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ALARM)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build();
-            alarmVibrator.vibrate(VibrationEffect.createWaveform(pattern, 0), attributes);
-        } else {
-            alarmVibrator.vibrate(pattern, 0);
-        }
-    }
-
-    private void stopAlarmVibrationInternal() {
-        if (alarmVibrator != null) {
-            alarmVibrator.cancel();
-            alarmVibrator = null;
-        }
     }
 
     @PluginMethod
