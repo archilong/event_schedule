@@ -1,6 +1,9 @@
 import {
   ArchiveRestore,
   ArrowLeft,
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
   Bold,
   BookOpen,
   Bot,
@@ -16,23 +19,31 @@ import {
   Heart,
   ImagePlus,
   Italic,
+  Keyboard,
   Link2,
   List,
   ListOrdered,
   Loader2,
   PartyPopper,
   Pin,
-  PinOff,
   Quote,
+  Redo2,
   RefreshCw,
+  RemoveFormatting,
+  SeparatorHorizontal,
   Search,
   Save,
+  SlidersHorizontal,
   Sparkles,
+  SquareCheckBig,
+  Strikethrough,
   Trash2,
+  Underline,
+  Undo2,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
-import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
+import type { CSSProperties, ClipboardEvent as ReactClipboardEvent, FormEvent as ReactFormEvent, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { API_BASE, api } from "../api";
 import { AppDialog, type AppDialogRequest } from "./AppDialog";
@@ -66,6 +77,20 @@ import {
   type AnniversaryCalendarType,
   type AnniversaryItem,
 } from "../utils/anniversaries";
+import {
+  applyImagePresentation,
+  applyMarkdownShortcutOnSpace,
+  escapeHtml,
+  getCurrentBlock,
+  getEditorFormatState,
+  handleEditorEnter,
+  placeCaretAtEnd,
+  prepareEditorDisplayHtml,
+  serializeEditorHtml,
+  syncCheckboxStates,
+  toggleChecklistInEditor,
+  type EditorFormatState,
+} from "../utils/noteEditor";
 import {
   daysUntilHoliday,
   holidayDateLabelForItem,
@@ -361,6 +386,21 @@ export function NotesModule({
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
+  const [formatState, setFormatState] = useState<EditorFormatState>({
+    bold: false,
+    italic: false,
+    underline: false,
+    strikeThrough: false,
+    blockType: "p",
+    listType: null,
+    blockquote: false,
+    align: "left",
+  });
+  const [imageMenu, setImageMenu] = useState<{ src: string; alt: string; width: number; align: "left" | "center" | "right" } | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [aiMenuOpen, setAiMenuOpen] = useState(false);
+  const [keyboardInset, setKeyboardInset] = useState(0);
+  const [selectionMenu, setSelectionMenu] = useState<{ x: number; y: number } | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [message, setMessage] = useState<string | null>(null);
   const [revisionsOpen, setRevisionsOpen] = useState(false);
@@ -380,6 +420,12 @@ export function NotesModule({
   const editorRef = useRef<HTMLDivElement | null>(null);
   const pendingEditorHtmlRef = useRef<string | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const selectedImageRef = useRef<HTMLImageElement | null>(null);
+  const linkRangeRef = useRef<Range | null>(null);
+  const composingRef = useRef(false);
+  const toolbarFormatRef = useRef<EditorFormatState | null>(null);
+  const historyRef = useRef<{ stack: string[]; index: number }>({ stack: [], index: -1 });
+  const historyTimerRef = useRef<number | null>(null);
   const savingRef = useRef(false);
   const saveWaitersRef = useRef<Array<() => void>>([]);
   const savedRangeRef = useRef<Range | null>(null);
@@ -963,9 +1009,20 @@ export function NotesModule({
     setKnowledgeEnabled(note?.knowledge_enabled ?? true);
     setDirty(false);
     setEditorRevision((value) => value + 1);
-    const nextHtml = toDisplayAssetUrls(note?.content_html ?? "");
+    const nextHtml = prepareEditorDisplayHtml(toDisplayAssetUrls(note?.content_html ?? ""));
+    const resetEditor = editorRef.current;
+    if (resetEditor) {
+      resetEditor.classList.remove("is-placeholder-active");
+      resetEditor.innerHTML = nextHtml;
+      syncCheckboxStates(resetEditor);
+      updatePlaceholderClass(resetEditor);
+    }
+    resetHistory(nextHtml);
+    setImageMenu(null);
+    setSettingsOpen(false);
+    setAiMenuOpen(false);
+    setSelectionMenu(null);
     if (editorRef.current) {
-      editorRef.current.innerHTML = nextHtml;
       pendingEditorHtmlRef.current = null;
     } else {
       pendingEditorHtmlRef.current = nextHtml;
@@ -999,7 +1056,8 @@ export function NotesModule({
     savingRef.current = true;
     setSaving(true);
     try {
-      const editorHtml = editorRef.current?.innerHTML;
+      if (editorRef.current) syncCheckboxStates(editorRef.current);
+      const editorHtml = editorRef.current ? serializeEditorHtml(editorRef.current) : undefined;
       if (editorHtml !== undefined) {
         const storedHtml = toStoredAssetUrls(editorHtml);
         if (storedHtml !== snapshot.contentHtml) {
@@ -1026,7 +1084,7 @@ export function NotesModule({
         && activeRef.current.tagsText === snapshot.tagsText
         && activeRef.current.pinned === snapshot.pinned
         && activeRef.current.knowledgeEnabled === snapshot.knowledgeEnabled
-        && toStoredAssetUrls(editorRef.current?.innerHTML ?? "") === snapshot.contentHtml
+        && (editorRef.current ? toStoredAssetUrls(serializeEditorHtml(editorRef.current)) : snapshot.contentHtml) === snapshot.contentHtml
       ) {
         dirtyRef.current = false;
         setDirty(false);
@@ -1339,9 +1397,121 @@ export function NotesModule({
 
   useEffect(() => {
     if (!editorRef.current) return;
-    editorRef.current.innerHTML = pendingEditorHtmlRef.current ?? toDisplayAssetUrls(contentHtml || "");
+    editorRef.current.innerHTML = pendingEditorHtmlRef.current ?? prepareEditorDisplayHtml(toDisplayAssetUrls(contentHtml || ""));
     pendingEditorHtmlRef.current = null;
+    syncCheckboxStates(editorRef.current);
+    updatePlaceholderClass(editorRef.current);
   }, [editorRevision]);
+
+  function updatePlaceholderClass(element: HTMLElement) {
+    element.classList.toggle("is-placeholder-active", element.innerText.trim().length === 0 && !element.querySelector("img, hr"));
+  }
+
+  function resetHistory(initialHtml: string) {
+    if (historyTimerRef.current !== null) {
+      window.clearTimeout(historyTimerRef.current);
+      historyTimerRef.current = null;
+    }
+    historyRef.current = { stack: [initialHtml], index: 0 };
+    setFormatState({
+      bold: false,
+      italic: false,
+      underline: false,
+      strikeThrough: false,
+      blockType: "p",
+      listType: null,
+      blockquote: false,
+      align: "left",
+    });
+  }
+
+  const pushHistorySnapshot = useCallback(() => {
+    if (!editorRef.current) return;
+    const html = serializeEditorHtml(editorRef.current);
+    const history = historyRef.current;
+    if (history.stack[history.index] === html) return;
+    const nextStack = [...history.stack.slice(0, history.index + 1), html].slice(-80);
+    historyRef.current = { stack: nextStack, index: nextStack.length - 1 };
+  }, []);
+
+  const scheduleHistorySnapshot = useCallback(() => {
+    if (historyTimerRef.current !== null) window.clearTimeout(historyTimerRef.current);
+    historyTimerRef.current = window.setTimeout(pushHistorySnapshot, 450);
+  }, [pushHistorySnapshot]);
+
+  useEffect(() => () => {
+    if (historyTimerRef.current !== null) window.clearTimeout(historyTimerRef.current);
+  }, []);
+
+  useEffect(() => {
+    if (!editorOpen) return undefined;
+    const updateKeyboardInset = () => {
+      const viewport = window.visualViewport;
+      if (!viewport) return;
+      const hiddenBottom = Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop);
+      setKeyboardInset(hiddenBottom > 120 ? hiddenBottom : 0);
+    };
+    updateKeyboardInset();
+    window.visualViewport?.addEventListener("resize", updateKeyboardInset);
+    window.visualViewport?.addEventListener("scroll", updateKeyboardInset);
+    return () => {
+      window.visualViewport?.removeEventListener("resize", updateKeyboardInset);
+      window.visualViewport?.removeEventListener("scroll", updateKeyboardInset);
+    };
+  }, [editorOpen]);
+
+  useEffect(() => {
+    if (!editorOpen || (!imageMenu && !selectionMenu && !settingsOpen)) return undefined;
+    const handleOverlayBack = (event: Event) => {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (imageMenu) setImageMenu(null);
+      else if (selectionMenu) setSelectionMenu(null);
+      else if (settingsOpen) setSettingsOpen(false);
+    };
+    window.addEventListener("event-schedule-app-back", handleOverlayBack, true);
+    return () => window.removeEventListener("event-schedule-app-back", handleOverlayBack, true);
+  }, [dialog, editorOpen, imageMenu, selectionMenu, settingsOpen]);
+
+  useEffect(() => {
+    if (!editorOpen) return undefined;
+    let frame = 0;
+    const onSelectionChange = () => {
+      window.cancelAnimationFrame(frame);
+      frame = window.requestAnimationFrame(() => {
+        const editor = editorRef.current;
+        const selection = window.getSelection();
+        if (!editor || !selection?.rangeCount || !editor.contains(selection.anchorNode)) {
+          return;
+        }
+        const next = getEditorFormatState(editor);
+        toolbarFormatRef.current = next;
+        setFormatState(next);
+        if (selection.isCollapsed || editor.querySelector("img.note-img-selected")) {
+          setSelectionMenu(null);
+          return;
+        }
+        const anchorElement = selection.anchorNode instanceof Element
+          ? selection.anchorNode
+          : selection.anchorNode?.parentElement;
+        if (anchorElement?.closest("input")) return;
+        const rect = selection.getRangeAt(0).getBoundingClientRect();
+        if (rect.width === 0 && rect.height === 0) {
+          setSelectionMenu(null);
+          return;
+        }
+        setSelectionMenu({
+          x: Math.max(150, Math.min(window.innerWidth - 150, rect.left + rect.width / 2)),
+          y: Math.max(62, rect.top - 8),
+        });
+      });
+    };
+    document.addEventListener("selectionchange", onSelectionChange);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      document.removeEventListener("selectionchange", onSelectionChange);
+    };
+  }, [editorOpen]);
 
   useEffect(() => {
     if (!selectedId) {
@@ -1510,17 +1680,221 @@ export function NotesModule({
 
   const syncEditorHtml = () => {
     if (!editorRef.current) return;
-    setContentHtml(toStoredAssetUrls(editorRef.current.innerHTML));
+    syncCheckboxStates(editorRef.current);
+    const html = serializeEditorHtml(editorRef.current);
+    updatePlaceholderClass(editorRef.current);
+    setContentHtml(toStoredAssetUrls(html));
+    setFormatState(getEditorFormatState(editorRef.current));
     markDirty();
+    scheduleHistorySnapshot();
+  };
+
+  const refreshFormatState = () => {
+    if (editorRef.current && editorRef.current.contains(window.getSelection()?.anchorNode ?? null)) {
+      const next = getEditorFormatState(editorRef.current);
+      toolbarFormatRef.current = next;
+      setFormatState(next);
+    }
+  };
+
+  const restoreSelectionRange = () => {
+    const editor = editorRef.current;
+    editor?.focus({ preventScroll: true });
+    if (linkRangeRef.current && editor?.contains(linkRangeRef.current.commonAncestorContainer)) {
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(linkRangeRef.current);
+    }
+    linkRangeRef.current = null;
+  };
+
+  const rememberSelection = () => {
+    const selection = window.getSelection();
+    if (!selection?.rangeCount || !editorRef.current?.contains(selection.anchorNode)) return;
+    linkRangeRef.current = selection.getRangeAt(0).cloneRange();
   };
 
   const runEditorCommand = (command: string, value?: string) => {
-    editorRef.current?.focus();
-    document.execCommand(command, false, value);
+    setSelectionMenu(null);
+    restoreSelectionRange();
+    editorRef.current?.focus({ preventScroll: true });
+    pushHistorySnapshot();
+    if (command === "formatBlock") {
+      const block = getCurrentBlock(editorRef.current!);
+      const normalized = (value ?? "p").toLowerCase();
+      if (normalized === "blockquote") {
+        const inQuote = Boolean(block?.closest("blockquote"));
+        document.execCommand("formatBlock", false, inQuote ? "p" : "blockquote");
+      } else {
+        document.execCommand("formatBlock", false, `<${normalized}>`);
+      }
+    } else {
+      document.execCommand(command, false, value);
+    }
+    const selection = window.getSelection();
+    if (selection && editorRef.current && !editorRef.current.contains(selection.anchorNode)) {
+      placeCaretAtEnd(editorRef.current);
+    }
+    syncEditorHtml();
+    pushHistorySnapshot();
+  };
+
+  const toggleListType = (kind: "ul" | "ol" | "check") => {
+    setSelectionMenu(null);
+    editorRef.current?.focus({ preventScroll: true });
+    pushHistorySnapshot();
+    if (kind === "check") {
+      toggleChecklistInEditor(editorRef.current!);
+    } else if (formatState.listType === kind) {
+      document.execCommand("insertUnorderedList");
+    } else if (formatState.listType !== null) {
+      document.execCommand("insertUnorderedList");
+      document.execCommand(kind === "ol" ? "insertOrderedList" : "insertUnorderedList");
+    } else {
+      document.execCommand(kind === "ol" ? "insertOrderedList" : "insertUnorderedList");
+    }
+    syncEditorHtml();
+    pushHistorySnapshot();
+  };
+
+  const handleUndoRedo = (direction: "undo" | "redo") => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    if (historyTimerRef.current !== null) {
+      window.clearTimeout(historyTimerRef.current);
+      historyTimerRef.current = null;
+    }
+    const history = historyRef.current;
+    const targetIndex = direction === "undo" ? history.index - 1 : history.index + 1;
+    if (targetIndex < 0 || targetIndex >= history.stack.length) {
+      showMessage(direction === "undo" ? "没有可撤销的操作" : "没有可重做的操作");
+      return;
+    }
+    history.index = targetIndex;
+    const html = history.stack[targetIndex];
+    editor.innerHTML = prepareEditorDisplayHtml(html);
+    syncCheckboxStates(editor);
+    placeCaretAtEnd(editor);
+    setContentHtml(toStoredAssetUrls(serializeEditorHtml(editor)));
+    updatePlaceholderClass(editor);
+    markDirty();
+  };
+
+  const insertHorizontalRule = () => {
+    editorRef.current?.focus({ preventScroll: true });
+    pushHistorySnapshot();
+    document.execCommand("insertHorizontalRule");
+    syncEditorHtml();
+    pushHistorySnapshot();
+  };
+
+  const handleToolbarPointerDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    event.preventDefault();
+    rememberSelection();
+  };
+
+  const handleEditorKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Escape") {
+      if (selectionMenu) setSelectionMenu(null);
+      return;
+    }
+    if (composingRef.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    const editor = editorRef.current;
+    if (!editor) return;
+
+    if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+      const key = event.key.toLowerCase();
+      if (key === "z") {
+        event.preventDefault();
+        handleUndoRedo(event.shiftKey ? "redo" : "undo");
+        return;
+      }
+      if (key === "y") {
+        event.preventDefault();
+        handleUndoRedo("redo");
+        return;
+      }
+      if (key === "s") {
+        event.preventDefault();
+        void saveCurrent(false);
+        return;
+      }
+    }
+
+    if (event.key === "Enter" && !event.shiftKey) {
+      if (handleEditorEnter(editor)) {
+        event.preventDefault();
+        syncEditorHtml();
+        pushHistorySnapshot();
+        return;
+      }
+    }
+
+    if (event.key === " ") {
+      window.setTimeout(() => {
+        if (!editorRef.current) return;
+        if (applyMarkdownShortcutOnSpace(editorRef.current)) {
+          syncEditorHtml();
+          pushHistorySnapshot();
+        }
+      }, 0);
+    }
+  };
+
+  const handleEditorInput = (event: ReactFormEvent<HTMLDivElement>) => {
+    void event;
+    if (!composingRef.current) {
+      const editor = editorRef.current;
+      if (editor && applyMarkdownShortcutOnSpace(editor)) {
+        syncEditorHtml();
+        return;
+      }
+    }
+    syncEditorHtml();
+  };
+
+  const handleEditorClick = (event: ReactMouseEvent<HTMLDivElement>) => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    const target = event.target as HTMLElement;
+    if (target instanceof HTMLInputElement && target.type === "checkbox") {
+      // In contentEditable Chromium/WebView already toggled target.checked on activation.
+      // Sync only the persisted attribute/class here without toggling a second time.
+      if (!editor.contains(target)) return;
+      syncCheckboxStates(editor);
+      syncEditorHtml();
+      pushHistorySnapshot();
+      return;
+    }
+    if (target instanceof HTMLImageElement) {
+      setSelectionMenu(null);
+      openImageMenu(target);
+      return;
+    }
+    selectedImageRef.current = null;
+    setImageMenu(null);
+    setAiMenuOpen(false);
+    window.setTimeout(refreshFormatState, 0);
+  };
+
+  const handleEditorPaste = (event: ReactClipboardEvent<HTMLDivElement>) => {
+    const items = Array.from(event.clipboardData?.items ?? []);
+    const imageItem = items.find((item) => item.type.startsWith("image/"));
+    if (imageItem) {
+      event.preventDefault();
+      rememberSelection();
+      void uploadImage(imageItem.getAsFile() ?? undefined);
+      return;
+    }
+    event.preventDefault();
+    const text = event.clipboardData.getData("text/plain");
+    document.execCommand("insertText", false, text);
     syncEditorHtml();
   };
 
   const insertLink = () => {
+    rememberSelection();
+    setSelectionMenu(null);
     setDialog({
       title: "插入链接",
       message: "仅支持 http 或 https 链接",
@@ -1541,6 +1915,48 @@ export function NotesModule({
     });
   };
 
+  const openImageMenu = (image: HTMLImageElement) => {
+    selectedImageRef.current = image;
+    editorRef.current?.querySelectorAll(".note-img-selected").forEach((node) => node.classList.remove("note-img-selected"));
+    image.classList.add("note-img-selected");
+    const styleMatch = /width:\s*(\d{1,3})%/.exec(image.getAttribute("style") ?? "");
+    const width = styleMatch ? Math.min(100, Number(styleMatch[1])) : 100;
+    const dataAlign = image.getAttribute("data-align");
+    const align = dataAlign === "left" || dataAlign === "right" || dataAlign === "center" ? dataAlign : "center";
+    setImageMenu({ src: image.currentSrc || image.src, alt: image.alt || "笔记图片", width, align });
+  };
+
+  const applyImageSettings = (width: number, align: "left" | "center" | "right") => {
+    const image = selectedImageRef.current;
+    if (!image || !editorRef.current?.contains(image)) return;
+    applyImagePresentation(image, width, align);
+    setImageMenu((current) => (current ? { ...current, width, align } : null));
+    syncEditorHtml();
+    pushHistorySnapshot();
+  };
+
+  const deleteSelectedImage = () => {
+    const image = selectedImageRef.current;
+    if (!image || !editorRef.current?.contains(image)) {
+      setImageMenu(null);
+      return;
+    }
+    setDialog({
+      title: "删除图片",
+      message: "确认从当前笔记中移除这张图片吗？",
+      confirmLabel: "删除",
+      tone: "danger",
+      onConfirm: async () => {
+        pushHistorySnapshot();
+        image.remove();
+        selectedImageRef.current = null;
+        setImageMenu(null);
+        syncEditorHtml();
+        pushHistorySnapshot();
+      },
+    });
+  };
+
   const uploadImage = async (file: File | undefined) => {
     if (!file) return;
     setUploadingImage(true);
@@ -1552,13 +1968,33 @@ export function NotesModule({
       if (savedRangeRef.current && selection && editorRef.current?.contains(savedRangeRef.current.commonAncestorContainer)) {
         selection.removeAllRanges();
         selection.addRange(savedRangeRef.current);
+      } else if (editorRef.current && !editorRef.current.contains(selection?.anchorNode ?? null)) {
+        placeCaretAtEnd(editorRef.current);
       }
       savedRangeRef.current = null;
-      const inserted = document.execCommand("insertImage", false, displayUrl);
-      if (!inserted && editorRef.current) {
-        editorRef.current.insertAdjacentHTML("beforeend", `<p><img src="${displayUrl}" alt="${asset.file_name}"></p>`);
+      pushHistorySnapshot();
+      const alt = escapeHtml(asset.file_name || "图片");
+      const safeUrl = escapeHtml(displayUrl);
+      const htmlSnippet = `<img src="${safeUrl}" alt="${alt}" style="width:100%;max-width:100%;" data-align="center">`;
+      const inserted = document.execCommand("insertHTML", false, htmlSnippet);
+      if (!inserted && editorRef.current) editorRef.current.insertAdjacentHTML("beforeend", `${htmlSnippet}<p><br></p>`);
+      const selectionNow = window.getSelection();
+      if (selectionNow?.rangeCount && editorRef.current) {
+        const afterCaret = document.createRange();
+        afterCaret.selectNodeContents(editorRef.current);
+        const caretPos = selectionNow.getRangeAt(0).cloneRange();
+        caretPos.collapse(false);
+        afterCaret.setStart(caretPos.startContainer, caretPos.startOffset);
+        const trailingText = afterCaret.toString().trim();
+        if (!trailingText) {
+          const paragraph = document.createElement("p");
+          paragraph.innerHTML = "<br>";
+          afterCaret.insertNode(paragraph);
+          placeCaretAtEnd(paragraph);
+        }
       }
       syncEditorHtml();
+      pushHistorySnapshot();
       showMessage("图片已插入");
     } catch (error) {
       showMessage(error instanceof Error ? error.message : "图片上传失败");
@@ -1644,12 +2080,15 @@ export function NotesModule({
   };
 
   const openImagePicker = () => {
+    rememberSelection();
     const selection = window.getSelection();
     if (selection?.rangeCount && editorRef.current?.contains(selection.anchorNode)) {
       savedRangeRef.current = selection.getRangeAt(0).cloneRange();
     } else {
       savedRangeRef.current = null;
     }
+    setSelectionMenu(null);
+    setAiMenuOpen(false);
     imageInputRef.current?.click();
   };
 
@@ -1661,111 +2100,343 @@ export function NotesModule({
   return (
     <section className="notes-workspace">
       {(mode === "notes" || mode === "knowledge") && editorOpen && selectedId ? (
-        <main className="note-editor-panel note-editor-panel-fullscreen">
-          <div className="note-editor-header">
+        <main
+          className={`note-editor-panel note-editor-panel-fullscreen note-editor-modern ${aiBusy ? "is-ai-busy" : ""}`}
+          style={{
+            ...(keyboardInset > 0 ? { bottom: `${keyboardInset}px`, height: `calc(100dvh - ${keyboardInset}px)` } : {}),
+            "--keyboard-offset": `${keyboardInset}px`,
+          } as CSSProperties}
+        >
+          <div className="note-editor-header modern-header">
             <button className="note-editor-back" onClick={() => void closeNoteEditor()} aria-label="返回记录列表">
-              <ArrowLeft size={18} /> 返回
+              <ArrowLeft size={19} /> <span>返回</span>
             </button>
-            <input
-              className="note-title-input"
-              value={title}
-              disabled={aiBusy}
-              onChange={(event) => {
-                setTitle(event.target.value);
-                markDirty();
-              }}
-              placeholder="笔记标题"
-            />
-            <div className="note-editor-status">
-              {aiBusy ? <><Loader2 className="spin" size={14} /> AI 正在修改</> : saving ? <><Loader2 className="spin" size={14} /> 保存中</> : dirty ? <><Clock3 size={14} /> 待保存</> : <><Check size={14} /> 已保存</>}
+            <div className="note-editor-status" aria-live="polite">
+              {aiBusy ? <><Loader2 className="spin" size={13} /> AI 修改中</> : saving ? <><Loader2 className="spin" size={13} /> 保存中</> : dirty ? "未保存" : "已保存"}
             </div>
+            <button className="note-save-header-button" onClick={() => void saveAndReturn()} disabled={saving || aiBusy}>
+              保存
+            </button>
+            <button
+              className={`note-header-icon-button ${settingsOpen ? "active" : ""}`}
+              onClick={() => { setSettingsOpen(true); setAiMenuOpen(false); }}
+              aria-label="笔记设置与工具"
+              title="笔记设置与工具"
+            >
+              <SlidersHorizontal size={18} />
+            </button>
           </div>
 
-          <div className="note-editor-tools">
-            <div className="note-format-tools" aria-label="富文本工具栏">
-              <button title="加粗" disabled={aiBusy} onClick={() => runEditorCommand("bold")}><Bold size={16} /></button>
-              <button title="斜体" disabled={aiBusy} onClick={() => runEditorCommand("italic")}><Italic size={16} /></button>
-              <button title="二级标题" disabled={aiBusy} onClick={() => runEditorCommand("formatBlock", "h2")}><Heading2 size={17} /></button>
-              <button title="无序列表" disabled={aiBusy} onClick={() => runEditorCommand("insertUnorderedList")}><List size={17} /></button>
-              <button title="有序列表" disabled={aiBusy} onClick={() => runEditorCommand("insertOrderedList")}><ListOrdered size={17} /></button>
-              <button title="引用" disabled={aiBusy} onClick={() => runEditorCommand("formatBlock", "blockquote")}><Quote size={16} /></button>
-              <button title="代码块" disabled={aiBusy} onClick={() => runEditorCommand("formatBlock", "pre")}><Code2 size={16} /></button>
-              <button title="插入链接" disabled={aiBusy} onClick={insertLink}><Link2 size={16} /></button>
-              <button title="插入图片" onClick={openImagePicker} disabled={aiBusy || uploadingImage}>
-                {uploadingImage ? <Loader2 className="spin" size={16} /> : <ImagePlus size={16} />}
-              </button>
+          <div className="note-editor-scroll">
+            <div className="note-document-meta">
               <input
-                ref={imageInputRef}
-                type="file"
-                accept="image/*"
-                hidden
-                onChange={(event) => void uploadImage(event.target.files?.[0])}
-              />
-            </div>
-            <div className="note-ai-tools">
-              <button disabled={aiBusy} onClick={() => askAi(`${activePrompt()}，润色语言并保持原意，直接更新这篇笔记。`)}><Bot size={15} /> 润色</button>
-              <button disabled={aiBusy} onClick={() => askAi(`${activePrompt()}，总结核心要点并直接追加到这篇笔记。`)}><Sparkles size={15} /> 总结</button>
-              <button disabled={aiBusy} onClick={() => askAi(`${activePrompt()}，提取其中的待办事项并创建事件。`)}><Check size={15} /> 提取待办</button>
-            </div>
-          </div>
-
-          <div
-            ref={editorRef}
-            className={`note-rich-editor ${aiBusy ? "is-ai-busy" : ""}`}
-            contentEditable={!aiBusy}
-            suppressContentEditableWarning
-            onInput={syncEditorHtml}
-            data-placeholder="开始记录想法、资料或会议内容…"
-          />
-
-          <div className="note-editor-footer">
-            <label className="note-tags-input">
-              <span>标签</span>
-              <input
-                value={tagsText}
+                className="note-title-input modern-title"
+                value={title}
                 disabled={aiBusy}
                 onChange={(event) => {
-                  setTagsText(event.target.value);
+                  setTitle(event.target.value);
                   markDirty();
                 }}
-                placeholder="工作，灵感，阅读（逗号分隔）"
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    const editor = editorRef.current;
+                    if (editor) {
+                      editor.focus();
+                      placeCaretAtEnd(editor);
+                    }
+                  }
+                }}
+                placeholder="笔记标题"
               />
-            </label>
-            <button
-              className={pinned ? "note-footer-toggle active" : "note-footer-toggle"}
-              disabled={aiBusy}
-              onClick={() => {
-                setPinned((value) => !value);
-                markDirty();
+              <div className="note-date-caption">
+                {selectedNote ? formatNoteTime(selectedNote.updated_at) : "刚刚创建"}
+                {tagsText.trim() ? ` · ${tagsText.split(/[,，]/).map((tag) => tag.trim()).filter(Boolean).slice(0, 3).join(" / ")}` : ""}
+              </div>
+            </div>
+
+            <div
+              ref={editorRef}
+              className={`note-rich-editor modern-rich-editor ${aiBusy ? "is-ai-busy" : ""}`}
+              contentEditable={!aiBusy}
+              role="textbox"
+              aria-multiline="true"
+              aria-label="笔记正文"
+              suppressContentEditableWarning
+              onInput={handleEditorInput}
+              onKeyDown={handleEditorKeyDown}
+              onClick={handleEditorClick}
+              onPaste={handleEditorPaste}
+              onKeyUp={() => window.setTimeout(refreshFormatState, 0)}
+              onMouseUp={() => window.setTimeout(refreshFormatState, 0)}
+              onCompositionStart={() => { composingRef.current = true; }}
+              onCompositionEnd={() => {
+                composingRef.current = false;
+                syncEditorHtml();
               }}
-            >
-              {pinned ? <PinOff size={15} /> : <Pin size={15} />} {pinned ? "取消置顶" : "置顶"}
-            </button>
-            <button
-              className={knowledgeEnabled ? "note-footer-toggle active" : "note-footer-toggle"}
-              disabled={aiBusy}
-              onClick={() => {
-                setKnowledgeEnabled((value) => !value);
-                markDirty();
-              }}
-            >
-              <BookOpen size={15} /> {knowledgeEnabled ? "已加入知识库" : "加入知识库"}
-            </button>
-            {knowledgeEnabled && (
-              <button className="note-footer-toggle" onClick={() => void rebuildKnowledge()}>
-                <RefreshCw size={15} /> 重建知识
-              </button>
-            )}
-            <button className="note-footer-toggle" onClick={() => void openRevisions()}>
-              <ArchiveRestore size={15} /> 历史版本
-            </button>
-            <button className="note-footer-toggle danger" disabled={aiBusy} onClick={() => void deleteSelected()}>
-              <Trash2 size={15} /> 删除
-            </button>
-            <button className="note-save-button" onClick={() => void saveAndReturn()} disabled={saving || aiBusy}>
-              {saving ? <Loader2 className="spin" size={15} /> : <Check size={15} />} 保存
-            </button>
+              data-placeholder="开始记录…  输入 1. 空格自动编号，[] 空格创建待办清单"
+            />
           </div>
+
+          {aiMenuOpen && (
+            <div className="note-ai-popover" role="dialog" aria-label="AI 笔记助手">
+              <button disabled={aiBusy} onClick={() => { setAiMenuOpen(false); askAi(`${activePrompt()}，润色语言并保持原意，直接更新这篇笔记。`); }}><Bot size={16} /> 润色全文</button>
+              <button disabled={aiBusy} onClick={() => { setAiMenuOpen(false); askAi(`${activePrompt()}，总结核心要点并直接追加到这篇笔记。`); }}><Sparkles size={16} /> 总结并追加</button>
+              <button disabled={aiBusy} onClick={() => { setAiMenuOpen(false); askAi(`${activePrompt()}，提取其中的待办事项并创建事件。`); }}><SquareCheckBig size={16} /> 提取待办</button>
+              <button disabled={aiBusy} onClick={() => { setAiMenuOpen(false); askAi(`${activePrompt()}，在现有正文基础上继续扩写补充细节。`); }}><Edit3 size={16} /> 续写扩写</button>
+            </div>
+          )}
+
+          <div className="note-keyboard-toolbar" role="toolbar" aria-label="富文本工具栏">
+            <div className="note-format-scroll">
+              <button
+                type="button"
+                className={`note-toolbar-action ${aiMenuOpen ? "is-active" : ""}`}
+                onPointerDown={handleToolbarPointerDown}
+                onClick={() => { setAiMenuOpen((value) => !value); setSelectionMenu(null); }}
+                title="AI 助手"
+                aria-label="AI 助手"
+              >
+                <Sparkles size={19} /><span>AI</span>
+              </button>
+              <span className="note-toolbar-divider" aria-hidden="true" />
+              <button
+                type="button"
+                className={`note-toolbar-icon ${formatState.listType === "check" ? "is-active" : ""}`}
+                onPointerDown={handleToolbarPointerDown}
+                onClick={() => toggleListType("check")}
+                title="待办清单"
+                aria-label="待办清单"
+              >
+                <SquareCheckBig size={20} />
+              </button>
+              <button
+                type="button"
+                className={`note-toolbar-icon ${formatState.listType === "ul" ? "is-active" : ""}`}
+                onPointerDown={handleToolbarPointerDown}
+                onClick={() => toggleListType("ul")}
+                title="项目符号"
+                aria-label="无序列表"
+              >
+                <List size={20} />
+              </button>
+              <button
+                type="button"
+                className={`note-toolbar-icon ${formatState.listType === "ol" ? "is-active" : ""}`}
+                onPointerDown={handleToolbarPointerDown}
+                onClick={() => toggleListType("ol")}
+                title="编号列表"
+                aria-label="有序列表"
+              >
+                <ListOrdered size={20} />
+              </button>
+              <button
+                type="button"
+                className={`note-toolbar-icon ${formatState.blockType === "h2" ? "is-active" : ""}`}
+                onPointerDown={handleToolbarPointerDown}
+                onClick={() => runEditorCommand("formatBlock", formatState.blockType === "h2" ? "p" : "h2")}
+                title="小标题"
+                aria-label="标题样式"
+              >
+                <Heading2 size={20} />
+              </button>
+              <button
+                type="button"
+                className={`note-toolbar-icon ${formatState.blockquote ? "is-active" : ""}`}
+                onPointerDown={handleToolbarPointerDown}
+                onClick={() => runEditorCommand("formatBlock", "blockquote")}
+                title="引用"
+                aria-label="引用"
+              >
+                <Quote size={19} />
+              </button>
+              <span className="note-toolbar-divider" aria-hidden="true" />
+              <button type="button" className={`note-toolbar-icon ${formatState.bold ? "is-active" : ""}`} onPointerDown={handleToolbarPointerDown} onClick={() => runEditorCommand("bold")} title="加粗" aria-label="加粗"><Bold size={19} /></button>
+              <button type="button" className={`note-toolbar-icon ${formatState.italic ? "is-active" : ""}`} onPointerDown={handleToolbarPointerDown} onClick={() => runEditorCommand("italic")} title="斜体" aria-label="斜体"><Italic size={19} /></button>
+              <button type="button" className={`note-toolbar-icon ${formatState.underline ? "is-active" : ""}`} onPointerDown={handleToolbarPointerDown} onClick={() => runEditorCommand("underline")} title="下划线" aria-label="下划线"><Underline size={19} /></button>
+              <button type="button" className={`note-toolbar-icon ${formatState.strikeThrough ? "is-active" : ""}`} onPointerDown={handleToolbarPointerDown} onClick={() => runEditorCommand("strikeThrough")} title="删除线" aria-label="删除线"><Strikethrough size={19} /></button>
+              <span className="note-toolbar-divider" aria-hidden="true" />
+              <button type="button" className="note-toolbar-icon" onPointerDown={handleToolbarPointerDown} onClick={openImagePicker} disabled={aiBusy || uploadingImage} title="插入图片" aria-label="插入图片">
+                {uploadingImage ? <Loader2 className="spin" size={19} /> : <ImagePlus size={20} />}
+              </button>
+              <button type="button" className="note-toolbar-icon" onPointerDown={handleToolbarPointerDown} onClick={insertLink} title="插入链接" aria-label="插入链接"><Link2 size={19} /></button>
+              <button type="button" className="note-toolbar-icon" onPointerDown={handleToolbarPointerDown} onClick={insertHorizontalRule} title="分割线" aria-label="分割线"><SeparatorHorizontal size={20} /></button>
+              <button type="button" className={`note-toolbar-icon ${formatState.blockType === "pre" ? "is-active" : ""}`} onPointerDown={handleToolbarPointerDown} onClick={() => runEditorCommand("formatBlock", formatState.blockType === "pre" ? "p" : "pre")} title="代码块" aria-label="代码块"><Code2 size={19} /></button>
+              <button type="button" className="note-toolbar-icon" onPointerDown={handleToolbarPointerDown} onClick={() => runEditorCommand("justifyLeft")} title="左对齐" aria-label="左对齐"><AlignLeft size={19} /></button>
+              <button type="button" className="note-toolbar-icon" onPointerDown={handleToolbarPointerDown} onClick={() => runEditorCommand("justifyCenter")} title="居中对齐" aria-label="居中对齐"><AlignCenter size={19} /></button>
+              <button type="button" className="note-toolbar-icon" onPointerDown={handleToolbarPointerDown} onClick={() => runEditorCommand("removeFormat")} title="清除格式" aria-label="清除格式"><RemoveFormatting size={19} /></button>
+              <span className="note-toolbar-divider" aria-hidden="true" />
+              <button type="button" className="note-toolbar-icon" onPointerDown={handleToolbarPointerDown} onClick={() => handleUndoRedo("undo")} title="撤销" aria-label="撤销"><Undo2 size={19} /></button>
+              <button type="button" className="note-toolbar-icon" onPointerDown={handleToolbarPointerDown} onClick={() => handleUndoRedo("redo")} title="重做" aria-label="重做"><Redo2 size={19} /></button>
+            </div>
+            <button
+              type="button"
+              className="note-keyboard-dismiss"
+              onPointerDown={(event) => event.preventDefault()}
+              onClick={() => {
+                editorRef.current?.blur();
+                (document.activeElement as HTMLElement | null)?.blur?.();
+                setKeyboardInset(0);
+              }}
+              title="收起键盘"
+              aria-label="收起键盘"
+            >
+              <Keyboard size={20} />
+            </button>
+            <input
+              ref={imageInputRef}
+              type="file"
+              accept="image/*"
+              multiple
+              hidden
+              onChange={(event) => {
+                const files = Array.from(event.target.files ?? []).slice(0, 6);
+                void (async () => {
+                  for (const file of files) await uploadImage(file);
+                })();
+              }}
+            />
+          </div>
+
+          {selectionMenu && (
+            <div
+              className="note-selection-bubble"
+              role="toolbar"
+              aria-label="选中文字操作"
+              style={{ left: `${selectionMenu.x}px`, top: `${selectionMenu.y}px` }}
+              onPointerDown={(event) => { event.preventDefault(); rememberSelection(); }}
+            >
+              <button className={formatState.bold ? "active" : ""} onClick={() => runEditorCommand("bold")}><Bold size={16} /></button>
+              <button className={formatState.italic ? "active" : ""} onClick={() => runEditorCommand("italic")}><Italic size={16} /></button>
+              <button className={formatState.underline ? "active" : ""} onClick={() => runEditorCommand("underline")}><Underline size={16} /></button>
+              <button onClick={insertLink}><Link2 size={16} /></button>
+              <button onClick={() => { runEditorCommand("hiliteColor", "#fde68a"); }}>标记</button>
+            </div>
+          )}
+
+          {imageMenu && !dialog && createPortal(
+            <div className="note-image-modal-layer" role="presentation" onClick={() => setImageMenu(null)}>
+              <section
+                className="note-image-modal"
+                role="dialog"
+                aria-modal="true"
+                aria-label="图片查看与设置"
+                onClick={(event) => event.stopPropagation()}
+              >
+                <div className="note-image-modal-head">
+                  <strong>图片</strong>
+                  <button type="button" className="note-icon-close" onClick={() => setImageMenu(null)} aria-label="关闭图片窗口"><X size={18} /></button>
+                </div>
+                <div className="note-image-preview-stage">
+                  <img src={imageMenu.src} alt={imageMenu.alt} style={{ width: `${Math.min(imageMenu.width, 100)}%`, maxWidth: "100%" }} />
+                </div>
+                <div className="note-image-setting-group">
+                  <div className="note-image-setting-row">
+                    <span>显示大小</span>
+                    <div className="note-image-size-presets">
+                      {[35, 50, 75, 100].map((preset) => (
+                        <button
+                          type="button"
+                          key={preset}
+                          className={imageMenu.width === preset ? "active" : ""}
+                          onClick={() => applyImageSettings(preset, imageMenu.align)}
+                        >
+                          {preset === 100 ? "原宽" : `${preset}%`}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <label className="note-image-slider-row">
+                    <span>精细调整</span>
+                    <input
+                      type="range"
+                      min={25}
+                      max={100}
+                      step={5}
+                      value={imageMenu.width}
+                      onChange={(event) => applyImageSettings(Number(event.target.value), imageMenu.align)}
+                    />
+                    <strong>{imageMenu.width}%</strong>
+                  </label>
+                  <div className="note-image-setting-row">
+                    <span>对齐方式</span>
+                    <div className="note-image-align-group">
+                      <button type="button" className={imageMenu.align === "left" ? "active" : ""} onClick={() => applyImageSettings(imageMenu.width, "left")} aria-label="图片左对齐"><AlignLeft size={17} /></button>
+                      <button type="button" className={imageMenu.align === "center" ? "active" : ""} onClick={() => applyImageSettings(imageMenu.width, "center")} aria-label="图片居中"><AlignCenter size={17} /></button>
+                      <button type="button" className={imageMenu.align === "right" ? "active" : ""} onClick={() => applyImageSettings(imageMenu.width, "right")} aria-label="图片右对齐"><AlignRight size={17} /></button>
+                    </div>
+                  </div>
+                </div>
+                <div className="note-image-modal-actions">
+                  <button type="button" className="note-image-delete-button" onClick={deleteSelectedImage}><Trash2 size={16} /> 删除图片</button>
+                  <button type="button" className="note-image-done-button" onClick={() => setImageMenu(null)}>完成</button>
+                </div>
+              </section>
+            </div>,
+            document.body,
+          )}
+
+          {settingsOpen && !dialog && createPortal(
+            <div className="note-settings-modal-layer" role="presentation" onClick={() => setSettingsOpen(false)}>
+              <section className="note-settings-sheet" role="dialog" aria-modal="true" aria-label="笔记设置" onClick={(event) => event.stopPropagation()}>
+                <div className="note-settings-sheet-header">
+                  <strong>笔记设置</strong>
+                  <button type="button" className="note-icon-close" onClick={() => setSettingsOpen(false)} aria-label="关闭笔记设置"><X size={18} /></button>
+                </div>
+                <div className="note-settings-group">
+                  <label className="note-settings-field">
+                    <span>标签</span>
+                    <input
+                      value={tagsText}
+                      disabled={aiBusy}
+                      onChange={(event) => {
+                        setTagsText(event.target.value);
+                        markDirty();
+                      }}
+                      placeholder="工作，灵感，阅读（逗号分隔）"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className="note-settings-toggle-row"
+                    onClick={() => { setPinned((value) => !value); markDirty(); }}
+                  >
+                    <span><Pin size={17} /> 置顶记录</span>
+                    <span className={`apple-switch ${pinned ? "on" : ""}`} aria-hidden="true"><span /></span>
+                  </button>
+                  <button
+                    type="button"
+                    className="note-settings-toggle-row"
+                    onClick={() => { setKnowledgeEnabled((value) => !value); markDirty(); }}
+                  >
+                    <span><BookOpen size={17} /> 加入个人知识库</span>
+                    <span className={`apple-switch ${knowledgeEnabled ? "on" : ""}`} aria-hidden="true"><span /></span>
+                  </button>
+                </div>
+                <div className="note-settings-group">
+                  {knowledgeEnabled && (
+                    <button type="button" className="note-settings-action-row" onClick={() => { setSettingsOpen(false); void rebuildKnowledge(); }}>
+                      <RefreshCw size={16} /> 重新索引并提炼知识
+                    </button>
+                  )}
+                  <button type="button" className="note-settings-action-row" onClick={() => { setSettingsOpen(false); void openRevisions(); }}>
+                    <ArchiveRestore size={16} /> 历史版本
+                  </button>
+                </div>
+                <div className="note-settings-group">
+                  <button
+                    type="button"
+                    className="note-settings-action-row danger"
+                    disabled={aiBusy}
+                    onClick={() => { setSettingsOpen(false); void deleteSelected(); }}
+                  >
+                    <Trash2 size={16} /> 删除这篇记录
+                  </button>
+                </div>
+              </section>
+            </div>,
+            document.body,
+          )}
         </main>
       ) : (
         <>

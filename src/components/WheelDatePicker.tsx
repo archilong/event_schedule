@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef } from "react";
 
-interface WheelColumnOption {
+export interface WheelColumnOption {
   value: number | null;
   label: string;
 }
@@ -17,7 +17,7 @@ const ITEM_HEIGHT = 44;
 const VISIBLE_ITEMS = 5;
 const PADDING_ITEMS = Math.floor(VISIBLE_ITEMS / 2);
 
-function WheelColumn({ label, options, value, onChange, width }: WheelColumnProps) {
+export function WheelColumn({ label, options, value, onChange, width }: WheelColumnProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const timeoutRef = useRef<number | null>(null);
   const selectedIndex = Math.max(0, options.findIndex((option) => option.value === value));

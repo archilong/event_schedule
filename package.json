@@ -1,6 +1,6 @@
 {
   "name": "event-schedule",
-  "version": "0.0.49",
+  "version": "0.0.50",
   "private": true,
   "type": "module",
   "scripts": {
@@ -33,3 +33,4 @@
     "@types/react-dom": "^19.2.3"
   }
 }
+

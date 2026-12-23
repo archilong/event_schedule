@@ -21,10 +21,10 @@ ENV BACKUP_GIT_REPO=https://github.com/archilong/event_schedule_basement.git
 ENV BACKUP_GIT_BRANCH=data-backup
 ENV BACKUP_GIT_WORK_DIR=/tmp/event-schedule-backup-git
 ENV ASR_MODEL_PATH=/app/models/vosk-model-small-cn-0.22
-ENV APP_UPDATE_VERSION=0.0.49
-ENV APP_UPDATE_VERSION_CODE=56
+ENV APP_UPDATE_VERSION=0.0.50
+ENV APP_UPDATE_VERSION_CODE=57
 ENV APP_UPDATE_APK_URL=https://yulongcao1616-event-schedule-api.hf.space/app/apk
-ENV APP_UPDATE_NOTES="事件管家 0.0.49：记录模块默认打开记录子模块；修复从事件管家查看已创建事件时状态显示为旧值的问题。"
+ENV APP_UPDATE_NOTES="事件管家 0.0.50：优化移动端笔记编辑器，支持自动续接编号分点、可勾选待办清单、图片大小与对齐调整、底部贴键盘工具栏与撤销重做；修复事件时间选择点击设置后无法回填的问题。"
 ENV APP_UPDATE_REQUIRED=false
 ENV SQLITE_BUSY_TIMEOUT_SECONDS=15
 ENV SQLITE_SNAPSHOT_INTERVAL_SECONDS=30
@@ -53,3 +53,4 @@ RUN mkdir -p /data/uploads /data/butler-files /app/models \
 EXPOSE 7860
 
 CMD ["sh", "-c", "python -m uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-7860} --workers ${WEB_CONCURRENCY:-4}"]
+

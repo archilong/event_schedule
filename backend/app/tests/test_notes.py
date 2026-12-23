@@ -34,6 +34,44 @@ def test_note_html_sanitizer_keeps_safe_rich_content_and_removes_scripts():
     assert "<strong>正文</strong>" in cleaned
 
 
+def test_note_html_sanitizer_preserves_checklists_image_sizing_and_alignment_safely():
+    cleaned = sanitize_note_html(
+        '<ul class="note-checklist evil-class"><li class="note-checklist-item is-checked" onclick="evil()">'
+        '<input type="checkbox" checked onchange="evil()">已完成项</li>'
+        '<li><input type="text" value="hack">未完成项</li></ul>'
+        '<img src="/notes/assets/a/b" style="width:50%;position:fixed;inset:0;background:url(javascript:alert(1))" data-align="left">'
+        '<p style="text-align:center;color:red" onclick="evil()">居中</p><hr onclick="evil()">'
+    )
+    assert '<ul class="note-checklist">' in cleaned
+    assert 'class="is-checked note-checklist-item"' in cleaned or 'class="note-checklist-item is-checked"' in cleaned
+    assert '<input type="checkbox" checked>' in cleaned
+    assert 'type="text"' not in cleaned
+    assert "onclick" not in cleaned and "onchange" not in cleaned
+    assert 'style="width:50%;max-width:100%;"' in cleaned
+    assert 'data-align="left"' in cleaned
+    assert 'style="text-align:center;"' in cleaned
+    assert "<hr>" in cleaned
+    assert "position:fixed" not in cleaned and "javascript:" not in cleaned
+
+    plain = notes.plain_text_from_html(
+        '<ul class="note-checklist"><li><input type="checkbox" checked>已办</li>'
+        '<li><input type="checkbox">待办</li></ul>'
+    )
+    assert "☑" in plain and "已办" in plain
+    assert "☐" in plain and "待办" in plain
+
+
+def test_markdown_to_html_converts_ai_checklists_to_interactive_checkboxes():
+    html = markdown_to_html("## 本周待办\n\n- [ ] 写总结\n- [x] 发邮件\n\n- 普通项目\n- 第二项")
+    assert html.count("<input type=\"checkbox\"") == 2
+    assert '<input type="checkbox" checked>' in html
+    assert 'class="note-checklist"' in html
+    assert "</check>" not in html
+    assert "<ul><li>普通项目</li><li>第二项</li></ul>" in html
+    plain = notes.plain_text_from_html(html)
+    assert "写总结" in plain and "发邮件" in plain and "☐" in plain and "☑" in plain
+
+
 def test_markdown_conversion_is_safe_and_chunking_builds_searchable_knowledge():
     engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
     SQLModel.metadata.create_all(engine)

@@ -1986,7 +1986,8 @@ body {
   border-top: 0.5px solid var(--line);
 }
 
-.apple-event-reminder-time label {
+.apple-event-reminder-time label,
+.apple-reminder-picker-field {
   flex: 1;
   min-width: 0;
   display: flex;
@@ -1994,6 +1995,19 @@ body {
   gap: 4px;
   font-size: 12px;
   color: var(--muted);
+}
+
+.apple-reminder-picker-field .apple-datetime-trigger {
+  min-height: 36px;
+  padding: 0 10px;
+  border-radius: 10px;
+  background: var(--panel);
+  font-size: 13.5px;
+}
+
+.apple-reminder-picker-field .apple-datetime-icon {
+  width: 15px;
+  height: 15px;
 }
 
 .apple-event-reminder-time input[type="datetime-local"] {
@@ -2662,6 +2676,88 @@ body {
   background: var(--surface-subtle);
   color: var(--muted);
   cursor: pointer;
+}
+
+.apple-datetime-trigger {
+  min-width: 0;
+}
+
+.apple-datetime-icon {
+  flex: 0 0 auto;
+  color: var(--blue);
+}
+
+.apple-datetime-sheet {
+  width: min(460px, 100%);
+}
+
+.apple-datetime-body {
+  padding: 12px 14px 4px;
+}
+
+.wheel-datetime-picker {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel);
+  user-select: none;
+}
+
+.wheel-datetime-labels {
+  display: flex;
+  align-items: center;
+  height: 28px;
+  border-bottom: 0.5px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: center;
+}
+
+.wheel-datetime-columns {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  height: 220px;
+  overflow: hidden;
+}
+
+.wheel-datetime-columns .wheel-selection-band {
+  top: 50%;
+  right: 6px;
+  left: 6px;
+}
+
+.apple-datetime-actions {
+  display: flex;
+  gap: 10px;
+  padding: 10px 16px 16px;
+}
+
+.apple-datetime-cancel,
+.apple-datetime-confirm {
+  flex: 1;
+  min-height: 46px;
+  border: 0;
+  border-radius: 12px;
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.apple-datetime-cancel {
+  background: var(--surface-subtle);
+  color: var(--ink);
+}
+
+.apple-datetime-confirm {
+  background: var(--blue);
+  color: #fff;
+}
+
+.apple-datetime-cancel:active,
+.apple-datetime-confirm:active {
+  transform: scale(0.98);
 }
 
 .apple-sheet-options {

@@ -62,6 +62,7 @@ import {
   type WorkspaceDiffBucket,
 } from "./offlineSync";
 import { AppleSegmentSelect, AppleSelect, type ApplePickerOption } from "./components/ApplePicker";
+import { AppleDateTimePicker } from "./components/AppleDateTimePicker";
 import { ButlerIcon } from "./components/ButlerIcon";
 import { compareTags, sortTags } from "./utils/tags";
 import { ButlerModule as ButlerModuleComponent } from "./components/ButlerModule";
@@ -3184,20 +3185,30 @@ function CreateEventModal({
               事件名称
               <input value={title} onChange={(event) => setTitle(event.target.value)} placeholder="例如：提交报名表" autoFocus />
             </label>
-            <label className="wide">
-              任务开始时间
-              <input type="datetime-local" value={startAt} onChange={(event) => setStartAt(event.target.value)} />
-            </label>
-            <label className="wide">
-              事件截止时间
-              <input type="datetime-local" value={deadlineAt} onChange={(event) => setDeadlineAt(event.target.value)} />
+            <div className="wide apple-form-field">
+              <span className="apple-form-field-label">任务开始时间</span>
+              <AppleDateTimePicker
+                value={startAt}
+                onChange={setStartAt}
+                title="选择任务开始时间"
+                ariaLabel="任务开始时间"
+              />
+            </div>
+            <div className="wide apple-form-field">
+              <span className="apple-form-field-label">事件截止时间</span>
+              <AppleDateTimePicker
+                value={deadlineAt}
+                onChange={setDeadlineAt}
+                title="选择事件截止时间"
+                ariaLabel="事件截止时间"
+              />
               <div className="apple-quick-time-row">
                 <button type="button" className="apple-quick-time-chip" onClick={() => applyQuickDeadline(0, 18)}>今天 18:00</button>
                 <button type="button" className="apple-quick-time-chip" onClick={() => applyQuickDeadline(1, 18)}>明天 18:00</button>
                 <button type="button" className="apple-quick-time-chip" onClick={() => applyQuickDeadline(3, 18)}>3天后</button>
                 <button type="button" className="apple-quick-time-chip" onClick={() => applyQuickDeadline(7, 18)}>一周后</button>
               </div>
-            </label>
+            </div>
             <div className="apple-form-field">
               <span className="apple-form-field-label">标签</span>
               <AppleSelect
@@ -3252,14 +3263,17 @@ function CreateEventModal({
               </div>
               {reminderEnabled && (
                 <div className="apple-event-reminder-time">
-                  <label>
+                  <div className="apple-reminder-picker-field">
                     <span>提醒时间（可选）</span>
-                    <input
-                      type="datetime-local"
+                    <AppleDateTimePicker
                       value={reminderAt}
-                      onChange={(event) => setReminderAt(event.target.value)}
+                      onChange={setReminderAt}
+                      fallbackValue={deadlineAt}
+                      title="选择提醒时间"
+                      ariaLabel="提醒时间（可选）"
+                      placeholder="按截止时间"
                     />
-                  </label>
+                  </div>
                   {reminderAt && (
                     <button
                       type="button"
@@ -5026,14 +5040,24 @@ function EventDrawer({
           <strong>{formatDateTime(event.issued_at)}</strong>
         </div>
         <div className="drawer-time-grid">
-          <label>
-            开始时间
-            <input type="datetime-local" value={start} onChange={(change) => setStart(change.target.value)} />
-          </label>
-          <label>
-            截止时间
-            <input type="datetime-local" value={deadline} onChange={(change) => setDeadline(change.target.value)} />
-          </label>
+          <div className="apple-form-field">
+            <span className="apple-form-field-label">开始时间</span>
+            <AppleDateTimePicker
+              value={start}
+              onChange={setStart}
+              title="选择开始时间"
+              ariaLabel="开始时间"
+            />
+          </div>
+          <div className="apple-form-field">
+            <span className="apple-form-field-label">截止时间</span>
+            <AppleDateTimePicker
+              value={deadline}
+              onChange={setDeadline}
+              title="选择截止时间"
+              ariaLabel="截止时间"
+            />
+          </div>
         </div>
         <div className="apple-form-field">
           <span className="apple-form-field-label">标签</span>
@@ -5097,14 +5121,17 @@ function EventDrawer({
           </div>
           {reminderEnabled && (
             <div className="apple-event-reminder-time">
-              <label>
+              <div className="apple-reminder-picker-field">
                 <span>提醒时间（可选）</span>
-                <input
-                  type="datetime-local"
+                <AppleDateTimePicker
                   value={reminderAt}
-                  onChange={(change) => setReminderAt(change.target.value)}
+                  onChange={setReminderAt}
+                  fallbackValue={deadline}
+                  title="选择提醒时间"
+                  ariaLabel="提醒时间（可选）"
+                  placeholder="按截止时间"
                 />
-              </label>
+              </div>
               {reminderAt && (
                 <button
                   type="button"

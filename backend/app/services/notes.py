@@ -39,6 +39,7 @@ KNOWLEDGE_SEARCH_MAX_CHUNKS = 3000
 ALLOWED_TAGS = {
     "p",
     "br",
+    "hr",
     "h1",
     "h2",
     "h3",
@@ -58,8 +59,9 @@ ALLOWED_TAGS = {
     "img",
     "div",
     "span",
+    "input",
 }
-VOID_TAGS = {"br", "img"}
+VOID_TAGS = {"br", "hr", "img", "input"}
 BLOCK_TAGS = {
     "p",
     "div",
@@ -69,7 +71,27 @@ BLOCK_TAGS = {
     "li",
     "blockquote",
     "pre",
+    "hr",
 }
+_IMG_STYLE_WIDTH_RE = re.compile(r"^width:\s*(\d{1,3})%(?:;|$)", re.IGNORECASE)
+_ALIGN_STYLE_RE = re.compile(r"^text-align:\s*(left|center|right)(?:;|$)", re.IGNORECASE)
+
+
+def _clean_img_style(raw: str) -> str:
+    for part in raw.split(";"):
+        match = _IMG_STYLE_WIDTH_RE.match(part.strip())
+        if match:
+            percent = max(10, min(100, int(match.group(1))))
+            return f"width:{percent}%;max-width:100%;"
+    return ""
+
+
+def _clean_align_style(raw: str) -> str:
+    for part in raw.split(";"):
+        match = _ALIGN_STYLE_RE.match(part.strip())
+        if match:
+            return f"text-align:{match.group(1).lower()};"
+    return ""
 _knowledge_refresh_generations: dict[str, int] = {}
 _knowledge_refresh_timers: dict[str, threading.Timer] = {}
 
@@ -94,7 +116,30 @@ class _Sanitizer(HTMLParser):
             if not _safe_image_url(src):
                 return
             alt = html.escape(attr_map.get("alt", "")[:300], quote=True)
-            self.output.append(f'<img src="{html.escape(src, quote=True)}" alt="{alt}">')
+            style = _clean_img_style(attr_map.get("style", ""))
+            align = attr_map.get("data-align", "").strip().lower()
+            align_attr = f' data-align="{align}"' if align in {"left", "center", "right"} else ""
+            style_attr = f' style="{html.escape(style, quote=True)}"' if style else ""
+            self.output.append(
+                f'<img src="{html.escape(src, quote=True)}" alt="{alt}"{align_attr}{style_attr}>'
+            )
+            return
+        if tag == "input":
+            if attr_map.get("type", "").strip().lower() != "checkbox":
+                return
+            checked = " checked" if "checked" in attr_map else ""
+            self.output.append(f'<input type="checkbox"{checked}>')
+            return
+        if tag in {"ul", "li"}:
+            classes = set(attr_map.get("class", "").split())
+            wanted = classes & ({"note-checklist"} if tag == "ul" else {"note-checklist-item", "is-checked"})
+            class_attr = f' class="{html.escape(" ".join(sorted(wanted)), quote=True)}"' if wanted else ""
+            self.output.append(f"<{tag}{class_attr}>")
+            if tag not in VOID_TAGS:
+                self.open_tags.append(tag)
+            return
+        if tag == "hr":
+            self.output.append("<hr>")
             return
         if tag == "a":
             href = attr_map.get("href", "").strip()
@@ -107,7 +152,9 @@ class _Sanitizer(HTMLParser):
         elif tag == "br":
             self.output.append("<br>")
         else:
-            self.output.append(f"<{tag}>")
+            style = _clean_align_style(attr_map.get("style", "")) if tag in BLOCK_TAGS else ""
+            style_attr = f' style="{html.escape(style, quote=True)}"' if style else ""
+            self.output.append(f"<{tag}{style_attr}>")
         if tag not in VOID_TAGS:
             self.open_tags.append(tag)
 
@@ -149,6 +196,10 @@ class _TextExtractor(HTMLParser):
         tag = tag.lower()
         if tag in {"script", "style"}:
             self.skip_depth += 1
+        elif tag == "input":
+            attr_map = {key.lower(): value for key, value in attrs}
+            if attr_map.get("type", "checkbox") == "checkbox":
+                self.parts.append("☑ " if "checked" in attr_map else "☐ ")
         elif tag in BLOCK_TAGS or tag == "br":
             self.parts.append("\n")
 
@@ -293,7 +344,7 @@ def markdown_to_html(markdown: str) -> str:
     def close_list() -> None:
         nonlocal list_type
         if list_type:
-            output.append(f"</{list_type}>")
+            output.append("</ul>" if list_type == "check" else f"</{list_type}>")
             list_type = None
 
     for line in lines:
@@ -318,17 +369,26 @@ def markdown_to_html(markdown: str) -> str:
             level = len(heading.group(1))
             output.append(f"<h{level}>{_inline_markdown(heading.group(2))}</h{level}>")
             continue
+        checklist = re.match(r"^[-*]\s+\[([ xX])\]\s*(.*)$", stripped)
         unordered = re.match(r"^[-*]\s+(.+)$", stripped)
         ordered = re.match(r"^\d+[.)]\s+(.+)$", stripped)
-        if unordered or ordered:
+        if checklist or unordered or ordered:
             flush_paragraph()
-            wanted = "ul" if unordered else "ol"
+            wanted = "check" if checklist else ("ul" if unordered else "ol")
             if list_type != wanted:
                 close_list()
                 list_type = wanted
-                output.append(f"<{wanted}>")
-            item = (unordered or ordered).group(1)  # type: ignore[union-attr]
-            output.append(f"<li>{_inline_markdown(item)}</li>")
+                output.append('<ul class="note-checklist">' if wanted == "check" else f"<{wanted}>")
+            if checklist:
+                checked = checklist.group(1).lower() == "x"
+                item_class = "note-checklist-item is-checked" if checked else "note-checklist-item"
+                checked_attr = " checked" if checked else ""
+                output.append(
+                    f'<li class="{item_class}"><input type="checkbox"{checked_attr}>{_inline_markdown(checklist.group(2))}</li>'
+                )
+            else:
+                item = (unordered or ordered).group(1)  # type: ignore[union-attr]
+                output.append(f"<li>{_inline_markdown(item)}</li>")
             continue
         if stripped.startswith(">"):
             flush_paragraph()
