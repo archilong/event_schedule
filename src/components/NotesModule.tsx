@@ -1114,7 +1114,7 @@ export function NotesModule({
         onBirthdaysChanged?.(cached.birthdays);
         onAnniversariesChanged?.(cached.anniversaries);
         onHolidaysChanged?.(cached.holidays);
-        setMode(cached.mode);
+        setMode(knowledgeOnly ? "knowledge" : initialMode);
         setKnowledgeOverview(cached.knowledgeOverview);
         setKnowledgeQuery(cached.knowledgeQuery);
         setKnowledgeHits(cached.knowledgeHits);
@@ -1133,7 +1133,7 @@ export function NotesModule({
     return () => {
       cancelled = true;
     };
-  }, [accountId]);
+  }, [accountId, initialMode, knowledgeOnly]);
 
   useEffect(() => {
     if (!cacheReady) return;

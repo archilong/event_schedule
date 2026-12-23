@@ -1039,6 +1039,11 @@ function App() {
 
   const upsertEvent = useCallback((updatedEvent: EventItem) => upsertEvents([updatedEvent]), [upsertEvents]);
 
+  const selectLatestEvent = useCallback((event: EventItem) => {
+    const latest = eventsRef.current.find((item) => item.id === event.id);
+    setSelectedEvent(latest ?? event);
+  }, []);
+
   const removeEventLocally = useCallback((eventId: string) => {
     setEvents((current) => current.filter((event) => event.id !== eventId));
     setSelectedEvent((current) => current?.id === eventId ? null : current);
@@ -2131,7 +2136,7 @@ function App() {
                 void mergeRemoteRecordsIntoLocal(authUser.id, { birthdays: items });
               }
             }}
-            onSelectEvent={setSelectedEvent}
+            onSelectEvent={selectLatestEvent}
             renderCreateModal={renderButlerCreateModal}
             nativeBridge={EventScheduleNative}
             formatDateTime={formatDateTime}
@@ -2300,7 +2305,7 @@ function App() {
             tagMap={tagMap}
             models={models}
             refresh={refresh}
-            onSelectEvent={setSelectedEvent}
+            onSelectEvent={selectLatestEvent}
             requestConfirm={setConfirmAction}
             logout={logout}
             renderModelsView={() => <ModelsView models={models} refresh={refresh} embedded />}
