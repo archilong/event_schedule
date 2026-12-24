@@ -281,7 +281,7 @@ public class EventScheduleNativePlugin extends Plugin {
     @PluginMethod
     public void openNotificationListenerSettings(PluginCall call) {
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 Intent detail = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
                     .putExtra(
                         Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
@@ -348,8 +348,11 @@ public class EventScheduleNativePlugin extends Plugin {
 
     @PluginMethod
     public void testAlarmVibration(PluginCall call) {
-        AlarmEffects.startVibration(getContext());
-        new Handler(Looper.getMainLooper()).postDelayed(AlarmEffects::stopVibration, 1800L);
+        int generation = AlarmEffects.startVibration(getContext());
+        new Handler(Looper.getMainLooper()).postDelayed(
+            () -> AlarmEffects.stopVibrationIfGeneration(generation),
+            1800L
+        );
         call.resolve();
     }
 
@@ -564,7 +567,7 @@ public class EventScheduleNativePlugin extends Plugin {
             try {
                 apkFile = downloadApk(sourceUrl, this::emitApkDownloadProgress);
                 File finalApkFile = apkFile;
-                getActivity().runOnUiThread(() -> {
+                runOnUiThreadIfAlive(() -> {
                     try {
                         launchApkInstaller(finalApkFile);
                         JSObject result = new JSObject();
@@ -576,7 +579,7 @@ public class EventScheduleNativePlugin extends Plugin {
                 });
             } catch (Exception error) {
                 if (apkFile != null) apkFile.delete();
-                getActivity().runOnUiThread(() -> call.reject("Failed to download the APK", error));
+                runOnUiThreadIfAlive(() -> call.reject("Failed to download the APK", error));
             }
         }, "event-schedule-apk-download").start();
     }
@@ -614,9 +617,9 @@ public class EventScheduleNativePlugin extends Plugin {
                 metadata.put("modifiedAt", modifiedAt.isBlank() ? String.valueOf(System.currentTimeMillis()) : modifiedAt);
                 metadata.put("localFileName", localFileName);
                 saveButlerFileMetadata(metadata);
-                getActivity().runOnUiThread(() -> call.resolve(metadata));
+                runOnUiThreadIfAlive(() -> call.resolve(metadata));
             } catch (Exception error) {
-                getActivity().runOnUiThread(() -> call.reject("Failed to download the generated file", error));
+                runOnUiThreadIfAlive(() -> call.reject("Failed to download the generated file", error));
             }
         }, "event-schedule-butler-file-download").start();
     }
@@ -858,6 +861,7 @@ public class EventScheduleNativePlugin extends Plugin {
         scheduledAlarmIds.addAll(loadScheduledAlarmIds());
         for (int id : scheduledAlarmIds) {
             SystemAlarmReceiver.cancel(getContext(), id);
+            SystemAlarmReceiver.cancel(getContext(), AlarmDismissReceiver.snoozeIdFor(id));
         }
         scheduledAlarmIds.clear();
         saveScheduledAlarmIds();
@@ -988,12 +992,22 @@ public class EventScheduleNativePlugin extends Plugin {
         return (int) Math.min(100L, downloadedBytes * 100L / totalBytes);
     }
 
+    private void runOnUiThreadIfAlive(Runnable task) {
+        android.app.Activity activity = getActivity();
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+        activity.runOnUiThread(() -> {
+            if (!activity.isFinishing() && !activity.isDestroyed()) {
+                task.run();
+            }
+        });
+    }
+
     private void emitApkDownloadProgress(long downloadedBytes, long totalBytes, int percent) {
         JSObject progress = new JSObject();
         progress.put("downloadedBytes", downloadedBytes);
         progress.put("totalBytes", totalBytes);
         progress.put("percent", percent);
-        getActivity().runOnUiThread(() -> notifyListeners(APK_DOWNLOAD_PROGRESS_EVENT, progress));
+        runOnUiThreadIfAlive(() -> notifyListeners(APK_DOWNLOAD_PROGRESS_EVENT, progress));
     }
 
     private interface ApkDownloadProgressListener {
@@ -1104,23 +1118,36 @@ public class EventScheduleNativePlugin extends Plugin {
         SharedPreferences preferences = context.getSharedPreferences(ALARM_PREFS, Context.MODE_PRIVATE);
         String raw = preferences.getString(ALARM_PAYLOADS, "[]");
         long now = System.currentTimeMillis();
+        long dayMs = 24L * 60L * 60L * 1000L;
+        JSONArray alarms;
         try {
-            JSONArray alarms = new JSONArray(raw);
-            for (int index = 0; index < alarms.length(); index += 1) {
+            alarms = new JSONArray(raw);
+        } catch (Exception ignored) {
+            preferences.edit().remove(ALARM_PAYLOADS).remove(ALARM_IDS).apply();
+            return;
+        }
+        boolean changed = false;
+        for (int index = 0; index < alarms.length(); index += 1) {
+            try {
                 JSONObject alarm = alarms.getJSONObject(index);
                 long at = alarm.optLong("at", 0L);
+                if (at <= 0L) continue;
                 boolean repeatsDaily = alarm.optBoolean("repeatsDaily", false);
-                while (repeatsDaily && at <= now) {
-                    at += 24L * 60L * 60L * 1000L;
+                if (repeatsDaily && at <= now) {
+                    long days = ((now - at) / dayMs) + 1L;
+                    at = at + days * dayMs;
                     alarm.put("at", at);
+                    changed = true;
                 }
                 if (at <= now) continue;
                 Intent intent = intentFromAlarmPayload(context, alarm, at);
                 SystemAlarmReceiver.schedule(context, intent, at);
+            } catch (Exception ignored) {
+                // Skip invalid or unschedulable single alarm without wiping remaining alarms.
             }
+        }
+        if (changed) {
             preferences.edit().putString(ALARM_PAYLOADS, alarms.toString()).apply();
-        } catch (Exception ignored) {
-            preferences.edit().remove(ALARM_PAYLOADS).remove(ALARM_IDS).apply();
         }
     }
 

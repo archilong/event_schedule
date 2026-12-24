@@ -9,6 +9,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.media.AudioAttributes;
+import android.net.Uri;
 import android.os.Build;
 
 import androidx.core.app.NotificationCompat;
@@ -43,6 +44,16 @@ public class BandPulseController extends BroadcastReceiver {
             .apply();
         postPulse(app, originalId, title, body, 1);
         scheduleNext(app, System.currentTimeMillis() + PULSE_INTERVAL_MS);
+    }
+
+    public static synchronized int getActiveOriginalId(Context context) {
+        SharedPreferences sp = prefs(context);
+        if (!sp.getBoolean(KEY_ACTIVE, false)) return 0;
+        return sp.getInt(KEY_ORIGINAL_ID, 0);
+    }
+
+    public static boolean isPulseNotificationId(int notificationId) {
+        return notificationId >= 3_000_000 && notificationId < 13_000_000;
     }
 
     public static synchronized void stop(Context context, boolean cancelNotifications) {
@@ -84,42 +95,51 @@ public class BandPulseController extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
         if (!ACTION_PULSE_TICK.equals(intent.getAction())) return;
-        SharedPreferences sp = prefs(context);
+        handleTick(context.getApplicationContext());
+    }
+
+    private static synchronized void handleTick(Context app) {
+        SharedPreferences sp = prefs(app);
         if (!sp.getBoolean(KEY_ACTIVE, false)) return;
         long now = System.currentTimeMillis();
         if (now >= sp.getLong(KEY_END_AT, 0)) {
-            stop(context, false);
+            cancelActive(app, true);
             return;
         }
-        int seq = sp.getInt(KEY_SEQUENCE, 1) + 1;
+        int originalId = sp.getInt(KEY_ORIGINAL_ID, 0);
+        int previousSeq = sp.getInt(KEY_SEQUENCE, 1);
+        int seq = previousSeq + 1;
         sp.edit().putInt(KEY_SEQUENCE, seq).apply();
+        NotificationManagerCompat.from(app).cancel(pulseNotificationId(originalId, previousSeq));
         postPulse(
-            context.getApplicationContext(),
-            sp.getInt(KEY_ORIGINAL_ID, 0),
+            app,
+            originalId,
             sp.getString(KEY_TITLE, "事件管家提醒"),
             sp.getString(KEY_BODY, ""),
             seq
         );
-        scheduleNext(context.getApplicationContext(), now + PULSE_INTERVAL_MS);
+        scheduleNext(app, now + PULSE_INTERVAL_MS);
     }
 
     private static void postPulse(Context context, int originalId, String title, String body, int sequence) {
         createChannel(context);
         Intent dismiss = new Intent(context, AlarmDismissReceiver.class)
             .setAction(AlarmDismissReceiver.ACTION_DISMISS_ALARM)
+            .setData(Uri.parse("eventschedule://alarm/pulse/" + originalId + "/" + sequence))
             .putExtra(SystemAlarmReceiver.EXTRA_ID, originalId)
             .putExtra(AlarmDismissReceiver.EXTRA_STOP_ALL, true)
             .putExtra(AlarmDismissReceiver.EXTRA_FROM_PULSE, true);
-        int piRequestCode = 800000 + (originalId % 100000) + (sequence * 37 % 100000);
+        int piRequestCode = 4_000_000 + Math.floorMod(originalId, 100_000) * 10 + (sequence % 10);
         PendingIntent dismissPi = PendingIntent.getBroadcast(
             context, piRequestCode, dismiss, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
 
         Intent contentIntent = new Intent(context, MainActivity.class)
             .setAction(MainActivity.ACTION_OPEN_EVENTS)
+            .setData(Uri.parse("eventschedule://alarm/pulse-open/" + originalId))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent contentPi = PendingIntent.getActivity(
-            context, 880000 + (originalId % 100000), contentIntent,
+            context, 5_000_000 + Math.floorMod(originalId, 100_000), contentIntent,
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
 

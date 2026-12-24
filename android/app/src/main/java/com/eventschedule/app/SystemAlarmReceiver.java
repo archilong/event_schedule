@@ -10,6 +10,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
 import android.media.AudioAttributes;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
@@ -45,6 +46,7 @@ public class SystemAlarmReceiver extends BroadcastReceiver {
         String channelId = channelIdFor(sound, vibration);
         Intent alarmActivityIntent = new Intent(context, SystemAlarmActivity.class)
             .setAction(ACTION_SYSTEM_ALARM)
+            .setData(Uri.parse("eventschedule://alarm/open/" + id))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP)
             .putExtras(intent);
         PendingIntent fullScreenIntent = PendingIntent.getActivity(
@@ -57,22 +59,24 @@ public class SystemAlarmReceiver extends BroadcastReceiver {
 
         Intent dismissIntent = new Intent(context, AlarmDismissReceiver.class)
             .setAction(AlarmDismissReceiver.ACTION_DISMISS_ALARM)
+            .setData(Uri.parse("eventschedule://alarm/dismiss/" + id))
             .putExtras(intent)
             .putExtra(SystemAlarmReceiver.EXTRA_ID, id);
         PendingIntent dismissPendingIntent = PendingIntent.getBroadcast(
             context,
-            id + 100000,
+            1_000_000 + Math.floorMod(id, 900_000),
             dismissIntent,
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
         Intent snoozeIntent = new Intent(context, AlarmDismissReceiver.class)
             .setAction(AlarmDismissReceiver.ACTION_DISMISS_ALARM)
+            .setData(Uri.parse("eventschedule://alarm/snooze/" + id))
             .putExtras(intent)
             .putExtra(SystemAlarmReceiver.EXTRA_ID, id)
             .putExtra(AlarmDismissReceiver.EXTRA_SNOOZE_MINUTES, 5);
         PendingIntent snoozePendingIntent = PendingIntent.getBroadcast(
             context,
-            id + 200000,
+            2_000_000 + Math.floorMod(id, 900_000),
             snoozeIntent,
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
@@ -118,16 +122,19 @@ public class SystemAlarmReceiver extends BroadcastReceiver {
         try {
             NotificationManagerCompat.from(context).notify(id, builder.build());
             AlarmEffects.trackNotification(id);
+            AlarmEffects.setActiveAlarmId(id);
         } catch (SecurityException ignored) {
             // Android 13+ can deny notification permission; AlarmClock still wakes and keeps a status-bar alarm.
         }
 
-        BandPulseController.start(
-            context,
-            id,
-            intent.getStringExtra(EXTRA_TITLE),
-            intent.getStringExtra(EXTRA_BODY)
-        );
+        if (vibration) {
+            BandPulseController.start(
+                context,
+                id,
+                intent.getStringExtra(EXTRA_TITLE),
+                intent.getStringExtra(EXTRA_BODY)
+            );
+        }
 
         try {
             if (fullScreenOptions != null) {
@@ -141,9 +148,14 @@ public class SystemAlarmReceiver extends BroadcastReceiver {
 
         if (intent.getBooleanExtra(EXTRA_REPEATS_DAILY, false)) {
             Intent nextIntent = new Intent(intent);
-            long nextAt = System.currentTimeMillis() + DAY_MS;
-            while (nextAt <= System.currentTimeMillis()) {
-                nextAt += DAY_MS;
+            long now = System.currentTimeMillis();
+            long baseAt = intent.getLongExtra(EXTRA_AT, now);
+            long nextAt;
+            if (baseAt > 0L) {
+                long days = baseAt <= now ? ((now - baseAt) / DAY_MS) + 1L : 0L;
+                nextAt = baseAt + days * DAY_MS;
+            } else {
+                nextAt = now + DAY_MS;
             }
             nextIntent.putExtra(EXTRA_AT, nextAt);
             schedule(context, nextIntent, nextAt);
@@ -153,21 +165,31 @@ public class SystemAlarmReceiver extends BroadcastReceiver {
 
     public static void schedule(Context context, Intent intent, long atMillis) {
         AlarmManager alarmManager = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+        if (alarmManager == null) return;
+        int id = intent.getIntExtra(EXTRA_ID, 0);
         PendingIntent pendingIntent = PendingIntent.getBroadcast(
             context,
-            intent.getIntExtra(EXTRA_ID, 0),
+            id,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
         Intent showIntent = new Intent(context, MainActivity.class);
         PendingIntent showPendingIntent = PendingIntent.getActivity(
             context,
-            intent.getIntExtra(EXTRA_ID, 0) + 500000,
+            3_000_000 + Math.floorMod(id, 900_000),
             showIntent,
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
-        AlarmManager.AlarmClockInfo alarmClockInfo = new AlarmManager.AlarmClockInfo(atMillis, showPendingIntent);
-        alarmManager.setAlarmClock(alarmClockInfo, pendingIntent);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !alarmManager.canScheduleExactAlarms()) {
+            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, atMillis, pendingIntent);
+            return;
+        }
+        try {
+            AlarmManager.AlarmClockInfo alarmClockInfo = new AlarmManager.AlarmClockInfo(atMillis, showPendingIntent);
+            alarmManager.setAlarmClock(alarmClockInfo, pendingIntent);
+        } catch (SecurityException denied) {
+            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, atMillis, pendingIntent);
+        }
     }
 
     public static void cancel(Context context, int id) {
@@ -182,12 +204,14 @@ public class SystemAlarmReceiver extends BroadcastReceiver {
             PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE
         );
         if (pendingIntent != null) {
-            alarmManager.cancel(pendingIntent);
+            if (alarmManager != null) alarmManager.cancel(pendingIntent);
             pendingIntent.cancel();
         }
         NotificationManagerCompat.from(context).cancel(id);
         AlarmEffects.untrackNotification(id);
-        AlarmEffects.stopAll();
+        if (id != 0 && AlarmEffects.getActiveAlarmId() == id) {
+            AlarmEffects.stopAll();
+        }
     }
 
     private static void createChannel(Context context) {

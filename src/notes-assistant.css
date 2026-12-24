@@ -4087,7 +4087,7 @@ button.nav-item.active.async-button-pending::after {
   color: #ef4444;
 }
 
-.apple-switch {
+.note-settings-toggle-row .apple-switch {
   position: relative;
   width: 46px;
   height: 28px;
@@ -4096,7 +4096,7 @@ button.nav-item.active.async-button-pending::after {
   transition: background-color 180ms ease;
 }
 
-.apple-switch > span {
+.note-settings-toggle-row .apple-switch > span {
   position: absolute;
   top: 2px;
   left: 2px;
@@ -4108,11 +4108,15 @@ button.nav-item.active.async-button-pending::after {
   transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.apple-switch.on {
+.note-settings-toggle-row .apple-switch > span::after {
+  content: none;
+}
+
+.note-settings-toggle-row .apple-switch.on {
   background: #34c759;
 }
 
-.apple-switch.on > span {
+.note-settings-toggle-row .apple-switch.on > span {
   transform: translateX(18px);
 }
 

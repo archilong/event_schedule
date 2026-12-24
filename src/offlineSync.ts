@@ -352,7 +352,20 @@ export function mergeServerWorkspaceData(
           mutation.kind === "noteGroup.create" || mutation.kind === "noteGroup.update" || mutation.kind === "noteGroup.delete")
         .map((mutation) => mutation.kind === "noteGroup.create" ? mutation.entity.id : mutation.id),
     );
+    const pendingNoteGroupDeleteIds = new Set(
+      currentMeta.queue
+        .map((entry) => entry.mutation)
+        .filter((mutation): mutation is Extract<LocalMutation, { kind: "noteGroup.delete" }> =>
+          mutation.kind === "noteGroup.delete")
+        .map((mutation) => mutation.id),
+    );
     const pendingPreference = currentMeta.queue.some((entry) => entry.mutation.kind === "preference.update");
+    const pendingHolidayReminderSwitch = currentMeta.queue.some(
+      (entry) => entry.mutation.kind === "preference.update" && "holiday_reminder_enabled" in entry.mutation.patch,
+    );
+    const pendingHolidayCalendarSwitch = currentMeta.queue.some(
+      (entry) => entry.mutation.kind === "preference.update" && "holiday_calendar_enabled" in entry.mutation.patch,
+    );
     const pendingBirthdayIds = new Set(
       currentMeta.queue
         .map((entry) => entry.mutation)
@@ -429,10 +442,12 @@ export function mergeServerWorkspaceData(
       ]);
     }
     if (patch.noteGroups) {
-      next.noteGroups = [
-        ...patch.noteGroups.filter((group) => !pendingNoteGroupIds.has(group.id)),
-        ...(next.noteGroups ?? []).filter((group) => pendingNoteGroupIds.has(group.id) && !patch.noteGroups!.some((incoming) => incoming.id === group.id)),
-      ].sort((left, right) => (left.sort_order ?? 0) - (right.sort_order ?? 0));
+      const remoteGroups = patch.noteGroups.filter(
+        (group) => !pendingNoteGroupIds.has(group.id) && !pendingNoteGroupDeleteIds.has(group.id),
+      );
+      next.noteGroups = upsert(next.noteGroups ?? [], remoteGroups)
+        .filter((group) => !pendingNoteGroupDeleteIds.has(group.id))
+        .sort((left, right) => (left.sort_order ?? 0) - (right.sort_order ?? 0));
     }
     if (patch.notes?.length) {
       next.notes = upsert(next.notes, patch.notes.filter((note) => !pendingNoteIds.has(note.id)));
@@ -453,7 +468,18 @@ export function mergeServerWorkspaceData(
       ];
     }
     if (patch.holidays) {
-      const remoteHolidays = patch.holidays.filter((item) => !pendingHolidayIds.has(item.id));
+      const localHolidayById = new Map((current.holidays ?? []).map((item) => [item.id, item]));
+      const remoteHolidays = patch.holidays.map((item) => {
+        if (pendingHolidayIds.has(item.id)) return localHolidayById.get(item.id) ?? item;
+        const local = localHolidayById.get(item.id);
+        if (!local || item.deleted_at) return item;
+        if (!pendingHolidayReminderSwitch && !pendingHolidayCalendarSwitch) return item;
+        return {
+          ...item,
+          reminder_enabled: pendingHolidayReminderSwitch ? local.reminder_enabled : item.reminder_enabled,
+          show_on_calendar: pendingHolidayCalendarSwitch ? local.show_on_calendar : item.show_on_calendar,
+        };
+      });
       next.holidays = [
         ...remoteHolidays,
         ...(current.holidays ?? []).filter((item) => !pendingHolidayIds.has(item.id) && !remoteHolidays.some((incoming) => incoming.id === item.id)),

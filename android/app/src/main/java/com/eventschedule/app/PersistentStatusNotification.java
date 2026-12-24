@@ -18,25 +18,34 @@ import org.json.JSONObject;
 public final class PersistentStatusNotification {
     private static final String PREFS = "event_schedule_persistent_status";
     private static final String PAYLOAD_KEY = "payload";
+    private static final String DAY_KEY = "day_key";
     private static final String CHILD_COUNT_KEY = "child_count";
     private static final String CHANNEL_ID = "event_butler_persistent_status_v1";
     private static final String GROUP_KEY = "com.eventschedule.app.TODAY_EVENTS";
-    private static final int SUMMARY_NOTIFICATION_ID = 730001;
-    private static final int CHILD_NOTIFICATION_ID_BASE = 731000;
-    private static final int MAX_CHILD_NOTIFICATIONS = 120;
+    private static final int SUMMARY_NOTIFICATION_ID = 2_000_001;
+    private static final int CHILD_NOTIFICATION_ID_BASE = 2_001_000;
+    private static final int MAX_CHILD_NOTIFICATIONS = 12;
 
     private PersistentStatusNotification() {}
 
+    private static String todayKey() {
+        java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US);
+        return fmt.format(new java.util.Date());
+    }
+
     public static synchronized boolean sync(Context context, JSONObject payload) {
         String serialized = payload.toString();
+        String dayKey = todayKey();
         SharedPreferences preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String previous = preferences.getString(PAYLOAD_KEY, "");
-        if (serialized.equals(previous) && hasActiveSummary(context)) {
+        String previousDay = preferences.getString(DAY_KEY, "");
+        if (serialized.equals(previous) && dayKey.equals(previousDay) && hasActiveSummary(context)) {
             return true;
         }
         preferences
             .edit()
             .putString(PAYLOAD_KEY, serialized)
+            .putString(DAY_KEY, dayKey)
             .apply();
         return render(context, payload);
     }
@@ -44,7 +53,11 @@ public final class PersistentStatusNotification {
     public static synchronized boolean restore(Context context) {
         SharedPreferences preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String raw = preferences.getString(PAYLOAD_KEY, "");
+        String savedDay = preferences.getString(DAY_KEY, "");
         if (raw == null || raw.isEmpty()) return false;
+        if (!savedDay.isEmpty() && !todayKey().equals(savedDay)) {
+            return false;
+        }
         try {
             return render(context, new JSONObject(raw));
         } catch (Exception ignored) {
@@ -57,6 +70,7 @@ public final class PersistentStatusNotification {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
             .remove(PAYLOAD_KEY)
+            .remove(DAY_KEY)
             .remove(CHILD_COUNT_KEY)
             .apply();
         NotificationManagerCompat.from(context).cancel(SUMMARY_NOTIFICATION_ID);
@@ -87,9 +101,9 @@ public final class PersistentStatusNotification {
                 if (!item.optString("title", "").isEmpty()) itemCount += 1;
             }
         }
-        String summaryText = itemCount > 0
-            ? "点击展开查看全部 " + itemCount + " 项"
-            : "今日暂无事件";
+        String summaryText = itemCount > MAX_CHILD_NOTIFICATIONS
+            ? "点击展开查看前 " + MAX_CHILD_NOTIFICATIONS + " 项（共 " + itemCount + " 项）"
+            : (itemCount > 0 ? "点击展开查看全部 " + itemCount + " 项" : "今日暂无事件");
         cancelExtraChildren(context, itemCount, previousCount);
 
         PendingIntent openEvents = actionIntent(context, MainActivity.ACTION_OPEN_EVENTS, 1);

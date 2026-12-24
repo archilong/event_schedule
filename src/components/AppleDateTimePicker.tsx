@@ -177,7 +177,12 @@ export function AppleDateTimePicker({
   };
 
   const updateDay = (nextDay: number | null) => {
-    if (nextDay !== null) setDraft((current) => ({ ...current, day: nextDay }));
+    if (nextDay !== null) {
+      setDraft((current) => ({
+        ...current,
+        day: Math.min(nextDay, daysInMonth(current.year, current.month)),
+      }));
+    }
   };
 
   const updateHour = (nextHour: number | null) => {

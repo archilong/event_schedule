@@ -3,6 +3,8 @@ package com.eventschedule.app;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.os.Handler;
+import android.os.Looper;
 
 import androidx.core.app.NotificationManagerCompat;
 
@@ -14,6 +16,8 @@ public class AlarmDismissReceiver extends BroadcastReceiver {
     public static final String EXTRA_STOP_ALL = "stopAll";
     public static final String EXTRA_FROM_PULSE = "fromPulse";
     public static final int TEST_ALARM_ID = 918273;
+    private static final Handler TEST_ALARM_HANDLER = new Handler(Looper.getMainLooper());
+    private static Runnable pendingTestTimeout;
 
     @Override
     public void onReceive(Context context, Intent intent) {
@@ -27,8 +31,18 @@ public class AlarmDismissReceiver extends BroadcastReceiver {
         int alarmId = intent.getIntExtra(SystemAlarmReceiver.EXTRA_ID, 0);
         int snoozeMinutes = intent.getIntExtra(EXTRA_SNOOZE_MINUTES, 0);
         boolean stopAll = intent.getBooleanExtra(EXTRA_STOP_ALL, false);
+        if (stopAll || alarmId == TEST_ALARM_ID) {
+            cancelPendingTestTimeout();
+        }
 
-        BandPulseController.stop(context, true);
+        int activePulseId = BandPulseController.getActiveOriginalId(context);
+        int activeAlarmId = AlarmEffects.getActiveAlarmId();
+        boolean matchesActivePulse = stopAll || alarmId == 0 || (activePulseId != 0 && alarmId == activePulseId);
+        boolean matchesActiveAlarm = stopAll || alarmId == 0 || (activeAlarmId != 0 && alarmId == activeAlarmId);
+
+        if (matchesActivePulse) {
+            BandPulseController.stop(context, true);
+        }
 
         NotificationManagerCompat manager = NotificationManagerCompat.from(context);
         if (alarmId != 0) {
@@ -41,7 +55,9 @@ public class AlarmDismissReceiver extends BroadcastReceiver {
             AlarmEffects.cancelTrackedNotifications(context);
         }
 
-        AlarmEffects.stopAll();
+        if (matchesActiveAlarm) {
+            AlarmEffects.stopAll();
+        }
 
         // Stop the ringing MediaPlayer and Vibrator inside any open alarm activity, plus WebView alarms.
         Intent stopBroadcast = new Intent(ACTION_STOP_ALARM_EFFECTS)
@@ -56,7 +72,14 @@ public class AlarmDismissReceiver extends BroadcastReceiver {
     }
 
     public static int snoozeIdFor(int originalId) {
-        return 700000 + Math.abs(originalId % 100000);
+        return 1_100_000 + Math.floorMod(originalId, 800_000);
+    }
+
+    private static synchronized void cancelPendingTestTimeout() {
+        if (pendingTestTimeout != null) {
+            TEST_ALARM_HANDLER.removeCallbacks(pendingTestTimeout);
+            pendingTestTimeout = null;
+        }
     }
 
     private static void scheduleSnooze(Context context, Intent source, int originalId, int snoozeMinutes) {
@@ -78,7 +101,8 @@ public class AlarmDismissReceiver extends BroadcastReceiver {
     }
 
     public static void triggerTestAlarm(Context context) {
-        Intent alarm = new Intent(context, SystemAlarmReceiver.class)
+        Context appContext = context.getApplicationContext();
+        Intent alarm = new Intent(appContext, SystemAlarmReceiver.class)
             .setAction(SystemAlarmReceiver.ACTION_SYSTEM_ALARM)
             .putExtra(SystemAlarmReceiver.EXTRA_ID, TEST_ALARM_ID)
             .putExtra(SystemAlarmReceiver.EXTRA_TITLE, "小米手环 9 联动测试")
@@ -88,16 +112,22 @@ public class AlarmDismissReceiver extends BroadcastReceiver {
             .putExtra(SystemAlarmReceiver.EXTRA_VIBRATION, true)
             .putExtra(SystemAlarmReceiver.EXTRA_REPEATS_DAILY, false);
         alarm.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
-        context.sendBroadcast(alarm);
+        appContext.sendBroadcast(alarm);
 
         // Safety net: stop test alarm automatically after 90 seconds if unattended.
-        android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
-        handler.postDelayed(() -> {
-            Intent stop = new Intent(context, AlarmDismissReceiver.class)
-                .setAction(ACTION_DISMISS_ALARM)
-                .putExtra(SystemAlarmReceiver.EXTRA_ID, TEST_ALARM_ID)
-                .putExtra(EXTRA_STOP_ALL, true);
-            context.sendBroadcast(stop);
-        }, 90_000L);
+        synchronized (AlarmDismissReceiver.class) {
+            cancelPendingTestTimeout();
+            pendingTestTimeout = () -> {
+                synchronized (AlarmDismissReceiver.class) {
+                    pendingTestTimeout = null;
+                }
+                Intent stop = new Intent(appContext, AlarmDismissReceiver.class)
+                    .setAction(ACTION_DISMISS_ALARM)
+                    .putExtra(SystemAlarmReceiver.EXTRA_ID, TEST_ALARM_ID)
+                    .putExtra(EXTRA_STOP_ALL, false);
+                appContext.sendBroadcast(stop);
+            };
+            TEST_ALARM_HANDLER.postDelayed(pendingTestTimeout, 90_000L);
+        }
     }
 }

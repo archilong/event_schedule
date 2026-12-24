@@ -17,6 +17,7 @@ public class MainActivity extends BridgeActivity {
     public static final String ACTION_WIDGET_OPEN_EVENTS = "com.eventschedule.app.WIDGET_OPEN_EVENTS";
     public static final String ACTION_WIDGET_CREATE_EVENT = "com.eventschedule.app.WIDGET_CREATE_EVENT";
     public static final String ACTION_WIDGET_AI_CREATE = "com.eventschedule.app.WIDGET_AI_CREATE";
+    private static final Object PENDING_ACTION_LOCK = new Object();
     private static String pendingActionDetail;
     private String pendingNotificationAction;
     private BroadcastReceiver alarmStoppedReceiver;
@@ -90,7 +91,7 @@ public class MainActivity extends BridgeActivity {
             || ACTION_WIDGET_CREATE_EVENT.equals(action)
             || ACTION_WIDGET_AI_CREATE.equals(action)) {
             pendingNotificationAction = action;
-            pendingActionDetail = detailForAction(action);
+            setPendingActionDetail(detailForAction(action));
         }
     }
 
@@ -101,18 +102,32 @@ public class MainActivity extends BridgeActivity {
         String action = pendingNotificationAction;
         pendingNotificationAction = null;
         String detail = detailForAction(action);
-        pendingActionDetail = detail;
+        setPendingActionDetail(detail);
         String script = "(function(){var d=" + detail + ";"
             + "window.__eventSchedulePendingAction=d;"
             + "window.dispatchEvent(new CustomEvent('event-schedule-notification-action',{detail:d}));"
             + "})();";
-        webView.postDelayed(() -> webView.evaluateJavascript(script, null), 350L);
+        webView.postDelayed(() -> {
+            if (isDestroyed() || isFinishing() || getBridge() == null) return;
+            WebView activeWebView = getBridge().getWebView();
+            if (activeWebView != null) {
+                activeWebView.evaluateJavascript(script, null);
+            }
+        }, 350L);
     }
 
-    public static synchronized String consumePendingActionDetail() {
-        String detail = pendingActionDetail;
-        pendingActionDetail = null;
-        return detail;
+    private static void setPendingActionDetail(String detail) {
+        synchronized (PENDING_ACTION_LOCK) {
+            pendingActionDetail = detail;
+        }
+    }
+
+    public static String consumePendingActionDetail() {
+        synchronized (PENDING_ACTION_LOCK) {
+            String detail = pendingActionDetail;
+            pendingActionDetail = null;
+            return detail;
+        }
     }
 
     private static String detailForAction(String action) {

@@ -56,6 +56,7 @@ public class SystemAlarmActivity extends AppCompatActivity {
     private int alarmId;
     private BroadcastReceiver stopReceiver;
     private boolean receiverRegistered;
+    private boolean alarmFinished;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -78,7 +79,13 @@ public class SystemAlarmActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
-        stopAlarmEffects();
+        if (isFinishing() && !isChangingConfigurations()) {
+            stopAlarmEffects();
+            BandPulseController.stop(this, true);
+            NotificationManager notificationManager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (notificationManager != null && alarmId != 0) notificationManager.cancel(alarmId);
+            AlarmEffects.untrackNotification(alarmId);
+        }
         unregisterStopReceiver();
         super.onDestroy();
     }
@@ -359,16 +366,25 @@ public class SystemAlarmActivity extends AppCompatActivity {
     }
 
     private void finishAlarm() {
+        if (alarmFinished) return;
+        alarmFinished = true;
+        unregisterStopReceiver();
         stopAlarmEffects();
         BandPulseController.stop(this, true);
         NotificationManager notificationManager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         if (notificationManager != null) notificationManager.cancel(alarmId);
         AlarmEffects.untrackNotification(alarmId);
+        Intent stopBroadcast = new Intent(AlarmDismissReceiver.ACTION_STOP_ALARM_EFFECTS)
+            .setPackage(getPackageName())
+            .putExtra(SystemAlarmReceiver.EXTRA_ID, alarmId)
+            .putExtra(AlarmDismissReceiver.EXTRA_STOP_ALL, false);
+        sendBroadcast(stopBroadcast);
         finishAndRemoveTask();
     }
 
     private void startAlarmEffects(Intent intent) {
         stopAlarmEffects();
+        AlarmEffects.setActiveAlarmId(alarmId);
         if (intent.getBooleanExtra(SystemAlarmReceiver.EXTRA_SOUND, true)) {
             AlarmEffects.startSound(getApplicationContext());
         }

@@ -18,10 +18,28 @@ import java.util.Set;
 public final class AlarmEffects {
     private static MediaPlayer alarmPlayer;
     private static Vibrator alarmVibrator;
+    private static int activeAlarmId;
+    private static int vibrationGeneration;
     private static final Set<Integer> activeNotificationIds = Collections.synchronizedSet(new HashSet<>());
     private static final long[] VIBRATION_PATTERN = new long[] { 0, 700, 250, 700, 250, 1000 };
 
     private AlarmEffects() {}
+
+    public static synchronized void setActiveAlarmId(int id) {
+        if (id != 0) activeAlarmId = id;
+    }
+
+    public static synchronized int getActiveAlarmId() {
+        return activeAlarmId;
+    }
+
+    public static synchronized void clearActiveAlarmId(int id) {
+        if (id == 0 || activeAlarmId == id) activeAlarmId = 0;
+    }
+
+    public static synchronized int getVibrationGeneration() {
+        return vibrationGeneration;
+    }
 
     public static synchronized void startSound(Context context) {
         stopSound();
@@ -30,15 +48,38 @@ public final class AlarmEffects {
             if (alarmUri == null) {
                 alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
             }
-            alarmPlayer = new MediaPlayer();
-            alarmPlayer.setDataSource(context.getApplicationContext(), alarmUri);
-            alarmPlayer.setAudioAttributes(new AudioAttributes.Builder()
+            MediaPlayer player = new MediaPlayer();
+            alarmPlayer = player;
+            player.setDataSource(context.getApplicationContext(), alarmUri);
+            player.setAudioAttributes(new AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_ALARM)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build());
-            alarmPlayer.setLooping(true);
-            alarmPlayer.prepare();
-            alarmPlayer.start();
+            player.setLooping(true);
+            player.setOnPreparedListener((mp) -> {
+                synchronized (AlarmEffects.class) {
+                    if (alarmPlayer == mp) {
+                        try {
+                            mp.start();
+                        } catch (IllegalStateException ignored) {
+                            stopSound();
+                        }
+                    } else {
+                        try {
+                            mp.release();
+                        } catch (Exception ignored) {
+                            // Already released.
+                        }
+                    }
+                }
+            });
+            player.setOnErrorListener((mp, what, extra) -> {
+                synchronized (AlarmEffects.class) {
+                    if (alarmPlayer == mp) stopSound();
+                }
+                return true;
+            });
+            player.prepareAsync();
         } catch (Exception ignored) {
             stopSound();
         }
@@ -57,8 +98,9 @@ public final class AlarmEffects {
         alarmPlayer = null;
     }
 
-    public static synchronized void startVibration(Context context) {
+    public static synchronized int startVibration(Context context) {
         stopVibration();
+        vibrationGeneration += 1;
         Vibrator vibrator;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             VibratorManager manager = (VibratorManager) context.getApplicationContext()
@@ -68,7 +110,7 @@ public final class AlarmEffects {
             vibrator = (Vibrator) context.getApplicationContext().getSystemService(Context.VIBRATOR_SERVICE);
         }
         alarmVibrator = vibrator;
-        if (vibrator == null || !vibrator.hasVibrator()) return;
+        if (vibrator == null || !vibrator.hasVibrator()) return vibrationGeneration;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             VibrationAttributes attributes = new VibrationAttributes.Builder()
                 .setUsage(VibrationAttributes.USAGE_ALARM)
@@ -83,6 +125,13 @@ public final class AlarmEffects {
         } else {
             vibrator.vibrate(VIBRATION_PATTERN, 0);
         }
+        return vibrationGeneration;
+    }
+
+    public static synchronized void stopVibrationIfGeneration(int generation) {
+        if (vibrationGeneration == generation) {
+            stopVibration();
+        }
     }
 
     public static synchronized void stopVibration() {
@@ -95,6 +144,7 @@ public final class AlarmEffects {
     public static synchronized void stopAll() {
         stopSound();
         stopVibration();
+        activeAlarmId = 0;
     }
 
     public static void trackNotification(int id) {

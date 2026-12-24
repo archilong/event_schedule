@@ -262,6 +262,7 @@ def _write_backup_manifest(backup_dir: Path, backup_date: str, timestamp: str) -
         "butler_conversations": 0,
         "butler_messages": 0,
         "notes": 0,
+        "note_groups": 0,
         "note_assets": 0,
         "note_revisions": 0,
         "knowledge_chunks": 0,
@@ -270,7 +271,7 @@ def _write_backup_manifest(backup_dir: Path, backup_date: str, timestamp: str) -
     }
     if export_path.exists():
         payload = json.loads(export_path.read_text(encoding="utf-8"))
-        for key in ("users", "events", "birthdays", "anniversaries", "holidays", "sources", "tags", "model_profiles", "free_models", "butler_conversations", "butler_messages", "notes", "note_assets", "note_revisions", "knowledge_chunks", "knowledge_cards"):
+        for key in ("users", "events", "birthdays", "anniversaries", "holidays", "sources", "tags", "model_profiles", "free_models", "butler_conversations", "butler_messages", "notes", "note_groups", "note_assets", "note_revisions", "knowledge_chunks", "knowledge_cards"):
             counts[key] = len(payload.get(key) or [])
     manifest = {
         "date": backup_date,
@@ -310,6 +311,7 @@ def _render_manifest_markdown(manifest: dict[str, object]) -> str:
         f"- 事件管家对话数：`{counts['butler_conversations']}`",
         f"- 事件管家消息数：`{counts['butler_messages']}`",
         f"- 笔记数：`{counts.get('notes', 0)}`",
+        f"- 笔记分组数：`{counts.get('note_groups', 0)}`",
         f"- 笔记图片数：`{counts.get('note_assets', 0)}`",
         f"- 笔记历史版本数：`{counts.get('note_revisions', 0)}`",
         f"- 知识块数：`{counts.get('knowledge_chunks', 0)}`",

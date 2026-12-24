@@ -250,7 +250,7 @@ export function prepareEditorDisplayHtml(html: string): string {
     if (!match) return;
     const checked = match[0].includes("x") || match[0].includes("X") || match[0].includes("☑");
     li.className = `note-checklist-item${checked ? " is-checked" : ""}`;
-    const restHtml = li.innerHTML.replace(/^(?:\[[ xX]\]|☐|☑)\s*/, "");
+    const restHtml = li.innerHTML.replace(/^\s*(?:\[[ xX]\]|☐|☑)\s*/, "");
     li.innerHTML = `<input type="checkbox"${checked ? " checked" : ""}>${restHtml || "<br>"}`;
   });
   template.content.querySelectorAll("li").forEach((li) => {
@@ -455,7 +455,8 @@ function handleEnterInListItem(editor: HTMLElement, li: HTMLLIElement): boolean 
   } else {
     beforeHtml = li.textContent ?? "";
   }
-  li.innerHTML = `<input type="checkbox">${beforeHtml.trim() ? beforeHtml : "<br>"}`;
+  const wasChecked = Boolean(li.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked);
+  li.innerHTML = `<input type="checkbox"${wasChecked ? " checked" : ""}>${beforeHtml.trim() ? beforeHtml : "<br>"}`;
 
   const nextItem = createCheckItem("");
   nextItem.innerHTML = `<input type="checkbox">${afterHtml.trim() ? afterHtml : "<br>"}`;

@@ -2067,16 +2067,21 @@ function WearableSyncCard() {
     try {
       const res = await WearableNative.startBandSyncTest();
       if (!res.appNotificationsEnabled) {
+        setTesting(false);
         setNotice("检测到事件管家系统通知被关闭，已为你打开通知设置，开启后请重新点击测试。");
         await openAppNotifications();
+        return;
       } else if (!res.notificationAccessGranted) {
-        setNotice("测试已发出（未开启通知使用权也能推送到手环）。开启通知使用权后，手环端关闭通知才能自动停掉手机铃声。");
+        setNotice("测试已发出（未开启通知使用权也能推送到手环）。如手环端清除通知后手机未自动停铃，可开启「通知使用权」作为双保险。");
       }
     } catch {
+      setTesting(false);
       setNotice("测试触发失败，请检查通知权限与系统闹钟权限。");
+      return;
     }
     if (testTimerRef.current !== null) window.clearTimeout(testTimerRef.current);
     testTimerRef.current = window.setTimeout(() => {
+      testTimerRef.current = null;
       setTesting(false);
       void WearableNative.stopBandSyncTest().catch(() => undefined);
     }, 90_000);
@@ -2085,7 +2090,10 @@ function WearableSyncCard() {
   const stopTest = async () => {
     setTesting(false);
     setNotice("测试提醒已停止。");
-    if (testTimerRef.current !== null) window.clearTimeout(testTimerRef.current);
+    if (testTimerRef.current !== null) {
+      window.clearTimeout(testTimerRef.current);
+      testTimerRef.current = null;
+    }
     await WearableNative.stopBandSyncTest().catch(() => undefined);
   };
 
@@ -2134,7 +2142,7 @@ function WearableSyncCard() {
               系统通知权限
             </button>
           </div>
-          <p className="wearable-footnote">说明：「通知使用权」页面和「消息通知」应用列表是两个不同开关，都需要开启。前者在系统设置里，后者在小米运动健康里。</p>
+          <p className="wearable-footnote">说明：「消息通知」转发开关在小米运动健康里（必开）；「通知使用权」在系统设置里（可选，用于个别系统上清除通知未自动停铃时的双保险）。</p>
         </div>
       </div>
       <div className="wearable-test-row">

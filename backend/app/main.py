@@ -167,11 +167,33 @@ SAFE_CORS_ORIGINS = (
     "ionic://localhost",
 )
 
-app = FastAPI(title="事件管家 API", version="0.0.58")
+def _parse_allowed_cors_origins() -> tuple[str, ...]:
+    origins = list(SAFE_CORS_ORIGINS)
+    raw = (settings.cors_allowed_origins or "").strip()
+    if raw:
+        for item in raw.split(","):
+            candidate = item.strip().rstrip("/")
+            if candidate and "*" not in candidate and candidate not in origins:
+                origins.append(candidate)
+    return tuple(origins)
+
+
+def _request_origin(request: Request) -> str:
+    host = request.headers.get("host", "").strip()
+    if not host:
+        return ""
+    forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+    scheme = forwarded_proto if forwarded_proto in {"http", "https"} else request.url.scheme
+    return f"{scheme}://{host}".rstrip("/")
+
+
+ALLOWED_CORS_ORIGINS = _parse_allowed_cors_origins()
+
+app = FastAPI(title="事件管家 API", version="0.0.59")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=list(SAFE_CORS_ORIGINS),
+    allow_origins=list(ALLOWED_CORS_ORIGINS),
     allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
@@ -181,7 +203,8 @@ app.add_middleware(
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
     origin = request.headers.get("origin", "").strip().rstrip("/")
-    if origin and origin not in SAFE_CORS_ORIGINS:
+    request_origin = _request_origin(request)
+    if origin and origin != request_origin and origin not in ALLOWED_CORS_ORIGINS:
         response = JSONResponse(status_code=403, content={"detail": "不允许的跨域来源"})
     else:
         response = await call_next(request)
@@ -519,14 +542,32 @@ def logout(session: SessionDep, authorization: str | None = Header(default=None)
 
 
 @app.post("/auth/password")
-def change_password(payload: ChangePasswordRequest, session: SessionDep, user: CurrentUser) -> dict[str, str]:
+def change_password(
+    payload: ChangePasswordRequest,
+    session: SessionDep,
+    user: CurrentUser,
+    authorization: str | None = Header(default=None),
+) -> dict[str, str]:
     if not verify_password(payload.current_password, user.password_hash):
         raise HTTPException(status_code=400, detail="当前密码不正确")
     if len(payload.new_password) < settings.password_min_length:
         raise HTTPException(status_code=400, detail=f"新密码至少需要 {settings.password_min_length} 个字符")
+    current_token = ""
+    if authorization and authorization.startswith("Bearer "):
+        current_token = authorization.removeprefix("Bearer ").strip()
+    now = utc_now()
     user.password_hash = hash_password(payload.new_password)
-    user.updated_at = utc_now()
+    user.updated_at = now
     session.add(user)
+    active_sessions = session.exec(
+        select(AuthSession).where(AuthSession.user_id == user.id, AuthSession.revoked_at.is_(None))
+    ).all()
+    for auth_session in active_sessions:
+        if current_token and auth_session.token == current_token:
+            continue
+        auth_session.revoked_at = now
+        AUTH_TOKENS.pop(auth_session.token, None)
+        session.add(auth_session)
     session.commit()
     return {"status": "ok"}
 
@@ -543,8 +584,14 @@ def admin_login(payload: LoginRequest, request: Request, session: SessionDep) ->
         f"admin-login-user:{payload.username.strip().casefold()}",
         limit=settings.admin_login_rate_limit_per_minute,
     )
-    username_ok = secrets.compare_digest(payload.username.strip(), settings.admin_username)
-    password_ok = secrets.compare_digest(payload.password, _admin_password())
+    username_ok = secrets.compare_digest(
+        payload.username.strip().encode("utf-8"),
+        settings.admin_username.encode("utf-8"),
+    )
+    password_ok = secrets.compare_digest(
+        payload.password.encode("utf-8"),
+        _admin_password().encode("utf-8"),
+    )
     if not username_ok or not password_ok:
         raise HTTPException(status_code=401, detail="管理员账号或密码错误")
     token = secrets.token_urlsafe(32)
@@ -793,9 +840,17 @@ def admin_reset_user_password(
     password = payload.password or secrets.token_urlsafe(12)
     if len(password) < settings.password_min_length:
         raise HTTPException(status_code=400, detail=f"密码至少需要 {settings.password_min_length} 个字符")
+    now = utc_now()
     user.password_hash = hash_password(password)
-    user.updated_at = utc_now()
+    user.updated_at = now
     session.add(user)
+    active_sessions = session.exec(
+        select(AuthSession).where(AuthSession.user_id == user.id, AuthSession.revoked_at.is_(None))
+    ).all()
+    for auth_session in active_sessions:
+        auth_session.revoked_at = now
+        AUTH_TOKENS.pop(auth_session.token, None)
+        session.add(auth_session)
     session.commit()
     return AdminPasswordResetResponse(password=password)
 
@@ -826,6 +881,10 @@ def admin_delete_user(user_id: str, session: SessionDep, admin: CurrentAdmin) ->
         KnowledgeCard,
         NoteRevision,
         Note,
+        NoteGroup,
+        Birthday,
+        Anniversary,
+        Holiday,
         ButlerChange,
         ButlerTurn,
         ButlerMessage,
@@ -3277,10 +3336,11 @@ def bootstrap(session: SessionDep, user: CurrentUser) -> BootstrapRead:
         .where(NoteGroup.user_id == user.id)
         .order_by(col(NoteGroup.sort_order), col(NoteGroup.created_at), col(NoteGroup.id))
     ).all()
+    note_group_counts = _note_group_counts(session, user.id)
     return BootstrapRead(
         events=_read_events_with_sources(events, session),
         tags=[read_tag(tag) for tag in tags],
-        note_groups=[_note_group_read(item) for item in note_groups],
+        note_groups=[_note_group_read(item, note_group_counts.get(item.id, 0)) for item in note_groups],
         models=[read_profile(profile) for profile in profiles],
         birthdays=[_birthday_read(item) for item in birthdays],
         anniversaries=[_anniversary_read(item) for item in anniversaries],
@@ -3358,8 +3418,15 @@ def get_sync_snapshot(session: SessionDep, user: CurrentUser) -> SyncSnapshotRea
         .where(NoteGroup.user_id == user.id)
         .order_by(col(NoteGroup.sort_order), col(NoteGroup.created_at), col(NoteGroup.id))
     ).all()
+    note_group_counts: dict[str, int] = {}
+    for note in notes:
+        if note.group_id:
+            note_group_counts[note.group_id] = note_group_counts.get(note.group_id, 0) + 1
     return SyncSnapshotRead(
-        note_groups=[_note_group_read(item).model_dump(mode="json") for item in note_groups],
+        note_groups=[
+            _note_group_read(item, note_group_counts.get(item.id, 0)).model_dump(mode="json")
+            for item in note_groups
+        ],
         events=[_snapshot_event_dict(item, source_types.get(item.source_id or "")) for item in events],
         tags=[
             {
@@ -3636,17 +3703,28 @@ def put_sync_snapshot(
     session.flush()
     group_ids: set[str] = set()
     if payload.note_groups is not None:
+        seen_group_ids: set[str] = set()
         for idx, item in enumerate(payload.note_groups):
             if not item.get("id") or not str(item.get("name") or "").strip():
                 continue
             group_id = str(item["id"])[:64]
+            if group_id in seen_group_ids:
+                continue
+            existing_group = session.get(NoteGroup, group_id)
+            if existing_group and existing_group.user_id != user.id:
+                continue
+            try:
+                sort_order = int(item["sort_order"]) if item.get("sort_order") is not None else idx
+            except (TypeError, ValueError):
+                sort_order = idx
+            seen_group_ids.add(group_id)
             group_ids.add(group_id)
             session.add(NoteGroup(
                 id=group_id,
                 user_id=user.id,
                 name=str(item["name"]).strip()[:60],
                 color=str(item.get("color") or "#3b82f6")[:16],
-                sort_order=int(item.get("sort_order") if item.get("sort_order") is not None else idx),
+                sort_order=sort_order,
                 created_at=_parse_snapshot_datetime(item.get("created_at")) or utc_now(),
                 updated_at=_parse_snapshot_datetime(item.get("updated_at")) or utc_now(),
             ))
@@ -4192,12 +4270,21 @@ def restore_holiday(holiday_id: str, session: SessionDep, user: CurrentUser) -> 
     return _holiday_read(item)
 
 
-def _note_group_read(item: NoteGroup) -> NoteGroupRead:
+def _note_group_counts(session: Session, user_id: str) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for note in session.exec(select(Note).where(Note.user_id == user_id, Note.deleted_at == None)).all():  # noqa: E711
+        if note.group_id:
+            counts[note.group_id] = counts.get(note.group_id, 0) + 1
+    return counts
+
+
+def _note_group_read(item: NoteGroup, note_count: int = 0) -> NoteGroupRead:
     return NoteGroupRead(
         id=item.id,
         name=item.name,
         color=item.color or "#3b82f6",
         sort_order=item.sort_order or 0,
+        note_count=note_count,
         created_at=ensure_aware(item.created_at),
         updated_at=ensure_aware(item.updated_at),
     )
@@ -4226,14 +4313,8 @@ def list_note_groups(session: SessionDep, user: CurrentUser) -> list[NoteGroupRe
         .where(NoteGroup.user_id == user.id)
         .order_by(col(NoteGroup.sort_order), col(NoteGroup.created_at), col(NoteGroup.id))
     ).all()
-    counts: dict[str, int] = {}
-    for note in session.exec(select(Note).where(Note.user_id == user.id, Note.deleted_at == None)).all():  # noqa: E711
-        if note.group_id:
-            counts[note.group_id] = counts.get(note.group_id, 0) + 1
-    return [
-        NoteGroupRead(**_note_group_read(item).model_dump(exclude={"note_count"}), note_count=counts.get(item.id, 0))
-        for item in items
-    ]
+    counts = _note_group_counts(session, user.id)
+    return [_note_group_read(item, counts.get(item.id, 0)) for item in items]
 
 
 @app.post("/note-groups", response_model=NoteGroupRead)
@@ -4241,31 +4322,30 @@ def create_note_group(payload: NoteGroupCreate, session: SessionDep, user: Curre
     name = payload.name.strip()[:60]
     if not name:
         raise HTTPException(status_code=422, detail="请填写分组名称")
-    existing = session.exec(select(NoteGroup).where(NoteGroup.user_id == user.id)).all()
     if payload.id:
-        for item in existing:
-            if item.id == payload.id:
-                return _note_group_read(item)
+        conflict = session.get(NoteGroup, payload.id)
+        if conflict:
+            if conflict.user_id != user.id:
+                raise HTTPException(status_code=409, detail="分组 ID 已被其他账户使用")
+            counts = _note_group_counts(session, user.id)
+            return _note_group_read(conflict, counts.get(conflict.id, 0))
+    existing = session.exec(select(NoteGroup).where(NoteGroup.user_id == user.id)).all()
     duplicate = next((item for item in existing if item.name == name), None)
     if duplicate:
-        return _note_group_read(duplicate)
+        counts = _note_group_counts(session, user.id)
+        return _note_group_read(duplicate, counts.get(duplicate.id, 0))
     sort_order = max((item.sort_order or 0 for item in existing), default=-1) + 1
     item = NoteGroup(
-        id=payload.id or None,
         user_id=user.id,
         name=name,
         color=(payload.color or "#3b82f6")[:16],
         sort_order=sort_order,
-    ) if payload.id else NoteGroup(
-        user_id=user.id,
-        name=name,
-        color=(payload.color or "#3b82f6")[:16],
-        sort_order=sort_order,
+        **({"id": payload.id} if payload.id else {}),
     )
     session.add(item)
     session.commit()
     session.refresh(item)
-    return _note_group_read(item)
+    return _note_group_read(item, 0)
 
 
 @app.patch("/note-groups/{group_id}", response_model=NoteGroupRead)
@@ -4276,6 +4356,15 @@ def update_note_group(group_id: str, payload: NoteGroupUpdate, session: SessionD
         name = str(data["name"] or "").strip()[:60]
         if not name:
             raise HTTPException(status_code=422, detail="分组名称不能为空")
+        duplicate = session.exec(
+            select(NoteGroup).where(
+                NoteGroup.user_id == user.id,
+                NoteGroup.name == name,
+                NoteGroup.id != group_id,
+            )
+        ).first()
+        if duplicate:
+            raise HTTPException(status_code=409, detail="已存在同名分组")
         item.name = name
     if "color" in data and data["color"]:
         item.color = str(data["color"])[:16]
@@ -4285,7 +4374,8 @@ def update_note_group(group_id: str, payload: NoteGroupUpdate, session: SessionD
     session.add(item)
     session.commit()
     session.refresh(item)
-    return _note_group_read(item)
+    counts = _note_group_counts(session, user.id)
+    return _note_group_read(item, counts.get(item.id, 0))
 
 
 @app.delete("/note-groups/{group_id}")

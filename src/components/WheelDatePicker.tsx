@@ -23,10 +23,22 @@ export function WheelColumn({ label, options, value, onChange, width, loop = fal
   const containerRef = useRef<HTMLDivElement | null>(null);
   const timeoutRef = useRef<number | null>(null);
   const correctingRef = useRef(false);
+  const correctingTimerRef = useRef<number | null>(null);
+  const latestRef = useRef({ options, value, onChange });
+  latestRef.current = { options, value, onChange };
   const selectedIndex = Math.max(0, options.findIndex((option) => option.value === value));
   const length = Math.max(1, options.length);
   const repeatCount = loop ? LOOP_COPIES_BEFORE + 5 : 1;
   const baseOffset = loop ? LOOP_COPIES_BEFORE * length : 0;
+
+  const setCorrectingTemporarily = (ms: number) => {
+    correctingRef.current = true;
+    if (correctingTimerRef.current !== null) window.clearTimeout(correctingTimerRef.current);
+    correctingTimerRef.current = window.setTimeout(() => {
+      correctingRef.current = false;
+      correctingTimerRef.current = null;
+    }, ms);
+  };
 
   // Render repeated copies when looping so native momentum scrolling stays continuous.
   const renderOptions: Array<{ option: WheelColumnOption; key: string }> = [];
@@ -43,41 +55,48 @@ export function WheelColumn({ label, options, value, onChange, width, loop = fal
   useEffect(() => {
     const container = containerRef.current;
     if (!container || !options.length) return;
+    if (timeoutRef.current !== null) {
+      window.clearTimeout(timeoutRef.current);
+      timeoutRef.current = null;
+    }
     const target = (baseOffset + selectedIndex) * ITEM_HEIGHT;
     if (Math.abs(container.scrollTop - target) > 2) {
-      correctingRef.current = true;
       container.scrollTop = target;
-      window.setTimeout(() => { correctingRef.current = false; }, 60);
+      setCorrectingTemporarily(60);
     }
   }, [baseOffset, options.length, selectedIndex]);
 
   useEffect(() => () => {
     if (timeoutRef.current !== null) window.clearTimeout(timeoutRef.current);
+    if (correctingTimerRef.current !== null) window.clearTimeout(correctingTimerRef.current);
   }, []);
 
   const normalizeScrollPosition = () => {
     const container = containerRef.current;
-    if (!container || !loop || !length) return;
-    const minOffset = length * ITEM_HEIGHT;
-    const maxOffset = (LOOP_COPIES_BEFORE + 3) * length * ITEM_HEIGHT;
+    const latestLength = latestRef.current.options.length;
+    if (!container || !loop || !latestLength) return;
+    const latestBaseOffset = LOOP_COPIES_BEFORE * latestLength;
+    const minOffset = latestLength * ITEM_HEIGHT;
+    const maxOffset = (LOOP_COPIES_BEFORE + 3) * latestLength * ITEM_HEIGHT;
     const currentTop = container.scrollTop;
     if (currentTop < minOffset || currentTop > maxOffset) {
-      const span = length * ITEM_HEIGHT;
-      const delta = currentTop - (baseOffset * ITEM_HEIGHT);
+      const span = latestLength * ITEM_HEIGHT;
+      const delta = currentTop - (latestBaseOffset * ITEM_HEIGHT);
       const normalizedDelta = ((delta % span) + span) % span;
-      correctingRef.current = true;
-      container.scrollTop = baseOffset * ITEM_HEIGHT + normalizedDelta;
-      window.setTimeout(() => { correctingRef.current = false; }, 40);
+      container.scrollTop = latestBaseOffset * ITEM_HEIGHT + normalizedDelta;
+      setCorrectingTemporarily(40);
     }
   };
 
   const commitScroll = () => {
     const container = containerRef.current;
-    if (!container || correctingRef.current || !options.length) return;
+    const { options: latestOptions, value: latestValue, onChange: latestOnChange } = latestRef.current;
+    const latestLength = latestOptions.length;
+    if (!container || correctingRef.current || !latestLength) return;
     const rawIndex = Math.round(container.scrollTop / ITEM_HEIGHT);
-    const indexInCycle = ((rawIndex % length) + length) % length;
-    const next = options[indexInCycle]?.value ?? null;
-    if (next !== value) onChange(next);
+    const indexInCycle = ((rawIndex % latestLength) + latestLength) % latestLength;
+    const next = latestOptions[indexInCycle]?.value ?? null;
+    if (next !== latestValue) latestOnChange(next);
     // Snap back to the middle band silently once momentum finishes.
     normalizeScrollPosition();
   };
@@ -136,9 +155,8 @@ export function WheelColumn({ label, options, value, onChange, width, loop = fal
               onChange(option.value);
               if (loop && containerRef.current) {
                 const itemIndex = renderOptions.findIndex((entry) => entry.key === key);
-                correctingRef.current = true;
                 containerRef.current.scrollTop = itemIndex * ITEM_HEIGHT;
-                window.setTimeout(() => { correctingRef.current = false; }, 60);
+                setCorrectingTemporarily(60);
               }
             }}
           >
@@ -233,7 +251,7 @@ export function WheelDatePicker({
         options={dayOptions}
         value={Math.min(day, maxDay)}
         onChange={(nextDay) => {
-          if (nextDay !== null) onChange({ year, month, day: nextDay });
+          if (nextDay !== null) onChange({ year, month, day: Math.min(nextDay, maxDay) });
         }}
         width={hideYear ? "48%" : "30%"}
       />

@@ -1040,6 +1040,10 @@ function App() {
       })
       .catch((err) => {
         if (isAuthError(err)) {
+          if (isAndroidBuild && Capacitor.isNativePlatform()) {
+            void EventScheduleNative.clearPersistentNotification().catch(() => undefined);
+            void EventScheduleNative.clearHomeWidget().catch(() => undefined);
+          }
           setApiToken("");
           setAuthUser(null);
         }

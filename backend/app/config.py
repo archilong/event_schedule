@@ -43,6 +43,7 @@ class Settings(BaseSettings):
     asr_model_path: str = "models/vosk-model-small-cn-0.22"
     admin_username: str = "admin"
     admin_password: str = ""
+    cors_allowed_origins: str = ""
     knowledge_embedding_model: str = ""
     knowledge_chunk_size: int = 520
     knowledge_chunk_overlap: int = 80
@@ -50,10 +51,10 @@ class Settings(BaseSettings):
     ai_tokens_per_point: int = 10_000
     ai_usage_retention_days: int = 90
     ai_quota_reservation_seconds: int = 600
-    app_update_version: str = "0.0.58"
-    app_update_version_code: int = 65
+    app_update_version: str = "0.0.59"
+    app_update_version_code: int = 66
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.58：生日、纪念日和节日卡片统一改为紧凑样式，收紧内边距、日期色块与卡片间距，倒计时与提醒时间合并展示。"
+    app_update_notes: str = "事件管家 0.0.59：修复多项稳定性与同步问题：修复删除用户外键约束报错、同源请求 403 拦截、笔记分组离线合并丢数据与新建移动失效、撤销丢字、开关样式串扰及滚轮日期越界；修复安卓闹钟与通知/手环脉冲 ID 冲突、点击通知误关闹钟、通知数量超限及应用升级后闹钟恢复。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

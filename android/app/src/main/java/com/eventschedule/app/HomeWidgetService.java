@@ -9,6 +9,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 public class HomeWidgetService extends RemoteViewsService {
@@ -19,7 +20,7 @@ public class HomeWidgetService extends RemoteViewsService {
 
     private static final class HomeWidgetFactory implements RemoteViewsService.RemoteViewsFactory {
         private final Context context;
-        private final List<WidgetItem> items = new ArrayList<>();
+        private volatile List<WidgetItem> items = Collections.emptyList();
 
         HomeWidgetFactory(Context context) {
             this.context = context;
@@ -37,7 +38,7 @@ public class HomeWidgetService extends RemoteViewsService {
 
         @Override
         public void onDestroy() {
-            items.clear();
+            items = Collections.emptyList();
         }
 
         @Override
@@ -47,8 +48,9 @@ public class HomeWidgetService extends RemoteViewsService {
 
         @Override
         public RemoteViews getViewAt(int position) {
-            if (position < 0 || position >= items.size()) return null;
-            WidgetItem item = items.get(position);
+            List<WidgetItem> snapshot = items;
+            if (position < 0 || position >= snapshot.size()) return null;
+            WidgetItem item = snapshot.get(position);
             RemoteViews views = new RemoteViews(
                 context.getPackageName(),
                 R.layout.widget_event_row
@@ -81,20 +83,22 @@ public class HomeWidgetService extends RemoteViewsService {
         }
 
         private void loadItems() {
-            items.clear();
+            List<WidgetItem> next = new ArrayList<>();
             JSONObject payload = HomeWidgetProvider.readPayload(context);
             JSONArray array = payload == null ? null : payload.optJSONArray("items");
-            if (array == null) return;
-            for (int index = 0; index < array.length(); index += 1) {
-                JSONObject item = array.optJSONObject(index);
-                if (item == null) continue;
-                String title = item.optString("title", "");
-                if (title.isEmpty()) continue;
-                items.add(new WidgetItem(
-                    title,
-                    HomeWidgetProvider.formatTime(context, item)
-                ));
+            if (array != null) {
+                for (int index = 0; index < array.length(); index += 1) {
+                    JSONObject item = array.optJSONObject(index);
+                    if (item == null) continue;
+                    String title = item.optString("title", "");
+                    if (title.isEmpty()) continue;
+                    next.add(new WidgetItem(
+                        title,
+                        HomeWidgetProvider.formatTime(context, item)
+                    ));
+                }
             }
+            items = Collections.unmodifiableList(next);
         }
     }
 

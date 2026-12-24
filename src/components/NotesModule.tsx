@@ -792,9 +792,9 @@ export function NotesModule({
 
   const mergeHolidaysWithPending = (remoteItems: HolidayItem[]) => {
     const localItemsNow = getCachedLocalWorkspace(accountId)?.holidays ?? [];
+    const queueMutations = (getCachedLocalSyncMeta(accountId)?.queue ?? []).map((entry) => entry.mutation);
     const queuedHolidayIds = new Set(
-      (getCachedLocalSyncMeta(accountId)?.queue ?? [])
-        .map((entry) => entry.mutation)
+      queueMutations
         .filter((mutation): mutation is Extract<typeof mutation, { kind: "holiday.create" | "holiday.update" | "holiday.delete" | "holiday.restore" }> =>
           mutation.kind === "holiday.create"
           || mutation.kind === "holiday.update"
@@ -802,10 +802,23 @@ export function NotesModule({
           || mutation.kind === "holiday.restore")
         .map((mutation) => mutation.kind === "holiday.create" ? mutation.entity.id : mutation.id),
     );
+    const pendingReminderSwitch = queueMutations.some(
+      (mutation) => mutation.kind === "preference.update" && "holiday_reminder_enabled" in mutation.patch,
+    );
+    const pendingCalendarSwitch = queueMutations.some(
+      (mutation) => mutation.kind === "preference.update" && "holiday_calendar_enabled" in mutation.patch,
+    );
     const localById = new Map(localItemsNow.map((item) => [item.id, item]));
-    const merged = remoteItems.map((remote) => (
-      queuedHolidayIds.has(remote.id) ? (localById.get(remote.id) ?? remote) : remote
-    ));
+    const merged = remoteItems.map((remote) => {
+      if (queuedHolidayIds.has(remote.id)) return localById.get(remote.id) ?? remote;
+      const local = localById.get(remote.id);
+      if (!local || remote.deleted_at || (!pendingReminderSwitch && !pendingCalendarSwitch)) return remote;
+      return {
+        ...remote,
+        reminder_enabled: pendingReminderSwitch ? local.reminder_enabled : remote.reminder_enabled,
+        show_on_calendar: pendingCalendarSwitch ? local.show_on_calendar : remote.show_on_calendar,
+      };
+    });
     const remoteIds = new Set(remoteItems.map((item) => item.id));
     for (const item of localItemsNow) {
       if (!remoteIds.has(item.id) && (queuedHolidayIds.has(item.id) || item.id.startsWith("local-"))) {
@@ -1054,7 +1067,13 @@ export function NotesModule({
     syncCheckboxStates(template.content);
     const repairedStoredHtml = toStoredAssetUrls(template.innerHTML);
     const originalStored = note?.content_html ?? "";
-    const hadBrokenChecklist = originalStored.includes('type="checkbox"') && (originalStored.includes("<ol") || !originalStored.includes('class="note-checklist"'));
+    const originalTemplate = document.createElement("template");
+    originalTemplate.innerHTML = originalStored;
+    const hadBrokenChecklist = Array.from(originalTemplate.content.querySelectorAll('input[type="checkbox"]')).some((input) => {
+      if (input.closest("ol")) return true;
+      const list = input.closest("ul");
+      return !list || !list.classList.contains("note-checklist");
+    });
     if (note && repairedStoredHtml !== originalStored && hadBrokenChecklist) {
       setContentHtml(repairedStoredHtml);
       activeRef.current.contentHtml = repairedStoredHtml;
@@ -1167,7 +1186,7 @@ export function NotesModule({
       await api.mergeNotesToLocal(result);
       if (serverGroups) {
         await api.mergeNoteGroupsToLocal(serverGroups);
-        setNoteGroups(serverGroups);
+        setNoteGroups(getCachedLocalWorkspace(accountId)?.noteGroups ?? serverGroups);
       }
       const localResult = getCachedLocalWorkspace(accountId)?.notes ?? result;
       onNotesSynced?.(localResult);
@@ -1205,7 +1224,7 @@ export function NotesModule({
       await api.mergeNotesToLocal(result);
       if (serverGroups) {
         await api.mergeNoteGroupsToLocal(serverGroups);
-        setNoteGroups(serverGroups);
+        setNoteGroups(getCachedLocalWorkspace(accountId)?.noteGroups ?? serverGroups);
       }
       const localResult = getCachedLocalWorkspace(accountId)?.notes ?? result;
       onNotesSynced?.(localResult);
@@ -1393,6 +1412,7 @@ export function NotesModule({
         title: snapshot.title.trim() || "未命名笔记",
         content_html: snapshot.contentHtml,
         tags,
+        group_id: snapshot.groupId,
         pinned: snapshot.pinned,
         knowledge_enabled: snapshot.knowledgeEnabled,
       }).catch(() => undefined);
@@ -1820,6 +1840,7 @@ export function NotesModule({
     if (historyTimerRef.current !== null) {
       window.clearTimeout(historyTimerRef.current);
       historyTimerRef.current = null;
+      if (direction === "undo") pushHistorySnapshot();
     }
     const history = historyRef.current;
     const targetIndex = direction === "undo" ? history.index - 1 : history.index + 1;
@@ -2219,8 +2240,9 @@ export function NotesModule({
     });
   };
 
-  const moveNoteToGroup = async (note: NoteItem, targetGroupId: string | null) => {
-    const resolvedGroup = targetGroupId && groupMap.has(targetGroupId) ? targetGroupId : null;
+  const moveNoteToGroup = async (note: NoteItem, targetGroupId: string | null, knownGroup?: NoteGroup) => {
+    const targetGroup = knownGroup ?? (targetGroupId ? groupMap.get(targetGroupId) : undefined);
+    const resolvedGroup = targetGroupId && targetGroup ? targetGroupId : null;
     const optimistic = { ...note, group_id: resolvedGroup, updated_at: new Date().toISOString() };
     setNotes((current) => current.map((item) => item.id === note.id ? optimistic : item));
     if (activeRef.current.id === note.id) {
@@ -2233,7 +2255,7 @@ export function NotesModule({
       setNotes((current) => current.map((item) => item.id === note.id ? { ...item, ...saved } : item));
       await loadGroupsOnly();
       onNotesChanged?.();
-      showMessage(resolvedGroup ? `已移动到「${groupMap.get(resolvedGroup)?.name ?? "分组"}」` : "已移回未分组");
+      showMessage(resolvedGroup ? `已移动到「${targetGroup?.name ?? "分组"}」` : "已移回未分组");
     } catch (error) {
       setNotes((current) => current.map((item) => item.id === note.id ? note : item));
       showMessage(error instanceof Error ? error.message : "移动分组失败");
@@ -2247,8 +2269,11 @@ export function NotesModule({
     try {
       const created = await api.createNoteGroup({ name, color: "#3b82f6" });
       setMoveNewGroupName("");
+      setNoteGroups((current) => (
+        current.some((item) => item.id === created.id) ? current : [...current, created]
+      ));
       await loadGroupsOnly();
-      await moveNoteToGroup(note, created.id);
+      await moveNoteToGroup(note, created.id, created);
     } catch (error) {
       showMessage(error instanceof Error ? error.message : "新建并移动失败");
     }
@@ -2783,7 +2808,6 @@ export function NotesModule({
                   onMove={() => { setMoveTargetNote(note); setMoveNewGroupName(""); }}
                   onDelete={() => {
                     setOpenSwipeId(null);
-                    setSelectedId(note.id);
                     setDialog({
                       title: "删除笔记",
                       message: `确认删除《${note.title || "未命名笔记"}》吗？`,
@@ -2791,9 +2815,13 @@ export function NotesModule({
                       tone: "danger",
                       onConfirm: async () => {
                         await api.deleteNote(note.id);
-                        const remaining = notes.filter((item) => item.id !== note.id);
-                        setNotes(remaining);
-                        if (selectedId === note.id) applyNoteToEditor(remaining[0] ?? null);
+                        let nextActive: NoteItem | null = null;
+                        setNotes((current) => {
+                          const remaining = current.filter((item) => item.id !== note.id);
+                          nextActive = remaining[0] ?? null;
+                          return remaining;
+                        });
+                        if (activeRef.current.id === note.id) applyNoteToEditor(nextActive);
                         onNotesChanged?.();
                         showMessage("笔记已删除");
                       },
@@ -2917,7 +2945,6 @@ export function NotesModule({
                   onDelete={() => {
                     setOpenSwipeId(null);
                     if (!note) return;
-                    setSelectedId(note.id);
                     setDialog({
                       title: "删除笔记",
                       message: `确认删除《${note.title || "未命名笔记"}》吗？`,
@@ -2925,9 +2952,13 @@ export function NotesModule({
                       tone: "danger",
                       onConfirm: async () => {
                         await api.deleteNote(note.id);
-                        const remaining = notes.filter((item) => item.id !== note.id);
-                        setNotes(remaining);
-                        if (selectedId === note.id) applyNoteToEditor(remaining[0] ?? null);
+                        let nextActive: NoteItem | null = null;
+                        setNotes((current) => {
+                          const remaining = current.filter((item) => item.id !== note.id);
+                          nextActive = remaining[0] ?? null;
+                          return remaining;
+                        });
+                        if (activeRef.current.id === note.id) applyNoteToEditor(nextActive);
                         onNotesChanged?.();
                         showMessage("笔记已删除");
                       },

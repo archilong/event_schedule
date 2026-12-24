@@ -198,7 +198,7 @@ class _TextExtractor(HTMLParser):
             self.skip_depth += 1
         elif tag == "input":
             attr_map = {key.lower(): value for key, value in attrs}
-            if attr_map.get("type", "checkbox") == "checkbox":
+            if (attr_map.get("type") or "checkbox").strip().lower() == "checkbox":
                 self.parts.append("☑ " if "checked" in attr_map else "☐ ")
         elif tag in BLOCK_TAGS or tag == "br":
             self.parts.append("\n")

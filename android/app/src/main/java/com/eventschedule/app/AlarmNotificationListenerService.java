@@ -31,12 +31,12 @@ public class AlarmNotificationListenerService extends NotificationListenerServic
 
     @Override
     public void onNotificationRemoved(StatusBarNotification sbn) {
-        onNotificationRemoved(sbn, null, 0);
+        // API 24-25 overload does not supply removal reason; skip to avoid self-cancel loops.
     }
 
     @Override
     public void onNotificationRemoved(StatusBarNotification sbn, RankingMap rankingMap) {
-        onNotificationRemoved(sbn, rankingMap, 0);
+        // API 24-25 overload does not supply removal reason; skip to avoid self-cancel loops.
     }
 
     @Override
@@ -44,7 +44,10 @@ public class AlarmNotificationListenerService extends NotificationListenerServic
         if (sbn == null || sbn.getPackageName() == null || !getPackageName().equals(sbn.getPackageName())) {
             return;
         }
-        if (reason == REASON_APP_CANCEL || reason == REASON_APP_CANCEL_ALL || reason == REASON_CHANNEL_BANNED || reason == REASON_TIMEOUT) {
+        if (reason != REASON_CANCEL
+            && reason != REASON_CANCEL_ALL
+            && reason != REASON_LISTENER_CANCEL
+            && reason != REASON_LISTENER_CANCEL_ALL) {
             return;
         }
         Notification notification = sbn.getNotification();
@@ -55,15 +58,26 @@ public class AlarmNotificationListenerService extends NotificationListenerServic
             return;
         }
 
-        if (Notification.CATEGORY_ALARM.equals(notification.category)) {
-            NotificationManagerCompat.from(this).cancel(sbn.getId());
+        int removedId = sbn.getId();
+        boolean isPulse = BandPulseController.isPulseNotificationId(removedId);
+        int activeAlarmId = AlarmEffects.getActiveAlarmId();
+        int activePulseId = BandPulseController.getActiveOriginalId(this);
+        boolean matchesActive = (isPulse && activePulseId != 0)
+            || (activeAlarmId != 0 && removedId == activeAlarmId)
+            || (activePulseId != 0 && removedId == activePulseId);
+
+        if (!matchesActive) {
+            return;
         }
-        AlarmEffects.stopAll();
+
+        if (Notification.CATEGORY_ALARM.equals(notification.category)) {
+            NotificationManagerCompat.from(this).cancel(removedId);
+        }
 
         Intent dismiss = new Intent(this, AlarmDismissReceiver.class)
             .setAction(AlarmDismissReceiver.ACTION_DISMISS_ALARM)
-            .putExtra(SystemAlarmReceiver.EXTRA_ID, sbn.getId())
-            .putExtra(AlarmDismissReceiver.EXTRA_STOP_ALL, true);
+            .putExtra(SystemAlarmReceiver.EXTRA_ID, isPulse ? activePulseId : removedId)
+            .putExtra(AlarmDismissReceiver.EXTRA_STOP_ALL, isPulse);
         sendBroadcast(dismiss);
 
         try {
