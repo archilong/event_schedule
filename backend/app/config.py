@@ -50,10 +50,10 @@ class Settings(BaseSettings):
     ai_tokens_per_point: int = 10_000
     ai_usage_retention_days: int = 90
     ai_quota_reservation_seconds: int = 600
-    app_update_version: str = "0.0.57"
-    app_update_version_code: int = 64
+    app_update_version: str = "0.0.58"
+    app_update_version_code: int = 65
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.57：精简记录卡片布局，分组标签移至标题行最右侧，卡片只保留标题与两行正文摘要，移除修改时间和索引状态信息，整体更紧凑。"
+    app_update_notes: str = "事件管家 0.0.58：生日、纪念日和节日卡片统一改为紧凑样式，收紧内边距、日期色块与卡片间距，倒计时与提醒时间合并展示。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

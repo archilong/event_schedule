@@ -167,7 +167,7 @@ SAFE_CORS_ORIGINS = (
     "ionic://localhost",
 )
 
-app = FastAPI(title="事件管家 API", version="0.0.57")
+app = FastAPI(title="事件管家 API", version="0.0.58")
 
 app.add_middleware(
     CORSMiddleware,

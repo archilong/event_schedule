@@ -2989,8 +2989,7 @@ export function NotesModule({
                       <strong>{item.name}</strong>
                       <span>{birthdayDateLabel(item)}</span>
                     </div>
-                    <p>{days === 0 ? "今天生日" : days === 1 ? "明天生日" : days !== null ? `${days} 天后` : "日期待确认"}{item.birth_year ? ` · ${new Date().getFullYear() - item.birth_year} 岁` : ""}{item.notes ? ` · ${item.notes}` : ""}</p>
-                    <small>{item.reminder_enabled ? `每年提醒 · ${item.reminder_time}` : "不提醒"}</small>
+                    <p>{days === 0 ? "今天生日" : days === 1 ? "明天生日" : days !== null ? `${days} 天后` : "日期待确认"}{item.birth_year ? ` · ${new Date().getFullYear() - item.birth_year} 岁` : ""} · {item.reminder_enabled ? item.reminder_time : "不提醒"}{item.notes ? ` · ${item.notes}` : ""}</p>
                   </div>
                 </SwipeActionCard>
               );
@@ -3034,8 +3033,7 @@ export function NotesModule({
                       <strong>{item.name}</strong>
                       <span>{anniversaryDateLabel(item)}</span>
                     </div>
-                    <p>{elapsedDays !== null ? `已经${item.name}了${elapsedDays}天` : days === 0 ? "就是今天" : days === 1 ? "明天" : days !== null ? `${days} 天后` : "日期待确认"}{item.notes ? ` · ${item.notes}` : ""}</p>
-                    <small>{item.reminder_enabled ? `每年提醒 · ${item.reminder_time}` : "不提醒"}</small>
+                    <p>{elapsedDays !== null ? `已经${item.name}了${elapsedDays}天` : days === 0 ? "就是今天" : days === 1 ? "明天" : days !== null ? `${days} 天后` : "日期待确认"} · {item.reminder_enabled ? item.reminder_time : "不提醒"}{item.notes ? ` · ${item.notes}` : ""}</p>
                   </div>
                 </SwipeActionCard>
               );
