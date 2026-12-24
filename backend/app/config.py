@@ -50,10 +50,10 @@ class Settings(BaseSettings):
     ai_tokens_per_point: int = 10_000
     ai_usage_retention_days: int = 90
     ai_quota_reservation_seconds: int = 600
-    app_update_version: str = "0.0.56"
-    app_update_version_code: int = 63
+    app_update_version: str = "0.0.57"
+    app_update_version_code: int = 64
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.56：小米手环 9 改为脉冲连续震动模式（每 3 秒一次，手机保持静音）；无需开启事件管家的通知使用权，手环上清除提醒通知即可同步停止手机铃声、震动、弹窗与脉冲；同步优化手环设置卡片说明。"
+    app_update_notes: str = "事件管家 0.0.57：精简记录卡片布局，分组标签移至标题行最右侧，卡片只保留标题与两行正文摘要，移除修改时间和索引状态信息，整体更紧凑。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

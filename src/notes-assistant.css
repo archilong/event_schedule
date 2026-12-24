@@ -160,10 +160,10 @@
 .notes-card-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 10px;
+  gap: 8px;
   align-content: start;
   min-height: 0;
-  margin-top: 10px;
+  margin-top: 8px;
   padding: 2px;
   overflow: auto;
 }
@@ -240,7 +240,7 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  padding: 14px;
+  padding: 10px 12px;
   border: 1px solid var(--line);
   border-radius: 14px;
   color: var(--ink);
@@ -268,21 +268,23 @@
 }
 
 .notes-record-card-head strong {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
-  font-size: 14px;
+  font-size: 14.5px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .notes-record-card p {
   display: -webkit-box;
-  margin: 9px 0 12px;
+  margin: 5px 0 0;
   overflow: hidden;
   color: var(--muted);
-  font-size: 13px;
-  line-height: 1.6;
+  font-size: 12.5px;
+  line-height: 1.45;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
+  -webkit-line-clamp: 2;
 }
 
 .notes-record-card-meta {
@@ -2624,12 +2626,13 @@ button.nav-item.active.async-button-pending::after {
 
   .notes-record-card {
     min-height: 0;
-    padding: 12px 13px;
+    padding: 10px 12px;
   }
 
   .notes-record-card p {
-    margin: 7px 0 9px;
+    margin: 5px 0 0;
     font-size: 12px;
+    line-height: 1.45;
     -webkit-line-clamp: 2;
   }
 
@@ -4211,14 +4214,18 @@ button.nav-item.active.async-button-pending::after {
 .notes-card-group-tag {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  align-self: flex-start;
-  margin: 2px 0 8px;
-  padding: 2px 8px;
+  flex: 0 0 auto;
+  gap: 4px;
+  max-width: 40%;
+  margin: 0 0 0 auto;
+  padding: 2px 7px;
   border-radius: 999px;
+  overflow: hidden;
   color: var(--muted);
   background: color-mix(in srgb, var(--surface-subtle) 85%, var(--panel));
   font-size: 10.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .note-group-modal-layer {

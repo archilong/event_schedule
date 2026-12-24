@@ -2805,20 +2805,14 @@ export function NotesModule({
                   <div className="notes-record-card-head">
                     {note.pinned && <Pin size={13} />}
                     <strong>{note.title || "未命名笔记"}</strong>
+                    {note.group_id && groupMap.get(note.group_id) ? (
+                      <span className="notes-card-group-tag">
+                        <i style={{ backgroundColor: groupMap.get(note.group_id)!.color }} />
+                        {groupMap.get(note.group_id)!.name}
+                      </span>
+                    ) : null}
                   </div>
-                  <p>{note.plain_text.slice(0, 160) || "空白记录"}</p>
-                  {note.group_id && groupMap.get(note.group_id) ? (
-                    <div className="notes-card-group-tag">
-                      <i style={{ backgroundColor: groupMap.get(note.group_id)!.color }} />
-                      {groupMap.get(note.group_id)!.name}
-                    </div>
-                  ) : null}
-                  <div className="notes-record-card-meta">
-                    <span>{formatNoteTime(note.updated_at)}</span>
-                    <span className={`knowledge-dot ${note.knowledge_status}`}>
-                      {knowledgeStatusLabel(note.knowledge_status)}
-                    </span>
-                  </div>
+                  <p>{note.plain_text.slice(0, 90) || "空白记录"}</p>
                 </SwipeActionCard>
               ))}
             </div>
