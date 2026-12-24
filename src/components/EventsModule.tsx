@@ -57,6 +57,7 @@ interface EventsModuleProps {
   tagMap: Map<string, Tag>;
   onEventCreated: (event: EventItem) => void;
   onEventChanged: (event: EventItem) => void;
+  onEventRemoved: (eventId: string) => void;
   onSelect: (event: EventItem) => void;
   onAiCreate: () => void;
   requestConfirm: (action: SettingsConfirmAction) => void;
@@ -88,6 +89,7 @@ export function EventsModule({
   tagMap,
   onEventCreated,
   onEventChanged,
+  onEventRemoved,
   onSelect,
   onAiCreate,
   requestConfirm,
@@ -114,6 +116,7 @@ export function EventsModule({
   const [flyDirection, setFlyDirection] = useState<"left" | "right" | null>(null);
   const [showCreate, setShowCreate] = useState(false);
   const [pendingEventId, setPendingEventId] = useState<string | null>(null);
+  const [pendingActionKind, setPendingActionKind] = useState<"complete" | "delete" | null>(null);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
 
   const dragStateRef = useRef<{
@@ -305,17 +308,26 @@ export function EventsModule({
   const markDone = async (event: EventItem) => {
     if (pendingEventId) return;
     const completed = event.status === "done" || event.status === "archived";
+    const nextStatus: EventItem["status"] = completed ? "in_progress" : "done";
     setPendingEventId(event.id);
+    setPendingActionKind("complete");
     setActionMessage(null);
     try {
-      const updatedEvent = await api.updateEvent(event.id, {
-        status: completed ? "in_progress" : "done",
+      const [updatedEvent] = await Promise.all([
+        api.updateEventConfirmed(event.id, { status: nextStatus }),
+        new Promise((resolve) => window.setTimeout(resolve, 300)),
+      ]);
+      onEventChanged({
+        ...updatedEvent,
+        status: nextStatus,
+        reminder_enabled: updatedEvent.reminder_enabled ?? event.reminder_enabled,
+        reminder_at: updatedEvent.reminder_at ?? event.reminder_at ?? null,
       });
-      onEventChanged(updatedEvent);
     } catch (error) {
       setActionMessage(error instanceof Error ? error.message : "事件状态更新失败");
     } finally {
       setPendingEventId(null);
+      setPendingActionKind(null);
     }
   };
 
@@ -327,18 +339,32 @@ export function EventsModule({
       tone: "danger",
       onConfirm: async () => {
         setPendingEventId(event.id);
+        setPendingActionKind("delete");
         setActionMessage(null);
         try {
-          await api.deleteEvent(event.id);
-          onEventChanged({ ...event, status: "trashed", updated_at: new Date().toISOString() });
+          await Promise.all([
+            api.deleteEventConfirmed(event.id),
+            new Promise((resolve) => window.setTimeout(resolve, 300)),
+          ]);
+          onEventRemoved(event.id);
         } catch (error) {
           setActionMessage(error instanceof Error ? error.message : "事件删除失败");
           throw error;
         } finally {
           setPendingEventId(null);
+          setPendingActionKind(null);
         }
       },
     });
+  };
+
+  const optimisticDisplay = (event: EventItem, busy: boolean) => {
+    const action = busy ? pendingActionKind : null;
+    const completedNow = event.status === "done" || event.status === "archived";
+    const optimisticChecked = action === "complete" && !completedNow;
+    const completed = completedNow || optimisticChecked;
+    const overdue = remainingSeconds(event) < 0 && !completed;
+    return { completed, action, overdue, optimisticChecked };
   };
 
   const formatReminderBadge = (event: EventItem) => {
@@ -503,10 +529,9 @@ export function EventsModule({
           <div className="apple-flat-event-grid">
             {visibleEvents.map((event) => {
               const tag = event.tag_id ? tagMap.get(event.tag_id) ?? null : null;
-              const completed = event.status === "done" || event.status === "archived";
-              const overdue = remainingSeconds(event) < 0 && !completed;
-              const accentColor = overdue ? "#ff3b30" : tag?.color ?? "#007aff";
               const busy = pendingEventId === event.id;
+              const { completed, action, overdue } = optimisticDisplay(event, busy);
+              const accentColor = overdue ? "#ff3b30" : tag?.color ?? "#007aff";
               const reminderLabel = formatReminderBadge(event);
 
               return (
@@ -582,18 +607,18 @@ export function EventsModule({
                     >
                       <button
                         type="button"
-                        className={completed ? "apple-card-action-btn subtle" : "apple-card-action-btn primary"}
+                        className={`apple-card-action-btn ${completed ? (action === "complete" ? "optimistic-checked" : "subtle") : "primary"}`}
                         disabled={busy}
                         onClick={() => void markDone(event)}
                       >
-                        {busy ? (
-                          <Loader2 className="spin" size={15} />
+                        {action === "complete" ? (
+                          <Check size={15} strokeWidth={2.8} />
                         ) : completed ? (
                           <RotateCcw size={15} />
                         ) : (
                           <Check size={15} />
                         )}
-                        <span>{completed ? "取消完成" : "完成"}</span>
+                        <span>{completed ? "已完成" : "完成"}</span>
                       </button>
                       <button
                         type="button"
@@ -602,7 +627,7 @@ export function EventsModule({
                         disabled={busy}
                         onClick={() => moveToTrash(event)}
                       >
-                        <Trash2 size={15} />
+                        {action === "delete" ? <Loader2 className="spin" size={15} /> : <Trash2 size={15} />}
                       </button>
                     </div>
                   </div>
@@ -656,10 +681,9 @@ export function EventsModule({
             <div className="apple-portrait-stage">
               {deckLayers.map(({ event, layer }) => {
                 const tag = event.tag_id ? tagMap.get(event.tag_id) ?? null : null;
-                const completed = event.status === "done" || event.status === "archived";
-                const overdue = remainingSeconds(event) < 0 && !completed;
-                const accentColor = overdue ? "#ff3b30" : tag?.color ?? "#007aff";
                 const busy = pendingEventId === event.id;
+                const { completed, action, overdue } = optimisticDisplay(event, busy);
+                const accentColor = overdue ? "#ff3b30" : tag?.color ?? "#007aff";
                 const isFront = layer === 0;
                 const reminderLabel = formatReminderBadge(event);
 
@@ -822,18 +846,18 @@ export function EventsModule({
                     >
                       <button
                         type="button"
-                        className={completed ? "apple-card-action-btn subtle" : "apple-card-action-btn primary"}
+                        className={`apple-card-action-btn ${completed ? (action === "complete" ? "optimistic-checked" : "subtle") : "primary"}`}
                         disabled={busy}
                         onClick={() => void markDone(event)}
                       >
-                        {busy ? (
-                          <Loader2 className="spin" size={15} />
+                        {action === "complete" ? (
+                          <Check size={15} strokeWidth={2.8} />
                         ) : completed ? (
                           <RotateCcw size={15} />
                         ) : (
                           <Check size={15} />
                         )}
-                        <span>{completed ? "取消完成" : "标记完成"}</span>
+                        <span>{completed ? "已完成" : "标记完成"}</span>
                       </button>
                       <button
                         type="button"
@@ -850,7 +874,7 @@ export function EventsModule({
                         disabled={busy}
                         onClick={() => moveToTrash(event)}
                       >
-                        <Trash2 size={15} />
+                        {action === "delete" ? <Loader2 className="spin" size={15} /> : <Trash2 size={15} />}
                       </button>
                     </div>
                   </article>

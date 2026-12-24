@@ -676,6 +676,47 @@ export function enqueueMutation(meta: LocalSyncMeta, mutation: LocalMutation): L
   };
 }
 
+export function commitServerEventAction(
+  userId: string,
+  eventId: string,
+  serverEvent: EventItem | null,
+): Promise<LocalWorkspace> {
+  return serializeLocalMutation(async () => {
+    const currentWorkspace = await loadLocalWorkspace(userId) ?? createEmptyWorkspace();
+    const currentMeta = await loadLocalSyncMeta(userId);
+    const events = serverEvent
+      ? (currentWorkspace.events.some((item) => item.id === serverEvent.id)
+          ? currentWorkspace.events.map((item) => (item.id === serverEvent.id ? { ...item, ...serverEvent } : item))
+          : [serverEvent, ...currentWorkspace.events])
+      : currentWorkspace.events.map((item) => (
+          item.id === eventId ? { ...item, status: "trashed" as const, updated_at: new Date().toISOString() } : item
+        ));
+    const workspace: LocalWorkspace = {
+      ...currentWorkspace,
+      version: 1,
+      updatedAt: Date.now(),
+      events,
+      stats: calculateStats(events),
+    };
+    const queue = currentMeta.queue.filter((entry) => {
+      const mutation = entry.mutation;
+      const sameId = ("id" in mutation && mutation.id === eventId)
+        || ("entity" in mutation && mutation.entity.id === eventId);
+      if (!sameId) return true;
+      return mutation.kind !== "event.update"
+        && mutation.kind !== "event.delete"
+        && mutation.kind !== "event.restore";
+    });
+    await saveLocalWorkspace(userId, workspace);
+    await saveLocalSyncMeta(userId, {
+      ...currentMeta,
+      localRevision: currentMeta.localRevision + 1,
+      queue,
+    });
+    return workspace;
+  });
+}
+
 function stableValue(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(stableValue);
   if (!value || typeof value !== "object") return value;

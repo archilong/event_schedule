@@ -4,6 +4,7 @@ import type { AnniversaryItem } from "./utils/anniversaries";
 import type { HolidayItem } from "./utils/holidays";
 import {
   applyLocalMutation,
+  commitServerEventAction,
   createEmptyWorkspace,
   loadLocalWorkspace,
   loadLocalSyncMeta,
@@ -679,6 +680,29 @@ export const api = {
     await persistMutation({ kind: "event.delete", id });
     void flushOfflineMutations();
     return { status: "trashed" };
+  },
+  updateEventConfirmed: async (id: string, payload: Partial<EventItem>) => {
+    if (activeLocalUserId) await flushOfflineMutations(activeLocalUserId);
+    const updated = await request<EventItem>(`/events/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+      retries: 0,
+    });
+    if (activeLocalUserId) {
+      await commitServerEventAction(activeLocalUserId, id, updated);
+    }
+    return updated;
+  },
+  deleteEventConfirmed: async (id: string) => {
+    if (activeLocalUserId) await flushOfflineMutations(activeLocalUserId);
+    const result = await request<{ status: string }>(`/events/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      retries: 0,
+    });
+    if (activeLocalUserId) {
+      await commitServerEventAction(activeLocalUserId, id, null);
+    }
+    return result;
   },
   restoreEvent: async (id: string) => {
     await persistMutation({ kind: "event.restore", id });

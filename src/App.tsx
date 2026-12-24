@@ -2208,6 +2208,7 @@ function App() {
               tagMap={tagMap}
               onEventCreated={upsertEvent}
               onEventChanged={upsertEvent}
+              onEventRemoved={removeEventLocally}
               onSelect={setSelectedEvent}
               onAiCreate={() => {
                 setView("butler");
@@ -2353,6 +2354,7 @@ function App() {
             tagMap={tagMap}
             onClose={() => setSelectedEvent(null)}
             onEventChanged={upsertEvent}
+            onEventRemoved={removeEventLocally}
           />
         </div>
       )}
@@ -4868,6 +4870,7 @@ function EventDrawer({
   tagMap,
   onClose,
   onEventChanged,
+  onEventRemoved,
   variant = "drawer",
 }: {
   event: EventItem;
@@ -4875,6 +4878,7 @@ function EventDrawer({
   tagMap: Map<string, Tag>;
   onClose: () => void;
   onEventChanged: (event: EventItem) => void;
+  onEventRemoved?: (eventId: string) => void;
   variant?: "drawer" | "gantt-fullscreen";
 }) {
   const event = useMemo(() => normalizeEventItem(incomingEvent), [incomingEvent]);
@@ -4896,6 +4900,7 @@ function EventDrawer({
   const [sourceImageUrl, setSourceImageUrl] = useState<string | null>(null);
   const [imagePreviewOpen, setImagePreviewOpen] = useState(false);
   const [dialog, setDialog] = useState<AppDialogRequest | null>(null);
+  const [drawerAction, setDrawerAction] = useState<"complete" | "delete" | null>(null);
   const selectedTag = tagId ? tagMap.get(tagId) : null;
 
   useEffect(() => {
@@ -5011,18 +5016,37 @@ function EventDrawer({
       confirmLabel: "移入回收站",
       tone: "danger",
       onConfirm: async () => {
-        await api.deleteEvent(event.id);
-        onEventChanged({ ...event, status: "trashed", updated_at: new Date().toISOString() });
-        onClose();
+        setDrawerAction("delete");
+        setMessage(null);
+        try {
+          await Promise.all([
+            api.deleteEventConfirmed(event.id),
+            new Promise((resolve) => window.setTimeout(resolve, 300)),
+          ]);
+          if (onEventRemoved) onEventRemoved(event.id);
+          else onEventChanged({ ...event, status: "trashed", updated_at: new Date().toISOString() });
+          onClose();
+        } catch (error) {
+          setMessage(error instanceof Error ? error.message : "事件删除失败");
+          throw error;
+        } finally {
+          setDrawerAction(null);
+        }
       },
     });
   };
 
   const toggleCompleted = async () => {
-    const nextStatus: EventItem["status"] = status === "done" || status === "archived" ? "pending" : "done";
+    if (drawerAction) return;
+    const completedNow = status === "done" || status === "archived";
+    const nextStatus: EventItem["status"] = completedNow ? "pending" : "done";
+    setDrawerAction("complete");
     setMessage(null);
     try {
-      const updated = await api.updateEvent(event.id, { status: nextStatus });
+      const [updated] = await Promise.all([
+        api.updateEventConfirmed(event.id, { status: nextStatus }),
+        new Promise((resolve) => window.setTimeout(resolve, 300)),
+      ]);
       onEventChanged(hydrateEventReminder({
         ...updated,
         status: nextStatus,
@@ -5032,7 +5056,10 @@ function EventDrawer({
       setStatus(nextStatus);
       onClose();
     } catch (error) {
+      setStatus(event.status);
       setMessage(error instanceof Error ? error.message : "更新事件状态失败");
+    } finally {
+      setDrawerAction(null);
     }
   };
 
@@ -5182,15 +5209,20 @@ function EventDrawer({
           {selectedTag ? formatTagName(selectedTag, tagMap) : "未分类"}
         </span>
         <button
-          className="secondary-button drawer-complete-button"
+          className={`secondary-button drawer-complete-button${drawerAction === "complete" ? " is-optimistic-checked" : ""}`}
           title={status === "done" || status === "archived" ? "取消完成状态" : "标记为已完成"}
+          disabled={Boolean(drawerAction)}
           onClick={() => void toggleCompleted()}
         >
-          <Check size={18} />
-          {status === "done" || status === "archived" ? "取消完成" : "完成"}
+          <Check size={18} className={drawerAction === "complete" ? "apple-optimistic-check" : undefined} />
+          {drawerAction === "complete" ? "已完成" : status === "done" || status === "archived" ? "取消完成" : "完成"}
         </button>
-        <button className="secondary-button danger drawer-delete-button" onClick={() => void removeEvent()}>
-          <Trash2 size={18} />
+        <button
+          className="secondary-button danger drawer-delete-button"
+          disabled={Boolean(drawerAction)}
+          onClick={() => void removeEvent()}
+        >
+          {drawerAction === "delete" ? <Loader2 className="spin" size={18} /> : <Trash2 size={18} />}
           删除
         </button>
         <button className="primary-button" onClick={() => void save()}>

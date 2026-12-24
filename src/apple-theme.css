@@ -2086,6 +2086,24 @@ body {
   transform: scale(0.96);
 }
 
+.apple-card-action-btn.optimistic-checked {
+  background: #34c759;
+  color: #fff;
+}
+
+.drawer-complete-button.is-optimistic-checked {
+  background: #34c759 !important;
+  border-color: #34c759 !important;
+  color: #fff !important;
+}
+
+.apple-card-action-btn:disabled,
+.drawer-complete-button:disabled,
+.drawer-delete-button:disabled {
+  opacity: 0.88;
+  cursor: default;
+}
+
 /* Mode 2: Portrait Horizontal-Swipe Card Deck */
 .apple-events-body.is-deck-mode {
   display: flex;
