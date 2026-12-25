@@ -444,7 +444,7 @@ type EventScheduleNativePlugin = {
     todayCount: number;
     pendingCount: number;
     overdueCount: number;
-    items: Array<{ title: string; time: string; completed?: boolean; overdue?: boolean }>;
+    items: Array<{ title: string; time: string; at?: number; completed?: boolean; overdue?: boolean }>;
   }) => Promise<{ shown: boolean }>;
   clearPersistentNotification: () => Promise<void>;
   syncHomeWidget: (payload: {
@@ -1700,22 +1700,29 @@ function App() {
           at: new Date(event.deadline_at).getTime(),
           overdue: new Date(event.deadline_at).getTime() < nowMs,
         }));
+      const includedOverdue = overdueWidgetEvents.slice(0, 6);
+      const includedOverdueIds = new Set(includedOverdue.map((item) => item.id));
       const statusItems = [
-        ...overdueWidgetEvents.slice(0, 6).map((event) => ({
+        ...includedOverdue.map((event) => ({
           title: event.title,
           time: formatWidgetTime(event.deadline_at),
+          at: new Date(event.deadline_at).getTime(),
           completed: false,
           overdue: true,
         })),
         ...todayEvents
-          .filter((event) => !overdueWidgetEvents.some((item) => item.id === event.id))
-          .map((event) => ({
-            title: event.title,
-            time: timeFormatter.format(new Date(event.deadline_at)),
-            completed: false,
-            overdue: false,
-          })),
-      ];
+          .filter((event) => !includedOverdueIds.has(event.id))
+          .map((event) => {
+            const deadlineMs = new Date(event.deadline_at).getTime();
+            return {
+              title: event.title,
+              time: timeFormatter.format(new Date(event.deadline_at)),
+              at: deadlineMs,
+              completed: false,
+              overdue: deadlineMs < nowMs,
+            };
+          }),
+      ].sort((left, right) => left.at - right.at);
       void EventScheduleNative.syncPersistentNotification({
         todayCount: todayEvents.length,
         pendingCount: displayedStats.pending,

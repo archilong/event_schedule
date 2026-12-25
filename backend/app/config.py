@@ -51,10 +51,10 @@ class Settings(BaseSettings):
     ai_tokens_per_point: int = 10_000
     ai_usage_retention_days: int = 90
     ai_quota_reservation_seconds: int = 600
-    app_update_version: str = "0.0.62"
-    app_update_version_code: int = 69
+    app_update_version: str = "0.0.63"
+    app_update_version_code: int = 70
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.62：闹钟铃声、手机震动、手环脉冲及联动测试统一限制最长持续 1 分钟自动停止。"
+    app_update_notes: str = "事件管家 0.0.63：修复通知栏成组展示当日事件按截止时间倒序排列的问题，统一改为按截止时间正序展示。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

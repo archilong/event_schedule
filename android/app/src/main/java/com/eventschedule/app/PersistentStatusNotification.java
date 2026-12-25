@@ -15,11 +15,18 @@ import androidx.core.app.NotificationManagerCompat;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
+
 public final class PersistentStatusNotification {
     private static final String PREFS = "event_schedule_persistent_status";
     private static final String PAYLOAD_KEY = "payload";
     private static final String DAY_KEY = "day_key";
     private static final String CHILD_COUNT_KEY = "child_count";
+    private static final String RENDER_VERSION_KEY = "render_version";
+    private static final int RENDER_VERSION = 2;
     private static final String CHANNEL_ID = "event_butler_persistent_status_v1";
     private static final String GROUP_KEY = "com.eventschedule.app.TODAY_EVENTS";
     private static final int SUMMARY_NOTIFICATION_ID = 2_000_001;
@@ -29,7 +36,7 @@ public final class PersistentStatusNotification {
     private PersistentStatusNotification() {}
 
     private static String todayKey() {
-        java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US);
+        java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US);
         return fmt.format(new java.util.Date());
     }
 
@@ -39,7 +46,13 @@ public final class PersistentStatusNotification {
         SharedPreferences preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String previous = preferences.getString(PAYLOAD_KEY, "");
         String previousDay = preferences.getString(DAY_KEY, "");
-        if (serialized.equals(previous) && dayKey.equals(previousDay) && hasActiveSummary(context)) {
+        int previousVersion = preferences.getInt(RENDER_VERSION_KEY, 0);
+        if (
+            serialized.equals(previous)
+            && dayKey.equals(previousDay)
+            && previousVersion == RENDER_VERSION
+            && hasActiveSummary(context)
+        ) {
             return true;
         }
         preferences
@@ -72,6 +85,7 @@ public final class PersistentStatusNotification {
             .remove(PAYLOAD_KEY)
             .remove(DAY_KEY)
             .remove(CHILD_COUNT_KEY)
+            .remove(RENDER_VERSION_KEY)
             .apply();
         NotificationManagerCompat.from(context).cancel(SUMMARY_NOTIFICATION_ID);
     }
@@ -79,10 +93,6 @@ public final class PersistentStatusNotification {
     private static boolean render(Context context, JSONObject payload) {
         createChannel(context);
         SharedPreferences preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        int previousCount = Math.min(
-            preferences.getInt(CHILD_COUNT_KEY, 0),
-            MAX_CHILD_NOTIFICATIONS
-        );
 
         int todayCount = payload.optInt("todayCount", 0);
         int pendingCount = payload.optInt("pendingCount", 0);
@@ -93,22 +103,35 @@ public final class PersistentStatusNotification {
             title += " · 逾期 " + overdueCount;
         }
 
-        int itemCount = 0;
+        List<JSONObject> validItems = new ArrayList<>();
         if (items != null) {
             for (int index = 0; index < items.length(); index += 1) {
                 JSONObject item = items.optJSONObject(index);
                 if (item == null) continue;
-                if (!item.optString("title", "").isEmpty()) itemCount += 1;
+                if (!item.optString("title", "").isEmpty()) {
+                    validItems.add(item);
+                }
             }
         }
+        Collections.sort(validItems, (left, right) -> {
+            long leftAt = left.optLong("at", 0L);
+            long rightAt = right.optLong("at", 0L);
+            long leftKey = leftAt > 0L ? leftAt : Long.MAX_VALUE;
+            long rightKey = rightAt > 0L ? rightAt : Long.MAX_VALUE;
+            return Long.compare(leftKey, rightKey);
+        });
+
+        int itemCount = validItems.size();
+        int visibleCount = Math.min(itemCount, MAX_CHILD_NOTIFICATIONS);
         String summaryText = itemCount > MAX_CHILD_NOTIFICATIONS
             ? "点击展开查看前 " + MAX_CHILD_NOTIFICATIONS + " 项（共 " + itemCount + " 项）"
             : (itemCount > 0 ? "点击展开查看全部 " + itemCount + " 项" : "今日暂无事件");
-        cancelExtraChildren(context, itemCount, previousCount);
+        cancelPreviousChildren(context);
 
         PendingIntent openEvents = actionIntent(context, MainActivity.ACTION_OPEN_EVENTS, 1);
         PendingIntent openAssistant = actionIntent(context, MainActivity.ACTION_OPEN_ASSISTANT, 2);
         PendingIntent openNotes = actionIntent(context, MainActivity.ACTION_OPEN_NOTES, 3);
+        long baseWhen = System.currentTimeMillis();
 
         NotificationCompat.Builder summary = new NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(context.getApplicationInfo().icon)
@@ -120,6 +143,7 @@ public final class PersistentStatusNotification {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
+            .setWhen(baseWhen)
             .setSilent(true)
             .setGroup(GROUP_KEY)
             .setGroupSummary(true)
@@ -130,46 +154,46 @@ public final class PersistentStatusNotification {
             .addAction(0, "记笔记", openNotes);
 
         NotificationManagerCompat manager = NotificationManagerCompat.from(context);
-        int childCount = 0;
         try {
             manager.notify(SUMMARY_NOTIFICATION_ID, summary.build());
-            if (items != null) {
-                for (int index = 0; index < items.length(); index += 1) {
-                    JSONObject item = items.optJSONObject(index);
-                    if (item == null) continue;
-                    String itemTitle = item.optString("title", "");
-                    if (itemTitle.isEmpty()) continue;
-                    if (childCount >= MAX_CHILD_NOTIFICATIONS) break;
+            // Post from latest to earliest while assigning ascending sortKey ("0000"..) and
+            // descending `when` (hidden via setShowWhen(false)) so AOSP and OEM shades
+            // (including MIUI/HyperOS) consistently display grouped events in ascending deadline order.
+            for (int index = visibleCount - 1; index >= 0; index -= 1) {
+                JSONObject item = validItems.get(index);
+                String itemTitle = item.optString("title", "");
+                String time = item.optString("time", "");
+                boolean completed = item.optBoolean("completed", false);
+                boolean overdue = item.optBoolean("overdue", false);
+                String state = completed ? "已完成" : (overdue ? "已逾期" : "待处理");
+                String detail = time.isEmpty() ? state : time + " · " + state;
+                String sortKey = String.format(Locale.US, "%04d", index);
+                long childWhen = baseWhen - (index * 1000L);
 
-                    String time = item.optString("time", "");
-                    boolean completed = item.optBoolean("completed", false);
-                    boolean overdue = item.optBoolean("overdue", false);
-                    String state = completed ? "已完成" : (overdue ? "已逾期" : "待处理");
-                    String detail = time.isEmpty() ? state : time + " · " + state;
-
-                    NotificationCompat.Builder child = new NotificationCompat.Builder(context, CHANNEL_ID)
-                        .setSmallIcon(context.getApplicationInfo().icon)
-                        .setContentTitle(itemTitle)
-                        .setContentText(detail)
-                        .setStyle(new NotificationCompat.BigTextStyle().bigText(itemTitle + "\n" + detail))
-                        .setPriority(NotificationCompat.PRIORITY_LOW)
-                        .setCategory(NotificationCompat.CATEGORY_STATUS)
-                        .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-                        .setOngoing(true)
-                        .setOnlyAlertOnce(true)
-                        .setShowWhen(false)
-                        .setSilent(true)
-                        .setGroup(GROUP_KEY)
-                        .setGroupSummary(false)
-                        .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_SUMMARY)
-                        .setContentIntent(openEvents);
-                    manager.notify(CHILD_NOTIFICATION_ID_BASE + childCount, child.build());
-                    childCount += 1;
-                }
+                NotificationCompat.Builder child = new NotificationCompat.Builder(context, CHANNEL_ID)
+                    .setSmallIcon(context.getApplicationInfo().icon)
+                    .setContentTitle(itemTitle)
+                    .setContentText(detail)
+                    .setStyle(new NotificationCompat.BigTextStyle().bigText(itemTitle + "\n" + detail))
+                    .setPriority(NotificationCompat.PRIORITY_LOW)
+                    .setCategory(NotificationCompat.CATEGORY_STATUS)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setOngoing(true)
+                    .setOnlyAlertOnce(true)
+                    .setShowWhen(false)
+                    .setWhen(childWhen)
+                    .setSortKey(sortKey)
+                    .setSilent(true)
+                    .setGroup(GROUP_KEY)
+                    .setGroupSummary(false)
+                    .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_SUMMARY)
+                    .setContentIntent(openEvents);
+                manager.notify(CHILD_NOTIFICATION_ID_BASE + index, child.build());
             }
             preferences
                 .edit()
-                .putInt(CHILD_COUNT_KEY, childCount)
+                .putInt(CHILD_COUNT_KEY, visibleCount)
+                .putInt(RENDER_VERSION_KEY, RENDER_VERSION)
                 .apply();
             return true;
         } catch (SecurityException ignored) {
@@ -185,15 +209,6 @@ public final class PersistentStatusNotification {
         );
         NotificationManagerCompat manager = NotificationManagerCompat.from(context);
         for (int index = 0; index < previousCount; index += 1) {
-            manager.cancel(CHILD_NOTIFICATION_ID_BASE + index);
-        }
-    }
-
-    private static void cancelExtraChildren(Context context, int keepCount, int previousCount) {
-        if (previousCount <= keepCount) return;
-        NotificationManagerCompat manager = NotificationManagerCompat.from(context);
-        int cancelUntil = Math.min(previousCount, MAX_CHILD_NOTIFICATIONS);
-        for (int index = keepCount; index < cancelUntil; index += 1) {
             manager.cancel(CHILD_NOTIFICATION_ID_BASE + index);
         }
     }
