@@ -26,8 +26,8 @@ public class BandPulseController extends BroadcastReceiver {
     private static final String KEY_TITLE = "title";
     private static final String KEY_BODY = "body";
     private static final long PULSE_INTERVAL_MS = 3000L;
-    private static final long MAX_DURATION_MS = 120_000L;
-    private static final int MAX_ACTIVE_PULSE_NOTIFICATIONS = 40;
+    private static final long MAX_DURATION_MS = 60_000L;
+    private static final int MAX_ACTIVE_PULSE_NOTIFICATIONS = 25;
 
     public static synchronized void start(Context context, int originalId, String title, String body) {
         cancelActive(context, false);

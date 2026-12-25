@@ -190,7 +190,7 @@ def _request_origin(request: Request) -> str:
 
 ALLOWED_CORS_ORIGINS = _parse_allowed_cors_origins()
 
-app = FastAPI(title="事件管家 API", version="0.0.61")
+app = FastAPI(title="事件管家 API", version="0.0.62")
 
 app.add_middleware(
     CORSMiddleware,

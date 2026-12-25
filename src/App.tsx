@@ -5761,14 +5761,22 @@ function AlarmOverlay({
     if (!settings.vibration) return undefined;
     if (isAndroidBuild && Capacitor.isNativePlatform()) {
       void EventScheduleNative.startAlarmVibration().catch(() => undefined);
+      const stopTimer = window.setTimeout(() => {
+        void EventScheduleNative.stopAlarmVibration().catch(() => undefined);
+      }, 60_000);
       return () => {
+        window.clearTimeout(stopTimer);
         void EventScheduleNative.stopAlarmVibration().catch(() => undefined);
       };
     }
     if ("vibrate" in navigator) {
       const vibrate = navigator.vibrate as (pattern: number | number[]) => boolean;
       vibrate([420, 180, 420, 180, 720]);
+      const stopTimer = window.setTimeout(() => {
+        vibrate(0);
+      }, 60_000);
       return () => {
+        window.clearTimeout(stopTimer);
         vibrate(0);
       };
     }
@@ -5780,6 +5788,14 @@ function AlarmOverlay({
     let cancelled = false;
     let audioContext: AudioContext | null = null;
     let timer: number | null = null;
+    const stopTimer = window.setTimeout(() => {
+      cancelled = true;
+      if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
+      void audioContext?.close();
+    }, 60_000);
     const playTone = () => {
       if (cancelled) return;
       try {
@@ -5803,6 +5819,7 @@ function AlarmOverlay({
     timer = window.setInterval(playTone, 1800);
     return () => {
       cancelled = true;
+      window.clearTimeout(stopTimer);
       if (timer !== null) window.clearInterval(timer);
       void audioContext?.close();
     };

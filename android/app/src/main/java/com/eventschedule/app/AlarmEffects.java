@@ -7,6 +7,8 @@ import android.media.MediaPlayer;
 import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.VibrationAttributes;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
@@ -16,10 +18,15 @@ import java.util.HashSet;
 import java.util.Set;
 
 public final class AlarmEffects {
+    public static final long MAX_ALARM_DURATION_MS = 60_000L;
+    private static final Handler AUTO_STOP_HANDLER = new Handler(Looper.getMainLooper());
     private static MediaPlayer alarmPlayer;
     private static Vibrator alarmVibrator;
     private static int activeAlarmId;
+    private static int soundGeneration;
     private static int vibrationGeneration;
+    private static Runnable soundAutoStopRunnable;
+    private static Runnable vibrationAutoStopRunnable;
     private static final Set<Integer> activeNotificationIds = Collections.synchronizedSet(new HashSet<>());
     private static final long[] VIBRATION_PATTERN = new long[] { 0, 700, 250, 700, 250, 1000 };
 
@@ -43,6 +50,8 @@ public final class AlarmEffects {
 
     public static synchronized void startSound(Context context) {
         stopSound();
+        soundGeneration += 1;
+        final int generation = soundGeneration;
         try {
             Uri alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
             if (alarmUri == null) {
@@ -80,12 +89,24 @@ public final class AlarmEffects {
                 return true;
             });
             player.prepareAsync();
+            soundAutoStopRunnable = () -> stopSoundIfGeneration(generation);
+            AUTO_STOP_HANDLER.postDelayed(soundAutoStopRunnable, MAX_ALARM_DURATION_MS);
         } catch (Exception ignored) {
             stopSound();
         }
     }
 
+    public static synchronized void stopSoundIfGeneration(int generation) {
+        if (soundGeneration == generation) {
+            stopSound();
+        }
+    }
+
     public static synchronized void stopSound() {
+        if (soundAutoStopRunnable != null) {
+            AUTO_STOP_HANDLER.removeCallbacks(soundAutoStopRunnable);
+            soundAutoStopRunnable = null;
+        }
         if (alarmPlayer == null) return;
         try {
             if (alarmPlayer.isPlaying()) {
@@ -101,6 +122,7 @@ public final class AlarmEffects {
     public static synchronized int startVibration(Context context) {
         stopVibration();
         vibrationGeneration += 1;
+        final int generation = vibrationGeneration;
         Vibrator vibrator;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             VibratorManager manager = (VibratorManager) context.getApplicationContext()
@@ -110,7 +132,7 @@ public final class AlarmEffects {
             vibrator = (Vibrator) context.getApplicationContext().getSystemService(Context.VIBRATOR_SERVICE);
         }
         alarmVibrator = vibrator;
-        if (vibrator == null || !vibrator.hasVibrator()) return vibrationGeneration;
+        if (vibrator == null || !vibrator.hasVibrator()) return generation;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             VibrationAttributes attributes = new VibrationAttributes.Builder()
                 .setUsage(VibrationAttributes.USAGE_ALARM)
@@ -125,7 +147,9 @@ public final class AlarmEffects {
         } else {
             vibrator.vibrate(VIBRATION_PATTERN, 0);
         }
-        return vibrationGeneration;
+        vibrationAutoStopRunnable = () -> stopVibrationIfGeneration(generation);
+        AUTO_STOP_HANDLER.postDelayed(vibrationAutoStopRunnable, MAX_ALARM_DURATION_MS);
+        return generation;
     }
 
     public static synchronized void stopVibrationIfGeneration(int generation) {
@@ -135,6 +159,10 @@ public final class AlarmEffects {
     }
 
     public static synchronized void stopVibration() {
+        if (vibrationAutoStopRunnable != null) {
+            AUTO_STOP_HANDLER.removeCallbacks(vibrationAutoStopRunnable);
+            vibrationAutoStopRunnable = null;
+        }
         if (alarmVibrator != null) {
             alarmVibrator.cancel();
             alarmVibrator = null;

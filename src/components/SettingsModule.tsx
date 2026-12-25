@@ -1100,7 +1100,7 @@ function AppleRemindersSubpage({
             </span>
             <div className="apple-row-text">
               <span className="apple-row-title">强提醒弹窗</span>
-              <small className="apple-row-sub">触发提醒时全屏弹出强提醒界面</small>
+              <small className="apple-row-sub">触发提醒时全屏弹出强提醒界面，铃声与震动最长持续 1 分钟</small>
             </div>
             <label className="apple-switch">
               <input
@@ -2072,7 +2072,7 @@ function WearableSyncCard() {
       testTimerRef.current = null;
       setTesting(false);
       void WearableNative.stopBandSyncTest().catch(() => undefined);
-    }, 90_000);
+    }, 60_000);
   };
 
   const stopTest = async () => {
@@ -2135,7 +2135,7 @@ function WearableSyncCard() {
           <p className="wearable-guide-title">按以下 3 步配置一次，即可在手环/手表上同步接收并关闭强提醒：</p>
           <ol className="wearable-guide-steps">
             <li>打开<strong>小米运动健康</strong>（或其他手环配套 App）→ 设备 → <strong>消息通知</strong> → 开启<strong>「事件管家」</strong>通知转发。</li>
-            <li><strong>连续震动原理</strong>：事件强提醒触发并开启震动时，App 会按约 3 秒间隔向手环发送脉冲通知（最长持续 2 分钟），让手环持续震动提醒。</li>
+            <li><strong>连续震动原理</strong>：事件强提醒触发并开启震动时，App 会按约 3 秒间隔向手环发送脉冲通知（最长持续 1 分钟），让手环持续震动提醒。</li>
             <li><strong>联动关闭</strong>：在手环或手机通知栏清除该条提醒通知，手机上的提示音、震动、弹窗与手环脉冲会<strong>全部同步停止</strong>；如个别机型清除未自动停止，再开启下方「通知使用权（可选）」。</li>
           </ol>
           <div className="wearable-action-grid">

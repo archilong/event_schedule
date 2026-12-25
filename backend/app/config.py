@@ -51,10 +51,10 @@ class Settings(BaseSettings):
     ai_tokens_per_point: int = 10_000
     ai_usage_retention_days: int = 90
     ai_quota_reservation_seconds: int = 600
-    app_update_version: str = "0.0.61"
-    app_update_version_code: int = 68
+    app_update_version: str = "0.0.62"
+    app_update_version_code: int = 69
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.61：精简事件流程移除开始时间并补全地点编辑；修复事件提醒默认过期与全屏闹钟缺少稍后5分钟；打通离线完成/删除与撤销回收站；增强事件管家修改/完成事件与查询生日节日能力；优化笔记自动保存、手环联动反馈与双端智能合并。"
+    app_update_notes: str = "事件管家 0.0.62：闹钟铃声、手机震动、手环脉冲及联动测试统一限制最长持续 1 分钟自动停止。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

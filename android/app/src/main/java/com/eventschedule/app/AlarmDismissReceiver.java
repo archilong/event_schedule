@@ -117,7 +117,7 @@ public class AlarmDismissReceiver extends BroadcastReceiver {
         alarm.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
         appContext.sendBroadcast(alarm);
 
-        // Safety net: stop test alarm automatically after 90 seconds if unattended.
+        // Safety net: stop test alarm automatically after 60 seconds if unattended.
         synchronized (AlarmDismissReceiver.class) {
             cancelPendingTestTimeout();
             pendingTestTimeout = () -> {
@@ -130,7 +130,7 @@ public class AlarmDismissReceiver extends BroadcastReceiver {
                     .putExtra(EXTRA_STOP_ALL, false);
                 appContext.sendBroadcast(stop);
             };
-            TEST_ALARM_HANDLER.postDelayed(pendingTestTimeout, 90_000L);
+            TEST_ALARM_HANDLER.postDelayed(pendingTestTimeout, 60_000L);
         }
     }
 }
