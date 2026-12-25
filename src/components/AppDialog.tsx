@@ -81,7 +81,7 @@ export function AppDialog({
 
   if (!request) return null;
   const hasFooterActions = !request.hideCancel || Boolean(request.secondaryLabel && request.onSecondary);
-  const visualTone = request.tone === "danger" ? "normal" : request.tone ?? "normal";
+  const visualTone = request.tone ?? "normal";
   const progressPercent = request.progress
     ? Math.max(0, Math.min(100, Number.isFinite(request.progress.percent) ? request.progress.percent : 0))
     : 0;
@@ -101,7 +101,7 @@ export function AppDialog({
         onClick={(event) => event.stopPropagation()}
       >
         <div className="app-dialog-icon">
-          {visualTone === "warning"
+          {visualTone === "warning" || visualTone === "danger"
             ? <AlertTriangle size={24} />
             : <Info size={24} />}
         </div>

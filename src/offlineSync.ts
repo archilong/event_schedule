@@ -624,18 +624,6 @@ export function applyMutationToWorkspace(workspace: LocalWorkspace, mutation: Lo
       break;
     case "preference.update":
       next.preferences = { ...(workspace.preferences ?? {}), ...mutation.patch };
-      if (typeof mutation.patch.holiday_reminder_enabled === "boolean") {
-        const enabled = mutation.patch.holiday_reminder_enabled;
-        next.holidays = (workspace.holidays ?? []).map((item) => (
-          item.deleted_at ? item : { ...item, reminder_enabled: enabled, updated_at: new Date().toISOString() }
-        ));
-      }
-      if (typeof mutation.patch.holiday_calendar_enabled === "boolean") {
-        const enabled = mutation.patch.holiday_calendar_enabled;
-        next.holidays = (next.holidays ?? workspace.holidays ?? []).map((item) => (
-          item.deleted_at ? item : { ...item, show_on_calendar: enabled, updated_at: new Date().toISOString() }
-        ));
-      }
       break;
   }
   next.stats = calculateStats(next.events);
@@ -645,12 +633,10 @@ export function applyMutationToWorkspace(workspace: LocalWorkspace, mutation: Lo
 export function calculateStats(events: EventItem[]): Stats {
   const now = Date.now();
   const actionable = (event: EventItem) => !["done", "archived", "trashed"].includes(event.status);
-  const dayKey = (date: Date) => new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit",
-  }).format(date);
+  const dayKey = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
   const todayKey = dayKey(new Date(now));
   return {
-    total: events.length,
+    total: events.filter((event) => event.status !== "trashed").length,
     pending: events.filter((event) => event.status === "pending" || event.status === "in_progress").length,
     done: events.filter((event) => event.status === "done" || event.status === "archived").length,
     overdue: events.filter((event) => actionable(event) && new Date(event.deadline_at).getTime() < now).length,

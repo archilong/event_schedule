@@ -243,8 +243,8 @@ export function SettingsModule({
     [events],
   );
   const missingPermCount = useMemo(
-    () => countMissingRequiredPermissions(permissionStatus),
-    [permissionStatus],
+    () => countMissingRequiredPermissions(permissionStatus, reminderSettings.alarm.enabled),
+    [permissionStatus, reminderSettings.alarm.enabled],
   );
 
   const selectedTagParent = selectedTagParentId
@@ -383,7 +383,13 @@ export function SettingsModule({
                 </span>
                 <ChevronRight size={17} className="apple-chevron" />
               </button>
+            </div>
+          </div>
 
+          {/* Group 1.5: AI 与知识库 */}
+          <div className="apple-group-section">
+            <span className="apple-group-label">AI 与知识库</span>
+            <div className="apple-group-card">
               <button
                 type="button"
                 className="apple-list-row"
@@ -408,9 +414,27 @@ export function SettingsModule({
                   <Sparkles size={16} />
                 </span>
                 <span className="apple-row-title">AI 用量与积分</span>
-                <span className="apple-row-value">每月 1000 积分</span>
+                <span className="apple-row-value">查看用量明细</span>
                 <ChevronRight size={17} className="apple-chevron" />
               </button>
+
+              <div className="apple-list-row static">
+                <span className="apple-row-icon blue">
+                  <Sparkles size={16} />
+                </span>
+                <div className="apple-row-text">
+                  <span className="apple-row-title">后台自动提炼知识卡片</span>
+                  <small className="apple-row-sub">笔记更新后自动生成摘要与主题；关闭后仍保留本地检索</small>
+                </div>
+                <label className="apple-switch">
+                  <input
+                    type="checkbox"
+                    checked={knowledgeAutoRefine}
+                    onChange={(event) => void onKnowledgeAutoRefineChange(event.target.checked)}
+                  />
+                  <span />
+                </label>
+              </div>
             </div>
           </div>
 
@@ -542,8 +566,6 @@ export function SettingsModule({
                 featureItems={featureItems}
                 featureVisibility={featureVisibility}
                 onChange={onFeatureVisibilityChange}
-                knowledgeAutoRefine={knowledgeAutoRefine}
-                onKnowledgeAutoRefineChange={onKnowledgeAutoRefineChange}
               />
             )}
 
@@ -738,24 +760,14 @@ function AIUsageSubpage({
 
       <div className="ai-usage-stat-grid">
         <div className="ai-usage-stat">
-          <span>今日调用</span>
-          <strong>{formatCount(today.calls)}</strong>
+          <span>今日调用与消耗</span>
+          <strong>{formatCount(today.calls)} 次</strong>
           <small>消耗 {formatPoints(today.points)} 积分</small>
         </div>
         <div className="ai-usage-stat">
-          <span>{days} 天消耗</span>
-          <strong>{formatPoints(period.points)}</strong>
-          <small>积分 · {formatCount(period.calls)} 次模型请求</small>
-        </div>
-        <div className="ai-usage-stat">
-          <span>今日消耗</span>
-          <strong>{formatPoints(today.points)}</strong>
-          <small>积分</small>
-        </div>
-        <div className="ai-usage-stat">
-          <span>本月已用</span>
-          <strong>{formatPoints(quota.used_points)}</strong>
-          <small>积分</small>
+          <span>近 {days} 天累计</span>
+          <strong>{formatPoints(period.points)} 积分</strong>
+          <small>共 {formatCount(period.calls)} 次模型请求</small>
         </div>
       </div>
 
@@ -907,14 +919,10 @@ function FeatureSwitchesSubpage({
   featureItems,
   featureVisibility,
   onChange,
-  knowledgeAutoRefine,
-  onKnowledgeAutoRefineChange,
 }: {
   featureItems: FeatureNavDescriptor[];
   featureVisibility: FeatureVisibility;
   onChange: (next: FeatureVisibility) => void;
-  knowledgeAutoRefine: boolean;
-  onKnowledgeAutoRefineChange: (enabled: boolean) => Promise<void> | void;
 }) {
   const [hint, setHint] = useState<string | null>(null);
   const enabledCount = featureItems.filter((item) => featureVisibility[item.id]).length;
@@ -966,28 +974,6 @@ function FeatureSwitchesSubpage({
           {hint ?? "隐藏不常用的模块可以让底部导航更简洁；至少保留一个主功能页面。"}
         </p>
       </div>
-      <div className="apple-group-section">
-        <span className="apple-group-label">AI 与个人知识库</span>
-        <div className="apple-group-card">
-          <div className="apple-list-row static">
-            <span className="apple-row-icon blue">
-              <Sparkles size={16} />
-            </span>
-            <div className="apple-row-text">
-              <span className="apple-row-title">后台自动提炼知识卡片</span>
-              <small className="apple-row-sub">笔记内容变化后自动生成摘要、主题与关键词；关闭后仍会实时更新本地全文检索</small>
-            </div>
-            <label className="apple-switch">
-              <input
-                type="checkbox"
-                checked={knowledgeAutoRefine}
-                onChange={(event) => void onKnowledgeAutoRefineChange(event.target.checked)}
-              />
-              <span />
-            </label>
-          </div>
-        </div>
-      </div>
     </div>
   );
 }
@@ -1007,7 +993,7 @@ function AppleRemindersSubpage({
   renderPermissionChecklist: (compact?: boolean) => ReactNode;
   onTestVibration?: () => Promise<void>;
 }) {
-  const missingCount = countMissingRequiredPermissions(permissionStatus);
+  const missingCount = countMissingRequiredPermissions(permissionStatus, settings.alarm.enabled);
   const [permissionsExpanded, setPermissionsExpanded] = useState(
     () => missingCount > 0 || focusPermissionsToken > 0,
   );
@@ -1167,18 +1153,20 @@ function AppleRemindersSubpage({
               <span />
             </label>
           </div>
-          <div className="apple-list-row static">
+          <div className={settings.alarm.enabled && settings.alarm.vibration ? "apple-list-row static" : "apple-list-row static is-disabled"}>
             <span className="apple-row-icon red">
               <Bell size={16} />
             </span>
             <div className="apple-row-text">
               <span className="apple-row-title">测试提醒震动</span>
-              <small className="apple-row-sub">立即触发一次闹钟级震动，确认系统未拦截</small>
+              <small className="apple-row-sub">
+                {settings.alarm.enabled && settings.alarm.vibration ? "立即触发一次闹钟级震动，确认系统未拦截" : "需先开启强提醒弹窗和震动提醒"}
+              </small>
             </div>
             <button
               type="button"
               className="settings-inline-action"
-              disabled={!settings.alarm.vibration || !onTestVibration}
+              disabled={!settings.alarm.enabled || !settings.alarm.vibration || !onTestVibration}
               onClick={() => void onTestVibration?.()}
             >
               测试
@@ -2097,15 +2085,32 @@ function WearableSyncCard() {
     await WearableNative.stopBandSyncTest().catch(() => undefined);
   };
 
-  const statusBadge = (label: string, ok: boolean | null) => (
-    <span className={`wearable-status-badge ${ok === null ? "" : ok ? "ok" : "warn"}`}>
-      {ok === null ? label : ok ? `${label}：已开启` : `${label}：未开启`}
+  useEffect(() => {
+    const onAlarmStopped = (event: Event) => {
+      const detail = (event as CustomEvent<{ alarmId?: number; isTestAlarm?: boolean; stopAll?: boolean }>).detail;
+      if (!testing) return;
+      if (!detail || detail.isTestAlarm || detail.stopAll) {
+        if (testTimerRef.current !== null) {
+          window.clearTimeout(testTimerRef.current);
+          testTimerRef.current = null;
+        }
+        setTesting(false);
+        setNotice("✓ 联动测试成功：已收到清除指令并同步停止手机与手环提醒。");
+      }
+    };
+    window.addEventListener("event-schedule-alarm-stopped", onAlarmStopped);
+    return () => window.removeEventListener("event-schedule-alarm-stopped", onAlarmStopped);
+  }, [testing]);
+
+  const statusBadge = (label: string, ok: boolean | null, optional = false) => (
+    <span className={`wearable-status-badge ${ok === null ? "" : ok ? "ok" : optional ? "muted" : "warn"}`}>
+      {ok === null ? label : ok ? `${label}：已开启` : optional ? `${label}：可选 · 未开启` : `${label}：未开启`}
     </span>
   );
 
   return (
     <div className="apple-group-section wearable-sync-section">
-      <span className="apple-group-label">小米手环 9 联动（小米运动健康）</span>
+      <span className="apple-group-label">手环 / 手表联动（推荐小米运动健康）</span>
       <div className="apple-group-card wearable-card">
         <div className="apple-list-row static wearable-companion-row">
           <span className="apple-row-icon blue"><Watch size={16} /></span>
@@ -2121,28 +2126,26 @@ function WearableSyncCard() {
         </div>
 
         <div className="wearable-status-chips">
-          {statusBadge("应用通知", notificationsEnabled)}
-          {statusBadge("通知使用权", listenerGranted)}
+          {statusBadge("应用通知", notificationsEnabled, false)}
+          {statusBadge("通知使用权", listenerGranted, true)}
           <button type="button" className="wearable-refresh-link" onClick={() => void loadStatus()}>刷新状态</button>
         </div>
 
         <div className="wearable-guide-box">
-          <p className="wearable-guide-title">只需「小米运动健康」，按以下 4 步设置一次：</p>
+          <p className="wearable-guide-title">按以下 3 步配置一次，即可在手环/手表上同步接收并关闭强提醒：</p>
           <ol className="wearable-guide-steps">
-            <li>只需打开<strong>小米运动健康</strong> → 底部「设备」→ <strong>小米手环 9</strong> → <strong>「消息通知」</strong> → 开启应用转发里的<strong>「事件管家」</strong>。你<strong>不需要</strong>再给自己的 App 开通知使用权。</li>
-            <li><strong>连续震动原理</strong>：强提醒触发后，APP 会在手机上保持静音，同时每 3 秒给手环推送一条无声通知脉冲，让手环像闹钟一样持续震动（最长持续 2 分钟，不吵手机）。</li>
-            <li><strong>关闭方式</strong>：手环连续震动时，在<strong>手环的通知列表里清除这条提醒通知</strong>（或手机通知栏清除带「震动提醒」字样的通知），手机铃声、震动、弹窗和手环脉冲会<strong>全部一起停止</strong>。</li>
-            <li><strong>通知使用权（可选）</strong>：不开权限时靠系统「清除通知」回调关闭；如果在个别系统上清除无效，再点下方「授权通知使用权」开启双保险。</li>
+            <li>打开<strong>小米运动健康</strong>（或其他手环配套 App）→ 设备 → <strong>消息通知</strong> → 开启<strong>「事件管家」</strong>通知转发。</li>
+            <li><strong>连续震动原理</strong>：事件强提醒触发并开启震动时，App 会按约 3 秒间隔向手环发送脉冲通知（最长持续 2 分钟），让手环持续震动提醒。</li>
+            <li><strong>联动关闭</strong>：在手环或手机通知栏清除该条提醒通知，手机上的提示音、震动、弹窗与手环脉冲会<strong>全部同步停止</strong>；如个别机型清除未自动停止，再开启下方「通知使用权（可选）」。</li>
           </ol>
           <div className="wearable-action-grid">
             <button type="button" className="wearable-pill-btn block" onClick={() => void openListenerSettings()}>
-              通知使用权(可选)
+              通知使用权（可选）
             </button>
             <button type="button" className="wearable-pill-btn block subtle" onClick={() => void openAppNotifications()}>
               系统通知权限
             </button>
           </div>
-          <p className="wearable-footnote">说明：「消息通知」转发开关在小米运动健康里（必开）；「通知使用权」在系统设置里（可选，用于个别系统上清除通知未自动停铃时的双保险）。</p>
         </div>
       </div>
       <div className="wearable-test-row">
@@ -2156,7 +2159,11 @@ function WearableSyncCard() {
           </button>
         )}
       </div>
-      {notice && <p className="apple-field-notice wearable-test-notice">{notice}</p>}
+      {notice && (
+        <p className={`apple-field-notice wearable-test-notice${notice.startsWith("✓") ? " ok" : ""}`}>
+          {notice}
+        </p>
+      )}
     </div>
   );
 }

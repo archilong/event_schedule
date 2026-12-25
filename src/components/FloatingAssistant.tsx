@@ -1,6 +1,8 @@
-import { Camera, Check, ImagePlus, Loader2, RefreshCw, Send, Sparkles, X } from "lucide-react";
+import { Camera, Check, ImagePlus, Loader2, RefreshCw, RotateCcw, Send, Sparkles, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { api, ApiError, mergeRemoteRecordsIntoLocal } from "../api";
 import type {
   ButlerAttachment,
@@ -129,11 +131,16 @@ function suggestionsFor(context: AssistantContext) {
     return ["上传图片识别节日", "接下来有哪些节日？", "帮我添加一条节日记录"];
   }
   if (context.view === "notes") {
-    if (!context.note) return [];
+    if (!context.note) {
+      return ["帮我检索相关笔记", "帮我新建一篇笔记", "总结知识库中的关键主题"];
+    }
     return ["润色当前笔记", "总结并追加到当前笔记", "修改当前笔记标题"];
   }
   if (context.view === "events" || context.view === "calendar" || context.view === "gantt") {
-    return ["完成当前选中的事件", "把选中的事件改到明天", "在当前页面新建一个事件"];
+    if (context.eventId) {
+      return ["完成当前选中的事件", "把选中的事件改到明天", "给选中的事件开启提醒"];
+    }
+    return ["在当前页面新建一个事件", "整理最近最紧急的事件", "有哪些事件已逾期？"];
   }
   if (context.view === "settings") {
     return ["如何修改提醒设置？", "在哪里配置 AI 模型？"];
@@ -902,6 +909,9 @@ export function FloatingAssistant({
         >
           <ButlerAvatarOrb size={52} />
           <span className="floating-ai-orb-halo" />
+          {Object.values(sessions).some((session) => session.submitting || session.turns.some((turn) => turn.status === "running")) && (
+            <span className="floating-ai-orb-busy-dot" aria-label="后台任务运行中" />
+          )}
         </button>
       )}
 
@@ -1046,8 +1056,27 @@ export function FloatingAssistant({
                         <span>正在后台处理，收起窗口不会中断</span>
                       </div>
                     )}
-                    {turn.result && <div className="page-ai-result">{turn.result}</div>}
-                    {turn.error && <div className="page-ai-error">{turn.error}</div>}
+                    {turn.result && (
+                      <div className="page-ai-result markdown-body">
+                        <ReactMarkdown remarkPlugins={[remarkGfm]}>{turn.result}</ReactMarkdown>
+                      </div>
+                    )}
+                    {turn.error && (
+                      <div className="page-ai-error">
+                        <span>{turn.error}</span>
+                        {turn.content && (
+                          <button
+                            type="button"
+                            className="page-ai-retry-btn"
+                            disabled={activeSession.submitting}
+                            onClick={() => void sendMessage(turn.content)}
+                          >
+                            <RotateCcw size={13} />
+                            <span>重试</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
               ))}

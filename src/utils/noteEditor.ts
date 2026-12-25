@@ -59,7 +59,7 @@ export function matchEnterListTrigger(text: string):
   const checklist = /^(?:\[\s?\]|【\s?】)(?:\s+(.*))?$/.exec(normalized);
   if (checklist) return { kind: "check", rest: checklist[1] ?? "" };
 
-  const bareOrdered = /^(\d{1,9})[.、．)）]?$/.exec(normalized);
+  const bareOrdered = /^(\d{1,9})[.、．)）]$/.exec(normalized);
   if (bareOrdered) return { kind: "ol", start: Number(bareOrdered[1]), rest: "" };
 
   const inlineOrdered = /^(\d{1,9})[.、．)）]\s+(.+)$/.exec(normalized);
@@ -691,6 +691,6 @@ export function applyImagePresentation(image: HTMLImageElement, widthPercent: nu
   image.style.width = `${clamped}%`;
   image.style.maxWidth = "100%";
   image.setAttribute("data-align", align);
-  image.style.marginLeft = align === "right" ? "auto" : align === "center" ? "auto" : "0";
-  image.style.marginRight = align === "left" ? "0" : "auto";
+  image.style.marginLeft = align === "left" ? "0" : "auto";
+  image.style.marginRight = align === "center" ? "auto" : "0";
 }

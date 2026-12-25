@@ -1,4 +1,7 @@
 import { useEffect, useMemo, useRef } from "react";
+import solarLunarModule from "solarlunar";
+
+const solarLunar = (solarLunarModule as unknown as { default?: typeof solarLunarModule }).default ?? solarLunarModule;
 
 export interface WheelColumnOption {
   value: number | null;
@@ -88,7 +91,7 @@ export function WheelColumn({ label, options, value, onChange, width, loop = fal
     }
   };
 
-  const commitScroll = () => {
+  const syncSnappedValue = () => {
     const container = containerRef.current;
     const { options: latestOptions, value: latestValue, onChange: latestOnChange } = latestRef.current;
     const latestLength = latestOptions.length;
@@ -97,6 +100,10 @@ export function WheelColumn({ label, options, value, onChange, width, loop = fal
     const indexInCycle = ((rawIndex % latestLength) + latestLength) % latestLength;
     const next = latestOptions[indexInCycle]?.value ?? null;
     if (next !== latestValue) latestOnChange(next);
+  };
+
+  const commitScroll = () => {
+    syncSnappedValue();
     // Snap back to the middle band silently once momentum finishes.
     normalizeScrollPosition();
   };
@@ -116,8 +123,9 @@ export function WheelColumn({ label, options, value, onChange, width, loop = fal
         aria-label={label}
         tabIndex={0}
         onScroll={() => {
+          syncSnappedValue();
           if (timeoutRef.current !== null) window.clearTimeout(timeoutRef.current);
-          timeoutRef.current = window.setTimeout(commitScroll, 90);
+          timeoutRef.current = window.setTimeout(commitScroll, 120);
           if (loop) {
             // Seamless wrap during active scrolling once well outside the middle window.
             const container = containerRef.current;
@@ -177,10 +185,21 @@ interface WheelDatePickerProps {
   onChange: (next: { year: number | null; month: number; day: number }) => void;
   yearLabel?: string;
   hideYear?: boolean;
+  maxYear?: number;
 }
 
 function daysInMonth(calendar: "solar" | "lunar", year: number | null, month: number) {
-  if (calendar === "lunar") return 30;
+  if (calendar === "lunar") {
+    if (year !== null) {
+      try {
+        const count = solarLunar.monthDays(year, month);
+        if (count === 29 || count === 30) return count;
+      } catch {
+        // Fallback to 30 when out of lunar table range.
+      }
+    }
+    return 30;
+  }
   if (month === 2 && year === null) return 29;
   const resolvedYear = year ?? new Date().getFullYear();
   return new Date(resolvedYear, month, 0).getDate();
@@ -194,15 +213,17 @@ export function WheelDatePicker({
   onChange,
   yearLabel = "年份",
   hideYear = false,
+  maxYear,
 }: WheelDatePickerProps) {
   const currentYear = new Date().getFullYear();
+  const resolvedMaxYear = maxYear ?? currentYear + 20;
   const yearOptions = useMemo<WheelColumnOption[]>(() => [
     { value: null, label: "不填" },
-    ...Array.from({ length: currentYear + 20 - 1900 + 1 }, (_, index) => {
+    ...Array.from({ length: Math.max(1, resolvedMaxYear - 1900 + 1) }, (_, index) => {
       const value = 1900 + index;
       return { value, label: `${value}` };
     }),
-  ], [currentYear]);
+  ], [resolvedMaxYear]);
   const monthOptions = useMemo<WheelColumnOption[]>(
     () => {
       if (calendar === "lunar") {

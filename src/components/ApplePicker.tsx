@@ -9,7 +9,7 @@ export interface ApplePickerOption {
   sublabel?: string;
 }
 
-const APP_BACK_EVENT_NAME = "event-schedule-app-back";
+const APP_BACK_EVENT_NAME = "event-schedule-back";
 
 export function AppleSelect({
   value,

@@ -72,6 +72,9 @@ public class AlarmDismissReceiver extends BroadcastReceiver {
     }
 
     public static int snoozeIdFor(int originalId) {
+        if (originalId >= 1_100_000 && originalId < 1_900_000) {
+            return originalId;
+        }
         return 1_100_000 + Math.floorMod(originalId, 800_000);
     }
 
@@ -105,7 +108,7 @@ public class AlarmDismissReceiver extends BroadcastReceiver {
         Intent alarm = new Intent(appContext, SystemAlarmReceiver.class)
             .setAction(SystemAlarmReceiver.ACTION_SYSTEM_ALARM)
             .putExtra(SystemAlarmReceiver.EXTRA_ID, TEST_ALARM_ID)
-            .putExtra(SystemAlarmReceiver.EXTRA_TITLE, "小米手环 9 联动测试")
+            .putExtra(SystemAlarmReceiver.EXTRA_TITLE, "手环/手表联动测试")
             .putExtra(SystemAlarmReceiver.EXTRA_BODY, "手环收到提醒后，点「关闭提醒」或清除这条通知，手机会同步停止响铃和震动。")
             .putExtra(SystemAlarmReceiver.EXTRA_EVENT_TITLES, "[\"手表/手环联动测试事件\"]")
             .putExtra(SystemAlarmReceiver.EXTRA_SOUND, true)

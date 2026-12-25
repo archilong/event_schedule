@@ -109,7 +109,7 @@ from app.services.ai_usage import clear_ai_usage_logs, get_ai_usage_summary
 from app.services.asr import transcribe_audio
 from app.services.backup import run_backup_once, start_backup_scheduler
 from app.services.documents import extract_text_from_file
-from app.services.event_butler import CreatedBirthdaySpec, CreatedEventSpec, DEFAULT_SUGGESTED_QUESTIONS, EventButlerError, EventButlerModelError, EventButlerService, EventButlerUnavailableError, GeneratedArtifact
+from app.services.event_butler import CreatedBirthdaySpec, CreatedEventSpec, DEFAULT_SUGGESTED_QUESTIONS, EventButlerError, EventButlerModelError, EventButlerService, EventButlerUnavailableError, GeneratedArtifact, UpdatedEventSpec
 from app.services.http_client import close_http_client
 from app.services.ocr import extract_text_from_image
 from app.services.notes import (
@@ -134,6 +134,7 @@ from app.services.page_assistant import (
     create_ephemeral_page_task,
     default_page_attachment_prompt,
     page_task_snapshot,
+    replace_note_content_preserving_images,
 )
 from app.services.rate_limit import AI_RATE_LIMITER, LOGIN_RATE_LIMITER
 from app.utils import dumps_json, ensure_aware, loads_json, remaining_seconds, urgency_for, hash_password, verify_password
@@ -189,7 +190,7 @@ def _request_origin(request: Request) -> str:
 
 ALLOWED_CORS_ORIGINS = _parse_allowed_cors_origins()
 
-app = FastAPI(title="事件管家 API", version="0.0.60")
+app = FastAPI(title="事件管家 API", version="0.0.61")
 
 app.add_middleware(
     CORSMiddleware,
@@ -493,10 +494,8 @@ def update_user_preferences(
         user.knowledge_auto_refine = payload.knowledge_auto_refine
     if payload.holiday_reminder_enabled is not None:
         user.holiday_reminder_enabled = payload.holiday_reminder_enabled
-        sync_holiday_switches(session, user, reminder=payload.holiday_reminder_enabled)
     if payload.holiday_calendar_enabled is not None:
         user.holiday_calendar_enabled = payload.holiday_calendar_enabled
-        sync_holiday_switches(session, user, calendar=payload.holiday_calendar_enabled)
     user.updated_at = utc_now()
     session.add(user)
     session.commit()
@@ -1355,7 +1354,7 @@ def _persist_butler_created_events(
             title=spec.title,
             issued_at=issued_at,
             deadline_at=spec.deadline_at,
-            start_at=spec.start_at or issued_at,
+            start_at=spec.start_at or spec.deadline_at,
             reminder_enabled=spec.reminder_enabled,
             reminder_at=spec.reminder_at if spec.reminder_enabled else None,
             priority=priority_enum,
@@ -1371,6 +1370,61 @@ def _persist_butler_created_events(
         session.flush()
         created_reads.append(read_event(event, source_type))
     return created_reads
+
+
+def _persist_butler_updated_events(
+    *,
+    session: Session,
+    user_id: str,
+    specs: tuple[UpdatedEventSpec, ...],
+    tags: list[Tag],
+) -> list[EventRead]:
+    if not specs:
+        return []
+    updated_reads: list[EventRead] = []
+    for spec in specs:
+        event = session.get(Event, spec.event_id)
+        if not event or event.user_id != user_id or event.status == EventStatus.trashed:
+            continue
+        if spec.title is not None:
+            event.title = spec.title
+        if spec.deadline_at is not None:
+            event.deadline_at = spec.deadline_at
+            event.start_at = spec.deadline_at
+        if spec.reminder_enabled is not None:
+            event.reminder_enabled = spec.reminder_enabled
+            if not event.reminder_enabled:
+                event.reminder_at = None
+        if spec.clear_reminder_at:
+            event.reminder_at = None
+        elif spec.reminder_at is not None:
+            event.reminder_at = spec.reminder_at
+            if spec.reminder_enabled is None:
+                event.reminder_enabled = True
+        if spec.priority is not None:
+            try:
+                event.priority = Priority(spec.priority)
+            except ValueError:
+                pass
+        if spec.status is not None:
+            try:
+                event.status = EventStatus(spec.status)
+            except ValueError:
+                pass
+        if spec.tag_name is not None:
+            matched_tag_id = _match_butler_tag_id(spec.tag_name, tags)
+            if matched_tag_id:
+                event.tag_id = matched_tag_id
+        if spec.location is not None:
+            event.location = spec.location
+        if spec.notes is not None:
+            event.notes = spec.notes
+        event.updated_at = utc_now()
+        session.add(event)
+        session.flush()
+        source = session.get(Source, event.source_id) if event.source_id else None
+        updated_reads.append(read_event(event, source.type if source else None))
+    return updated_reads
 
 
 def _persist_butler_created_birthdays(
@@ -1430,8 +1484,9 @@ def _persist_butler_note_operations(
                 note.content_html = f"{note.content_html}{addition_html}"
                 note.plain_text = "\n\n".join(part for part in (note.plain_text, addition_text) if part)
             else:
-                note.content_html = addition_html
-                note.plain_text = addition_text
+                preserved_html = replace_note_content_preserving_images(note.content_html, addition_html)
+                note.content_html = preserved_html
+                note.plain_text = plain_text_from_html(preserved_html)
             if spec.title:
                 note.title = spec.title[:200]
             note.updated_at = utc_now()
@@ -1559,6 +1614,7 @@ def _butler_chat_response(
         turn=_read_butler_turn(turn),
         warnings=assistant_read.warnings if assistant_read else [],
         created_events=assistant_read.created_events if assistant_read else [],
+        updated_events=assistant_read.updated_events if assistant_read else [],
         created_birthdays=assistant_read.created_birthdays if assistant_read else [],
         created_notes=assistant_read.created_notes if assistant_read else [],
         updated_notes=assistant_read.updated_notes if assistant_read else [],
@@ -2052,6 +2108,24 @@ def _load_butler_turn_context(turn_id: str) -> dict[str, Any] | None:
                 )
             ).all()
         )
+        birthdays = list(
+            session.exec(
+                select(Birthday).where(Birthday.user_id == user.id)
+            ).all()
+        )
+        anniversaries = list(
+            session.exec(
+                select(Anniversary).where(Anniversary.user_id == user.id)
+            ).all()
+        )
+        holidays = list(
+            session.exec(
+                select(Holiday).where(
+                    Holiday.user_id == user.id,
+                    Holiday.deleted_at == None,  # noqa: E711
+                )
+            ).all()
+        )
         note_titles = {note.id: note.title for note in notes}
         knowledge_chunks = [
             {
@@ -2086,6 +2160,9 @@ def _load_butler_turn_context(turn_id: str) -> dict[str, Any] | None:
             "events": events,
             "tags": tags,
             "notes": notes,
+            "birthdays": birthdays,
+            "anniversaries": anniversaries,
+            "holidays": holidays,
             "knowledge": knowledge_chunks,
             "page_context": page_context,
         }
@@ -2159,6 +2236,12 @@ def _persist_butler_turn_success(
             tags=tags_for_reply,
             primary_source=primary_source,
         )
+        updated_events = _persist_butler_updated_events(
+            session=session,
+            user_id=user.id,
+            specs=reply.updated_events,
+            tags=tags_for_reply,
+        )
         created_birthdays = _persist_butler_created_birthdays(
             session=session,
             user_id=user.id,
@@ -2188,6 +2271,9 @@ def _persist_butler_turn_success(
                 ],
                 "created_events": [
                     item.model_dump(mode="json") for item in created_events
+                ],
+                "updated_events": [
+                    item.model_dump(mode="json") for item in updated_events
                 ],
                 "created_birthdays": [
                     item.model_dump(mode="json") for item in created_birthdays
@@ -2279,6 +2365,9 @@ async def _execute_claimed_butler_turn(turn_id: str) -> None:
             image_data_urls=image_data_urls,
             notes=context["notes"],
             knowledge=context["knowledge"],
+            birthdays=context["birthdays"],
+            anniversaries=context["anniversaries"],
+            holidays=context["holidays"],
             page_context=context["page_context"],
             operation_id=turn_id,
         )
@@ -4668,7 +4757,7 @@ def _build_stats(events: list[Event]) -> StatsRead:
         if event.confidence < 0.7:
             low_confidence += 1
     return StatsRead(
-        total=len(events),
+        total=sum(1 for event in events if event.status not in {EventStatus.trashed, "trashed"}),
         pending=sum(1 for event in events if event.status in {"pending", "in_progress"}),
         done=sum(1 for event in events if event.status in {"done", "archived"}),
         overdue=overdue,
@@ -4744,6 +4833,30 @@ def update_model(profile_id: str, payload: ModelProfileUpdate, session: SessionD
     session.commit()
     session.refresh(profile)
     return read_profile(profile)
+
+
+@app.delete("/models/{profile_id}")
+def delete_model(profile_id: str, session: SessionDep, user: CurrentUser) -> dict[str, object]:
+    profile = session.get(ModelProfile, profile_id)
+    if not profile or profile.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Model profile not found")
+    if profile.system_model_id or profile.provider == "limited_free":
+        raise HTTPException(status_code=403, detail="限时免费模型由系统提供，不能删除")
+    was_default = bool(profile.is_default)
+    session.delete(profile)
+    session.flush()
+    if was_default:
+        replacement = session.exec(
+            select(ModelProfile)
+            .where(ModelProfile.user_id == user.id)
+            .order_by(ModelProfile.created_at)
+        ).first()
+        if replacement:
+            replacement.is_default = True
+            replacement.updated_at = utc_now()
+            session.add(replacement)
+    session.commit()
+    return {"ok": True, "id": profile_id}
 
 
 @app.post("/models/{profile_id}/test")
@@ -5251,6 +5364,13 @@ def _read_butler_message(message: ButlerMessage) -> ButlerMessageRead:
             created_events.append(EventRead.model_validate(raw_event))
         except Exception:
             continue
+    raw_updated_events = metadata.get("updated_events", []) if isinstance(metadata, dict) else []
+    updated_events: list[EventRead] = []
+    for raw_event in raw_updated_events if isinstance(raw_updated_events, list) else []:
+        try:
+            updated_events.append(EventRead.model_validate(raw_event))
+        except Exception:
+            continue
     created_birthdays: list[BirthdayRead] = []
     raw_birthdays = metadata.get("created_birthdays", []) if isinstance(metadata, dict) else []
     for raw_birthday in raw_birthdays if isinstance(raw_birthdays, list) else []:
@@ -5290,6 +5410,7 @@ def _read_butler_message(message: ButlerMessage) -> ButlerMessageRead:
         files=files,
         attachments=attachments,
         created_events=created_events,
+        updated_events=updated_events,
         created_birthdays=created_birthdays,
         created_notes=created_notes,
         updated_notes=updated_notes,

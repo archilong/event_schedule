@@ -2869,8 +2869,14 @@ button.nav-item.active.async-button-pending::after {
 }
 
 @media (max-width: 359px) {
-  .notes-top-actions .notes-ai-button {
+  .notes-top-actions .notes-ai-button span,
+  .notes-top-actions .notes-new-button span {
     display: none;
+  }
+
+  .notes-top-actions .notes-ai-button,
+  .notes-top-actions .notes-new-button {
+    padding: 0 10px;
   }
 }
 
@@ -2905,7 +2911,7 @@ button.nav-item.active.async-button-pending::after {
   top: 0;
   right: 0;
   left: 0;
-  z-index: 1600;
+  z-index: 12200;
   display: flex;
   align-items: flex-end;
   justify-content: center;
@@ -3408,9 +3414,15 @@ button.nav-item.active.async-button-pending::after {
     border-radius: 22px 22px 16px 16px;
   }
 
-  .page-ai-title span,
-  .page-ai-context {
+  .page-ai-title span {
     display: none;
+  }
+
+  .page-ai-context {
+    max-width: 120px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .page-ai-header {

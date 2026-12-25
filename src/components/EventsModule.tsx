@@ -44,7 +44,7 @@ export interface EventsPageAiBridge {
 
 const EVENT_SORT_OPTIONS: ApplePickerOption[] = [
   { value: "deadline", label: "按截止时间" },
-  { value: "remaining", label: "按剩余时间" },
+  { value: "urgency", label: "按紧急度" },
   { value: "created", label: "按创建时间" },
 ];
 
@@ -53,6 +53,8 @@ interface EventsModuleProps {
   aiBridgeRef?: MutableRefObject<EventsPageAiBridge | null>;
   openCreateRequest?: { id: number } | null;
   onOpenCreateRequestHandled?: (id: number) => void;
+  quickFilterRequest?: { id: number; filter: EventQuickFilter } | null;
+  onQuickFilterRequestHandled?: (id: number) => void;
   tags: Tag[];
   tagMap: Map<string, Tag>;
   onEventCreated: (event: EventItem) => void;
@@ -85,6 +87,8 @@ export function EventsModule({
   aiBridgeRef,
   openCreateRequest,
   onOpenCreateRequestHandled,
+  quickFilterRequest,
+  onQuickFilterRequestHandled,
   tags,
   tagMap,
   onEventCreated,
@@ -134,14 +138,18 @@ export function EventsModule({
   const searchableEvents = useMemo(() => {
     const normalized = query.trim().toLowerCase();
     return events.filter((event) => {
+      const tag = event.tag_id ? tagMap.get(event.tag_id) ?? null : null;
+      const tagText = tag ? formatTagName(tag, tagMap).toLowerCase() : "";
       const matchesQuery =
         !normalized
         || event.title.toLowerCase().includes(normalized)
-        || (event.notes?.toLowerCase().includes(normalized) ?? false);
+        || (event.notes?.toLowerCase().includes(normalized) ?? false)
+        || (event.location?.toLowerCase().includes(normalized) ?? false)
+        || tagText.includes(normalized);
       const matchesTag = !tagFilter || event.tag_id === tagFilter;
       return matchesQuery && matchesTag && event.status !== "trashed";
     });
-  }, [events, query, tagFilter]);
+  }, [events, formatTagName, query, tagFilter, tagMap]);
 
   const visibleEvents = useMemo(
     () =>
@@ -169,6 +177,12 @@ export function EventsModule({
     setShowCreate(true);
     onOpenCreateRequestHandled?.(openCreateRequest.id);
   }, [onOpenCreateRequestHandled, openCreateRequest]);
+
+  useEffect(() => {
+    if (!quickFilterRequest) return;
+    setQuickFilter(quickFilterRequest.filter);
+    onQuickFilterRequestHandled?.(quickFilterRequest.id);
+  }, [onQuickFilterRequestHandled, quickFilterRequest]);
 
   const quickCounts: Record<EventQuickFilter, number> = useMemo(
     () => ({
@@ -405,7 +419,7 @@ export function EventsModule({
         <div className="apple-search-pill">
           <Search size={16} />
           <input
-            placeholder="搜索事件、备注"
+            placeholder="搜索事件、地点、标签或备注"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -524,6 +538,21 @@ export function EventsModule({
             <ListChecks size={34} />
             <strong>{hasFilters ? "没有符合筛选条件的事件" : "暂无事件"}</strong>
             <p>{hasFilters ? "尝试清空关键词、切换状态或选择全部标签。" : "点击右上角「新建」或「AI 创建」添加第一条事件。"}</p>
+            {hasFilters && (
+              <button
+                type="button"
+                className="apple-pill-button"
+                style={{ marginTop: 10 }}
+                onClick={() => {
+                  setQuery("");
+                  setTagFilter("");
+                  setQuickFilter("all");
+                }}
+              >
+                <RotateCcw size={14} />
+                <span>重置筛选</span>
+              </button>
+            )}
           </div>
         ) : displayMode === "flat" ? (
           <div className="apple-flat-event-grid">
@@ -585,7 +614,7 @@ export function EventsModule({
                     <div className="apple-event-meta-row">
                       <span className="apple-event-time">
                         <Clock3 size={13} />
-                        <span>{formatDateRange(event)}</span>
+                        <span>截止 {formatDateTime(event.deadline_at)}</span>
                       </span>
                       {reminderLabel && (
                         <span className="apple-event-reminder-chip">
@@ -803,10 +832,6 @@ export function EventsModule({
                       <div className="apple-portrait-meta-row">
                         <span className="apple-portrait-meta-label">截止时间</span>
                         <strong>{formatDateTime(event.deadline_at)}</strong>
-                      </div>
-                      <div className="apple-portrait-meta-row">
-                        <span className="apple-portrait-meta-label">日程区间</span>
-                        <strong>{formatDateRange(event)}</strong>
                       </div>
                       <div className="apple-portrait-meta-row">
                         <span className="apple-portrait-meta-label">提醒设置</span>

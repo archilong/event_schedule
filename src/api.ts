@@ -682,27 +682,58 @@ export const api = {
     return { status: "trashed" };
   },
   updateEventConfirmed: async (id: string, payload: Partial<EventItem>) => {
-    if (activeLocalUserId) await flushOfflineMutations(activeLocalUserId);
-    const updated = await request<EventItem>(`/events/${encodeURIComponent(id)}`, {
-      method: "PATCH",
-      body: JSON.stringify(payload),
-      retries: 0,
-    });
-    if (activeLocalUserId) {
-      await commitServerEventAction(activeLocalUserId, id, updated);
+    const fallbackOffline = async () => {
+      await persistMutation({ kind: "event.update", id, patch: payload });
+      void flushOfflineMutations();
+      const current = (await loadLocalWorkspace(activeLocalUserId))?.events.find((item) => item.id === id);
+      return { ...(current as EventItem), ...(payload as Partial<EventItem>), updated_at: new Date().toISOString() };
+    };
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      return fallbackOffline();
     }
-    return updated;
+    try {
+      if (activeLocalUserId) await flushOfflineMutations(activeLocalUserId);
+      const updated = await request<EventItem>(`/events/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+        retries: 0,
+      });
+      if (activeLocalUserId) {
+        await commitServerEventAction(activeLocalUserId, id, updated);
+      }
+      return updated;
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.status === 0 || error.status >= 500) {
+        return fallbackOffline();
+      }
+      throw error;
+    }
   },
   deleteEventConfirmed: async (id: string) => {
-    if (activeLocalUserId) await flushOfflineMutations(activeLocalUserId);
-    const result = await request<{ status: string }>(`/events/${encodeURIComponent(id)}`, {
-      method: "DELETE",
-      retries: 0,
-    });
-    if (activeLocalUserId) {
-      await commitServerEventAction(activeLocalUserId, id, null);
+    const fallbackOffline = async () => {
+      await persistMutation({ kind: "event.delete", id });
+      void flushOfflineMutations();
+      return { status: "trashed" };
+    };
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      return fallbackOffline();
     }
-    return result;
+    try {
+      if (activeLocalUserId) await flushOfflineMutations(activeLocalUserId);
+      const result = await request<{ status: string }>(`/events/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        retries: 0,
+      });
+      if (activeLocalUserId) {
+        await commitServerEventAction(activeLocalUserId, id, null);
+      }
+      return result;
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.status === 0 || error.status >= 500) {
+        return fallbackOffline();
+      }
+      throw error;
+    }
   },
   restoreEvent: async (id: string) => {
     await persistMutation({ kind: "event.restore", id });
@@ -1035,6 +1066,18 @@ export const api = {
     return entity;
   },
   testModel: (id: string) => request<{ ok: boolean; drafts: unknown[]; warnings: string[] }>(`/models/${id}/test`, { method: "POST" }),
+  deleteModel: async (id: string) => {
+    const result = await request<{ ok: boolean; id: string }>(`/models/${encodeURIComponent(id)}`, { method: "DELETE" });
+    if (activeLocalUserId) {
+      const existing = await loadLocalWorkspace(activeLocalUserId);
+      if (existing) {
+        await mergeServerWorkspaceData(activeLocalUserId, {
+          models: existing.models.filter((item) => item.id !== id),
+        });
+      }
+    }
+    return result;
+  },
 
   extractText: (payload: Record<string, unknown>) =>
     request<ExtractResponse>("/extract/text", { method: "POST", body: JSON.stringify(payload) }),

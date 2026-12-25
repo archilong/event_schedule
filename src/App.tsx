@@ -7,6 +7,7 @@ import {
   ChartNoAxesGantt,
   Check,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Clock3,
   Expand,
@@ -28,6 +29,7 @@ import {
   RotateCcw,
   Search,
   Settings,
+  Sparkles,
   Trash2,
   Volume2,
 } from "lucide-react";
@@ -389,14 +391,15 @@ function writeBootstrapCache(userId: string, cache: Omit<BootstrapCache, "cached
   }
 }
 
-function requiredNativePermissionsReady(status: NativePermissionStatus) {
+function requiredNativePermissionsReady(status: NativePermissionStatus, strongAlarmEnabled = false) {
+  if (!strongAlarmEnabled) {
+    return status.notifications && status.batteryUnrestricted;
+  }
   return status.notifications
     && status.exactAlarm
     && status.fullScreenIntent
     && status.overlay
-    && status.batteryUnrestricted
-    && status.camera
-    && status.microphone;
+    && status.batteryUnrestricted;
 }
 
 type ConfirmAction = {
@@ -441,12 +444,12 @@ type EventScheduleNativePlugin = {
     todayCount: number;
     pendingCount: number;
     overdueCount: number;
-    items: Array<{ title: string; time: string; completed?: boolean }>;
+    items: Array<{ title: string; time: string; completed?: boolean; overdue?: boolean }>;
   }) => Promise<{ shown: boolean }>;
   clearPersistentNotification: () => Promise<void>;
   syncHomeWidget: (payload: {
     pendingCount: number;
-    items: Array<{ title: string; time: string; at?: number }>;
+    items: Array<{ id?: string; title: string; time: string; at?: number; overdue?: boolean }>;
   }) => Promise<{ updated: boolean }>;
   clearHomeWidget: () => Promise<void>;
   consumePendingAction: () => Promise<{ detail: string | null }>;
@@ -651,9 +654,15 @@ function App() {
   const [reminderSettings, setReminderSettings] = useState<ReminderSettings>(() => readStoredReminderSettings());
   const [notesRefreshToken, setNotesRefreshToken] = useState(0);
   const [initialNoteId, setInitialNoteId] = useState<string | null>(null);
+  const [initialNotesMode, setInitialNotesMode] = useState<{ id: number; mode: "notes" | "birthdays" | "anniversaries" | "holidays" } | null>(null);
   const [activeNoteContext, setActiveNoteContext] = useState<ActiveNoteContext | null>(null);
   const [assistantRequest, setAssistantRequest] = useState<AssistantOpenRequest | null>(null);
   const [eventCreateRequest, setEventCreateRequest] = useState<{ id: number } | null>(null);
+  const [eventQuickFilterRequest, setEventQuickFilterRequest] = useState<{ id: number; filter: EventQuickFilter } | null>(null);
+  const [butlerDraftPrompt, setButlerDraftPrompt] = useState<{ id: number; prompt: string; autoSend?: boolean } | null>(null);
+  const [trashUndoEvent, setTrashUndoEvent] = useState<EventItem | null>(null);
+  const trashUndoTimerRef = useRef<number | null>(null);
+  const [isOnline, setIsOnline] = useState(() => (typeof navigator === "undefined" ? true : navigator.onLine !== false));
   const [assistantBusyKeys, setAssistantBusyKeys] = useState<Set<string>>(() => new Set());
   const [updatePrompt, setUpdatePrompt] = useState<AppUpdateInfo | null>(null);
   const [updateDownload, setUpdateDownload] = useState<UpdateDownloadState | null>(null);
@@ -845,18 +854,49 @@ function App() {
       ? `\n\n以下偏好设置不一致，将随本次选择一并生效：\n- ${preferenceDiffs.join("\n- ")}`
       : "";
     syncDialogOpenRef.current = true;
+    const mergeByUpdatedAt = <T extends { id: string; updated_at?: string | null }>(localList: T[], remoteList: T[]): T[] => {
+      const merged = new Map<string, T>();
+      for (const item of remoteList) merged.set(item.id, item);
+      for (const item of localList) {
+        const existing = merged.get(item.id);
+        if (!existing) {
+          merged.set(item.id, item);
+          continue;
+        }
+        const localTime = item.updated_at ? Date.parse(item.updated_at) : 0;
+        const remoteTime = existing.updated_at ? Date.parse(existing.updated_at) : 0;
+        if (localTime >= remoteTime) merged.set(item.id, item);
+      }
+      return Array.from(merged.values());
+    };
     setSyncDialog({
       title: "发现本地与云端数据不一致",
-      message: `本地与云端的数据存在差异：\n${diffLines}${preferenceNote}\n\n请选择要保留的数据来源，选择后另一侧将被覆盖。`,
+      message: `本地与云端的数据存在差异：\n${diffLines}${preferenceNote}\n\n推荐「智能合并」：自动保留双方新增内容，同一条目保留最新修改；也可以选择「仅用云端」直接覆盖本地。`,
       requireChoice: true,
       hideCancel: true,
-      confirmLabel: "上传本地数据",
-      secondaryLabel: "下载云端数据",
+      confirmLabel: "智能合并（推荐）",
+      secondaryLabel: "仅用云端数据",
       onConfirm: async () => {
-        const uploadSnapshot = await prepareSyncSnapshotForUpload(toSyncSnapshot(localWorkspace));
+        const remoteWorkspace = workspaceFromRemote(remote, localWorkspace);
+        const mergedWorkspace = {
+          ...remoteWorkspace,
+          events: mergeByUpdatedAt(localWorkspace.events, remoteWorkspace.events),
+          tags: mergeByUpdatedAt(localWorkspace.tags, remoteWorkspace.tags),
+          notes: mergeByUpdatedAt(localWorkspace.notes, remoteWorkspace.notes),
+          noteGroups: mergeByUpdatedAt(localWorkspace.noteGroups ?? [], remoteWorkspace.noteGroups ?? []),
+          birthdays: mergeByUpdatedAt(localWorkspace.birthdays, remoteWorkspace.birthdays),
+          anniversaries: mergeByUpdatedAt(localWorkspace.anniversaries, remoteWorkspace.anniversaries),
+          holidays: mergeByUpdatedAt(localWorkspace.holidays, remoteWorkspace.holidays),
+          models: mergeByUpdatedAt(localWorkspace.models, remoteWorkspace.models),
+          preferences: {
+            ...remoteWorkspace.preferences,
+            ...localWorkspace.preferences,
+          },
+        };
+        const uploadSnapshot = await prepareSyncSnapshotForUpload(toSyncSnapshot(mergedWorkspace));
         await api.putSyncSnapshot(uploadSnapshot);
         const syncedRemote = await fetchRemoteSnapshot();
-        const syncedLocal = workspaceFromRemote(syncedRemote, localWorkspace);
+        const syncedLocal = workspaceFromRemote(syncedRemote, mergedWorkspace);
         await replaceLocalWorkspace(userId, syncedLocal);
         await updateLocalSyncMeta(userId, { queue: [] });
         await saveLocalSyncMeta(userId, {
@@ -1026,6 +1066,36 @@ function App() {
   const removeEventLocally = useCallback((eventId: string) => {
     setEvents((current) => current.filter((event) => event.id !== eventId));
     setSelectedEvent((current) => current?.id === eventId ? null : current);
+  }, []);
+
+  const trashEventLocally = useCallback((eventId: string) => {
+    const target = eventsRef.current.find((event) => event.id === eventId) ?? null;
+    setEvents((current) => current.map((event) => (
+      event.id === eventId
+        ? { ...event, status: "trashed", updated_at: new Date().toISOString() }
+        : event
+    )));
+    setSelectedEvent((current) => current?.id === eventId ? null : current);
+    if (target) {
+      if (trashUndoTimerRef.current !== null) window.clearTimeout(trashUndoTimerRef.current);
+      setTrashUndoEvent(target);
+      trashUndoTimerRef.current = window.setTimeout(() => {
+        setTrashUndoEvent(null);
+        trashUndoTimerRef.current = null;
+      }, 4500);
+    }
+  }, []);
+
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+      if (trashUndoTimerRef.current !== null) window.clearTimeout(trashUndoTimerRef.current);
+    };
   }, []);
 
   useEffect(() => {
@@ -1363,7 +1433,7 @@ function App() {
     const updateStatus = (status: NativePermissionStatus | null) => {
       if (!active || !status) return;
       setPermissionStatus(status);
-      if (requiredNativePermissionsReady(status)) {
+      if (requiredNativePermissionsReady(status, reminderSettingsRef.current.alarm.enabled)) {
         setShowPermissionPrompt(false);
       } else if (!isPermissionPromptDismissedToday()) {
         setShowPermissionPrompt(true);
@@ -1582,19 +1652,16 @@ function App() {
       const now = new Date();
       const nowMs = now.getTime();
       const dateKeyFormatter = new Intl.DateTimeFormat("en-CA", {
-        timeZone: "Asia/Shanghai",
         year: "numeric",
         month: "2-digit",
         day: "2-digit",
       });
       const timeFormatter = new Intl.DateTimeFormat("zh-CN", {
-        timeZone: "Asia/Shanghai",
         hour: "2-digit",
         minute: "2-digit",
         hour12: false,
       });
       const monthDayFormatter = new Intl.DateTimeFormat("zh-CN", {
-        timeZone: "Asia/Shanghai",
         month: "numeric",
         day: "numeric",
       });
@@ -1624,22 +1691,36 @@ function App() {
         .sort((left, right) => new Date(left.deadline_at).getTime() - new Date(right.deadline_at).getTime());
       const overdueWidgetEvents = pendingEvents
         .filter((event) => new Date(event.deadline_at).getTime() < nowMs)
-        .sort((left, right) => new Date(right.deadline_at).getTime() - new Date(left.deadline_at).getTime());
-      const widgetEvents = [...upcomingWidgetEvents, ...overdueWidgetEvents]
+        .sort((left, right) => new Date(left.deadline_at).getTime() - new Date(right.deadline_at).getTime());
+      const widgetEvents = [...overdueWidgetEvents, ...upcomingWidgetEvents]
         .map((event) => ({
+          id: event.id,
           title: event.title,
           time: formatWidgetTime(event.deadline_at),
           at: new Date(event.deadline_at).getTime(),
+          overdue: new Date(event.deadline_at).getTime() < nowMs,
         }));
+      const statusItems = [
+        ...overdueWidgetEvents.slice(0, 6).map((event) => ({
+          title: event.title,
+          time: formatWidgetTime(event.deadline_at),
+          completed: false,
+          overdue: true,
+        })),
+        ...todayEvents
+          .filter((event) => !overdueWidgetEvents.some((item) => item.id === event.id))
+          .map((event) => ({
+            title: event.title,
+            time: timeFormatter.format(new Date(event.deadline_at)),
+            completed: false,
+            overdue: false,
+          })),
+      ];
       void EventScheduleNative.syncPersistentNotification({
         todayCount: todayEvents.length,
         pendingCount: displayedStats.pending,
         overdueCount: displayedStats.overdue,
-        items: todayEvents.map((event) => ({
-          title: event.title,
-          time: timeFormatter.format(new Date(event.deadline_at)),
-          completed: event.status === "done",
-        })),
+        items: statusItems,
       }).catch(() => undefined);
       void EventScheduleNative.syncHomeWidget({
         pendingCount: displayedStats.pending,
@@ -1654,6 +1735,7 @@ function App() {
     const handleNotificationAction = (event: Event) => {
       const detail = (event as CustomEvent<{
         openView?: string;
+        openEventId?: string;
         openAssistant?: boolean;
         openNotes?: boolean;
         openCreateEvent?: boolean;
@@ -1673,6 +1755,10 @@ function App() {
         setView(detail.openView as View);
       }
       if (detail.openNotes) setView("notes");
+      if (detail.openEventId) {
+        const target = eventsRef.current.find((item) => item.id === detail.openEventId);
+        if (target) setSelectedEvent(target);
+      }
       if (detail.openCreateEvent) {
         setEventCreateRequest({ id: Date.now() });
       }
@@ -2101,11 +2187,19 @@ function App() {
       </aside>
 
       <main className={showStats ? "workspace" : "workspace workspace-no-stats"}>
+        {!isOnline && (
+          <div className="offline-status-banner" role="status" aria-live="polite">
+            当前处于离线模式，新建、编辑、完成与删除已暂存本地，联网后将自动同步。
+          </div>
+        )}
         {displayedStats && showStats && (
           <StatsStrip
             stats={displayedStats}
             events={events}
-            onOpenEvents={() => setView("events")}
+            onOpenEvents={() => {
+              setView("events");
+              setEventQuickFilterRequest({ id: Date.now(), filter: "all" });
+            }}
             onOpenList={openStatsEventList}
           />
         )}
@@ -2119,6 +2213,7 @@ function App() {
             tags={activeTags}
             tagMap={tagMap}
             onEventsCreated={upsertEvents}
+            onEventsUpdated={upsertEvents}
             onBirthdaysCreated={(items) => {
               setBirthdays((current) => {
                 const byId = new Map(current.map((item) => [item.id, item]));
@@ -2130,6 +2225,14 @@ function App() {
               }
             }}
             onSelectEvent={selectLatestEvent}
+            onOpenBirthdays={() => {
+              setInitialNotesMode({ id: Date.now(), mode: "birthdays" });
+              openView("notes");
+            }}
+            draftPromptRequest={butlerDraftPrompt}
+            onDraftPromptHandled={(id) => {
+              setButlerDraftPrompt((current) => current?.id === id ? null : current);
+            }}
             renderCreateModal={renderButlerCreateModal}
             nativeBridge={EventScheduleNative}
             formatDateTime={formatDateTime}
@@ -2146,6 +2249,10 @@ function App() {
               refreshToken={notesRefreshToken}
               backEventName={appBackEventName}
               initialNoteId={initialNoteId}
+              initialModeRequest={initialNotesMode}
+              onInitialModeHandled={(id) => {
+                setInitialNotesMode((current) => current?.id === id ? null : current);
+              }}
               aiBridgeRef={notesAiBridgeRef}
               aiBusy={view === "notes" && assistantBusyKeys.has(assistantContextKey)}
               onActiveNoteChange={setActiveNoteContext}
@@ -2163,34 +2270,22 @@ function App() {
               onHolidayReminderEnabledChange={async (enabled) => {
                 const previous = holidayReminderEnabled;
                 setHolidayReminderEnabled(enabled);
-                const now = new Date().toISOString();
-                setHolidays((current) => current.map((item) => (
-                  item.deleted_at ? item : { ...item, reminder_enabled: enabled, updated_at: now }
-                )));
                 try {
                   const saved = await api.updatePreferences({ holiday_reminder_enabled: enabled });
                   setHolidayReminderEnabled(saved.holiday_reminder_enabled);
                 } catch (error) {
                   setHolidayReminderEnabled(previous);
-                  const remote = await fetchRemoteSnapshot().catch(() => null);
-                  if (remote) setHolidays(remote.holidays ?? []);
                   throw error;
                 }
               }}
               onHolidayCalendarEnabledChange={async (enabled) => {
                 const previous = holidayCalendarEnabled;
                 setHolidayCalendarEnabled(enabled);
-                const now = new Date().toISOString();
-                setHolidays((current) => current.map((item) => (
-                  item.deleted_at ? item : { ...item, show_on_calendar: enabled, updated_at: now }
-                )));
                 try {
                   const saved = await api.updatePreferences({ holiday_calendar_enabled: enabled });
                   setHolidayCalendarEnabled(saved.holiday_calendar_enabled);
                 } catch (error) {
                   setHolidayCalendarEnabled(previous);
-                  const remote = await fetchRemoteSnapshot().catch(() => null);
-                  if (remote) setHolidays(remote.holidays ?? []);
                   throw error;
                 }
               }}
@@ -2204,14 +2299,22 @@ function App() {
               onOpenCreateRequestHandled={(id) => {
                 setEventCreateRequest((current) => current?.id === id ? null : current);
               }}
+              quickFilterRequest={eventQuickFilterRequest}
+              onQuickFilterRequestHandled={(id) => {
+                setEventQuickFilterRequest((current) => current?.id === id ? null : current);
+              }}
               tags={activeTags}
               tagMap={tagMap}
               onEventCreated={upsertEvent}
               onEventChanged={upsertEvent}
-              onEventRemoved={removeEventLocally}
+              onEventRemoved={trashEventLocally}
               onSelect={setSelectedEvent}
               onAiCreate={() => {
-                setView("butler");
+                if (featureVisibility.butler) {
+                  setView("butler");
+                } else {
+                  openAssistant("帮我创建一个事件", false);
+                }
               }}
               requestConfirm={setConfirmAction}
               renderCreateModal={({ onClose, onCreated }) => (
@@ -2235,7 +2338,24 @@ function App() {
               statusLabel={statusLabel}
             />
           )}
-          {view === "calendar" && <CalendarView events={events} birthdays={birthdays} anniversaries={anniversaries} holidays={holidays} holidayCalendarEnabled={holidayCalendarEnabled} tags={activeTags} tagMap={tagMap} onSelect={setSelectedEvent} onEventCreated={upsertEvent} onOpenGantt={() => setView("gantt")} />}
+          {view === "calendar" && (
+            <CalendarView
+              events={events}
+              birthdays={birthdays}
+              anniversaries={anniversaries}
+              holidays={holidays}
+              holidayCalendarEnabled={holidayCalendarEnabled}
+              tags={activeTags}
+              tagMap={tagMap}
+              onSelect={setSelectedEvent}
+              onEventCreated={upsertEvent}
+              onOpenGantt={() => setView("gantt")}
+              onOpenLifeRecords={(mode) => {
+                setInitialNotesMode({ id: Date.now(), mode });
+                openView("notes");
+              }}
+            />
+          )}
           {view === "gantt" && <GanttView events={events} tags={activeTags} tagMap={tagMap} onSelect={setSelectedEvent} onEventChanged={upsertEvent} onBackToCalendar={() => setView("calendar")} />}
           {view === "settings" && (
             <SettingsModule
@@ -2301,7 +2421,9 @@ function App() {
             onSelectEvent={selectLatestEvent}
             requestConfirm={setConfirmAction}
             logout={logout}
-            renderModelsView={() => <ModelsView models={models} refresh={refresh} embedded />}
+            renderModelsView={() => (
+              <ModelsView models={models} refresh={refresh} requestConfirm={setConfirmAction} embedded />
+            )}
             renderImageGallery={(imgEvents) => (
               <ImageEventGallery events={imgEvents} tagMap={tagMap} onSelect={setSelectedEvent} />
             )}
@@ -2354,7 +2476,11 @@ function App() {
             tagMap={tagMap}
             onClose={() => setSelectedEvent(null)}
             onEventChanged={upsertEvent}
-            onEventRemoved={removeEventLocally}
+            onEventRemoved={trashEventLocally}
+            onAskAi={view !== "butler" ? () => {
+              const targetTitle = selectedEvent.title;
+              openAssistant(`帮我处理事件「${targetTitle}」`, false);
+            } : undefined}
           />
         </div>
       )}
@@ -2368,8 +2494,49 @@ function App() {
         <EventNameModal
           title={eventNameModal.title}
           events={eventNameModal.events}
+          tagMap={tagMap}
+          onSelect={(event) => {
+            setEventNameModal(null);
+            selectLatestEvent(event);
+          }}
+          onAskButler={featureVisibility.butler && eventNameModal.events.length > 0 ? () => {
+            const summaryTitle = eventNameModal.title;
+            const listPreview = eventNameModal.events.slice(0, 8).map((item) => item.title).join("、");
+            setEventNameModal(null);
+            setButlerDraftPrompt({
+              id: Date.now(),
+              prompt: `帮我梳理一下这些${summaryTitle}的优先级和执行安排：${listPreview}`,
+              autoSend: true,
+            });
+            setView("butler");
+          } : undefined}
           onClose={() => setEventNameModal(null)}
         />
+      )}
+      {trashUndoEvent && createPortal(
+        <div className="trash-undo-snackbar" role="status" aria-live="polite">
+          <span>已将「{trashUndoEvent.title}」移入回收站</span>
+          <button
+            type="button"
+            onClick={async () => {
+              const restoredTarget = trashUndoEvent;
+              setTrashUndoEvent(null);
+              if (trashUndoTimerRef.current !== null) {
+                window.clearTimeout(trashUndoTimerRef.current);
+                trashUndoTimerRef.current = null;
+              }
+              try {
+                const restored = await api.restoreEvent(restoredTarget.id);
+                upsertEvent({ ...restoredTarget, ...restored, status: "pending" });
+              } catch {
+                // Keep state consistent on failure.
+              }
+            }}
+          >
+            撤销
+          </button>
+        </div>,
+        document.body,
       )}
       {alarmOverlay && (
         <AlarmOverlay
@@ -2715,7 +2882,13 @@ function NativePermissionChecklist({
                   {row.ok ? "查看" : row.manual ? "去确认" : "去开启"}
                 </button>
               ) : (
-                <strong className={row.ok ? "permission-state ok" : "permission-state warn"}>{row.ok ? "已开启" : "需开启"}</strong>
+                <button
+                  type="button"
+                  className="permission-action-button"
+                  onClick={() => void requestRuntimePermissions()}
+                >
+                  {row.ok ? "已开启" : "去授权"}
+                </button>
               )}
             </div>
           );
@@ -3023,7 +3196,6 @@ function EventOverviewCard({
         <span>状态：{statusLabel[event.status]}</span>
         <span>标签：{tag ? formatTagName(tag, tagMap) : "未分类"}</span>
         <span>下发：{formatDateTime(event.issued_at)}</span>
-        <span>开始：{formatDateTime(event.start_at ?? event.issued_at)}</span>
         <span>截止：{formatDateTime(event.deadline_at)}</span>
         <span>紧急：{event.urgency_level}</span>
         <span>优先级：{priorityLabel[event.priority]}</span>
@@ -3062,18 +3234,17 @@ function CreateEventModal({
   initialDate?: Date | null;
 }) {
   const now = new Date();
-  const initialIssued = initialDate ? new Date(initialDate) : new Date(now);
   const initialDeadline = initialDate ? new Date(initialDate) : new Date(now);
   if (initialDate) {
-    initialIssued.setHours(9, 0, 0, 0);
     initialDeadline.setHours(18, 0, 0, 0);
+  } else if (now.getHours() >= 18) {
+    initialDeadline.setTime(now.getTime() + 60 * 60 * 1000);
+    initialDeadline.setMinutes(0, 0, 0);
   } else {
-    initialIssued.setHours(9, 0, 0, 0);
     initialDeadline.setHours(18, 0, 0, 0);
   }
 
   const [title, setTitle] = useState("");
-  const [startAt, setStartAt] = useState(toLocalInput(initialIssued.toISOString()));
   const [deadlineAt, setDeadlineAt] = useState(toLocalInput(initialDeadline.toISOString()));
   const [tagId, setTagId] = useState("");
   const [priority, setPriority] = useState<Priority>("normal");
@@ -3121,19 +3292,20 @@ function CreateEventModal({
     setDeadlineAt(toLocalInput(next.toISOString()));
   };
 
+  const reminderIsPast = useMemo(() => {
+    if (!reminderEnabled) return false;
+    const target = reminderAt.trim() ? new Date(reminderAt) : new Date(deadlineAt);
+    return Number.isFinite(target.getTime()) && target.getTime() <= Date.now();
+  }, [deadlineAt, reminderAt, reminderEnabled]);
+
   const create = async () => {
     if (!title.trim()) {
       setMessage("请填写事件名称");
       return;
     }
-    const start = new Date(startAt);
     const deadline = new Date(deadlineAt);
-    if (Number.isNaN(start.getTime()) || Number.isNaN(deadline.getTime())) {
-      setMessage("请填写有效时间");
-      return;
-    }
-    if (deadline < start) {
-      setMessage("截止时间不能早于开始时间");
+    if (Number.isNaN(deadline.getTime())) {
+      setMessage("请填写有效的截止时间");
       return;
     }
     let reminderIso: string | null = null;
@@ -3156,7 +3328,7 @@ function CreateEventModal({
       const createdEvent = await api.createEvent({
         title: title.trim(),
         deadline_at: deadline.toISOString(),
-        start_at: start.toISOString(),
+        start_at: deadline.toISOString(),
         reminder_enabled: reminderEnabled,
         reminder_at: reminderEnabled ? reminderIso : null,
         tag_id: tagId || null,
@@ -3204,15 +3376,6 @@ function CreateEventModal({
               <input value={title} onChange={(event) => setTitle(event.target.value)} placeholder="例如：提交报名表" autoFocus />
             </label>
             <div className="wide apple-form-field">
-              <span className="apple-form-field-label">任务开始时间</span>
-              <AppleDateTimePicker
-                value={startAt}
-                onChange={setStartAt}
-                title="选择任务开始时间"
-                ariaLabel="任务开始时间"
-              />
-            </div>
-            <div className="wide apple-form-field">
               <span className="apple-form-field-label">事件截止时间</span>
               <AppleDateTimePicker
                 value={deadlineAt}
@@ -3256,7 +3419,7 @@ function CreateEventModal({
                   <strong>事件提醒</strong>
                   <small>
                     {reminderEnabled
-                      ? (reminderAt ? "将在你设定的提醒时间触发提醒" : "不设置时间时，默认在事件截止时间提醒")
+                      ? (reminderAt ? "将在你设定的提醒时间触发提醒" : "留空则默认在事件截止时间提醒")
                       : "未开启提醒，该事件不会发送提醒"}
                   </small>
                 </div>
@@ -3269,10 +3432,6 @@ function CreateEventModal({
                       setReminderEnabled(enabled);
                       if (!enabled) {
                         setReminderAt("");
-                      } else if (!reminderAt) {
-                        const reminderDefault = new Date();
-                        reminderDefault.setHours(9, 0, 0, 0);
-                        setReminderAt(toLocalInput(reminderDefault.toISOString()));
                       }
                     }}
                   />
@@ -3302,6 +3461,12 @@ function CreateEventModal({
                     </button>
                   )}
                 </div>
+              )}
+              {reminderEnabled && reminderIsPast && (
+                <p className="apple-reminder-past-warn">当前提醒时间已早于现在，将不会触发响铃，请调整为未来时间。</p>
+              )}
+              {reminderEnabled && !isAndroidBuild && (
+                <p className="apple-reminder-platform-hint">提醒将同步至你的 Android 事件管家 App 触发。</p>
               )}
             </div>
             <div className="wide event-note-field">
@@ -3361,6 +3526,7 @@ function CalendarView({
   onSelect,
   onEventCreated,
   onOpenGantt,
+  onOpenLifeRecords,
 }: {
   events: EventItem[];
   birthdays: BirthdayItem[];
@@ -3372,6 +3538,7 @@ function CalendarView({
   onSelect: (event: EventItem) => void;
   onEventCreated: (event: EventItem) => void;
   onOpenGantt: () => void;
+  onOpenLifeRecords: (mode: "birthdays" | "anniversaries" | "holidays") => void;
 }) {
   const [query, setQuery] = useState("");
   const [tagFilter, setTagFilter] = useState("");
@@ -3477,19 +3644,21 @@ function CalendarView({
     [anchorDate],
   );
   const eventsByDate = useMemo(() => groupEventsByDeadlineDate(filtered), [filtered]);
+  const visibleCalendarYears = useMemo(() => {
+    const years = new Set<number>([anchorDate.getFullYear()]);
+    for (const month of calendarMonths) {
+      years.add(month.date.getFullYear());
+    }
+    for (const day of days) {
+      if (day) years.add(day.getFullYear());
+    }
+    return Array.from(years);
+  }, [anchorDate, calendarMonths, days]);
   const birthdayOccurrences = useMemo(
-    () => {
-      const visibleYears = new Set(
-        days
-          .filter((day): day is Date => Boolean(day))
-          .map((day) => day.getFullYear()),
-      );
-      visibleYears.add(anchorDate.getFullYear());
-      return Array.from(visibleYears)
-        .flatMap((year) => birthdayOccurrencesInYear(birthdays, year))
-        .sort((left, right) => left.date.getTime() - right.date.getTime());
-    },
-    [anchorDate, birthdays, days],
+    () => visibleCalendarYears
+      .flatMap((year) => birthdayOccurrencesInYear(birthdays, year))
+      .sort((left, right) => left.date.getTime() - right.date.getTime()),
+    [birthdays, visibleCalendarYears],
   );
   const birthdaysByDate = useMemo(() => {
     const groups = new Map<string, BirthdayOccurrence[]>();
@@ -3499,18 +3668,10 @@ function CalendarView({
     return groups;
   }, [birthdayOccurrences]);
   const anniversaryOccurrences = useMemo(
-    () => {
-      const visibleYears = new Set(
-        days
-          .filter((day): day is Date => Boolean(day))
-          .map((day) => day.getFullYear()),
-      );
-      visibleYears.add(anchorDate.getFullYear());
-      return Array.from(visibleYears)
-        .flatMap((year) => anniversaryOccurrencesInYear(anniversaries, year))
-        .sort((left, right) => left.date.getTime() - right.date.getTime());
-    },
-    [anchorDate, anniversaries, days],
+    () => visibleCalendarYears
+      .flatMap((year) => anniversaryOccurrencesInYear(anniversaries, year))
+      .sort((left, right) => left.date.getTime() - right.date.getTime()),
+    [anniversaries, visibleCalendarYears],
   );
   const anniversariesByDate = useMemo(() => {
     const groups = new Map<string, AnniversaryOccurrence[]>();
@@ -3526,17 +3687,11 @@ function CalendarView({
   const holidayOccurrences = useMemo(
     () => {
       if (!holidayCalendarEnabled) return [];
-      const visibleYears = new Set(
-        days
-          .filter((day): day is Date => Boolean(day))
-          .map((day) => day.getFullYear()),
-      );
-      visibleYears.add(anchorDate.getFullYear());
-      return Array.from(visibleYears)
+      return visibleCalendarYears
         .flatMap((year) => holidayOccurrencesInYear(visibleHolidays, year))
         .sort((left, right) => left.date.getTime() - right.date.getTime());
     },
-    [anchorDate, days, holidayCalendarEnabled, visibleHolidays],
+    [holidayCalendarEnabled, visibleCalendarYears, visibleHolidays],
   );
   const holidaysByDate = useMemo(() => {
     const groups = new Map<string, HolidayOccurrence[]>();
@@ -4007,7 +4162,7 @@ function CalendarView({
               <span className="anniversary-agenda-icon"><Heart size={17} /></span>
               <div>
                 <strong>{occurrence.anniversary.name}</strong>
-                <span>{anniversaryElapsedDays(occurrence.anniversary) !== null ? `已经${occurrence.anniversary.name}了${anniversaryElapsedDays(occurrence.anniversary)}天` : anniversaryDateLabel(occurrence.anniversary)}{occurrence.leapFallback ? " · 无闰月按普通月" : ""}</span>
+                <span>{anniversaryDateLabel(occurrence.anniversary)}{anniversaryElapsedDays(occurrence.anniversary) !== null ? ` · 已过 ${anniversaryElapsedDays(occurrence.anniversary)} 天` : ""}{occurrence.leapFallback ? " · 无闰月按普通月" : ""}</span>
               </div>
             </button>
           ))}
@@ -4031,7 +4186,7 @@ function CalendarView({
               <button
                 className={[
                   "agenda-event",
-                  remainingSeconds(event) < 0 ? "overdue" : "",
+                  isEventOverdue(event) ? "overdue" : "",
                   hasNoteImage ? "agenda-event-with-image" : "",
                 ].filter(Boolean).join(" ")}
                 key={event.id}
@@ -4043,7 +4198,7 @@ function CalendarView({
                 )}
                 <div>
                   <strong><ImageSourceBadge event={event} /><span className="agenda-event-title">{event.title}</span></strong>
-                  <span>{formatDateRange(event)} · {tag ? formatTagName(tag, tagMap) : "未分类"}</span>
+                  <span>截止 {formatTime(event.deadline_at)} · {tag ? formatTagName(tag, tagMap) : "未分类"}</span>
                 </div>
               </button>
             );
@@ -4075,12 +4230,24 @@ function CalendarView({
               <span className="birthday-detail-icon"><Cake size={22} /></span>
               <div>
                 <h2>{selectedBirthday.birthday.name} 的生日</h2>
-                <p>{birthdayDateLabel(selectedBirthday.birthday)}{selectedBirthday.age ? ` · ${selectedBirthday.age} 岁` : ""}{selectedBirthday.leapFallback ? " · 今年没有对应闰月，按普通月提醒" : ""}</p>
+                <p>{birthdayDateLabel(selectedBirthday.birthday)}{selectedBirthday.age ? ` · ${selectedBirthday.age} 岁` : ""}{selectedBirthday.birthday.reminder_enabled ? ` · ${selectedBirthday.birthday.reminder_time || "10:00"} 提醒` : " · 不提醒"}{selectedBirthday.leapFallback ? " · 今年没有对应闰月，按普通月提醒" : ""}</p>
               </div>
               <button className="drawer-close" onClick={() => setSelectedBirthday(null)} aria-label="关闭生日详情">×</button>
             </div>
             {selectedBirthday.birthday.notes && <p className="birthday-detail-notes">{selectedBirthday.birthday.notes}</p>}
-            <button className="primary-button birthday-detail-close" onClick={() => setSelectedBirthday(null)}>知道了</button>
+            <div className="birthday-detail-actions">
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() => {
+                  setSelectedBirthday(null);
+                  onOpenLifeRecords("birthdays");
+                }}
+              >
+                去管理
+              </button>
+              <button className="primary-button birthday-detail-close" onClick={() => setSelectedBirthday(null)}>知道了</button>
+            </div>
           </aside>
         </div>,
         document.body,
@@ -4093,12 +4260,24 @@ function CalendarView({
               <span className="birthday-detail-icon anniversary-detail-icon"><Heart size={22} /></span>
               <div>
                 <h2>{selectedAnniversary.anniversary.name}</h2>
-                <p>{anniversaryElapsedDays(selectedAnniversary.anniversary) !== null ? `已经${selectedAnniversary.anniversary.name}了${anniversaryElapsedDays(selectedAnniversary.anniversary)}天` : anniversaryDateLabel(selectedAnniversary.anniversary)}{selectedAnniversary.leapFallback ? " · 今年没有对应闰月，按普通月提醒" : ""}</p>
+                <p>{anniversaryDateLabel(selectedAnniversary.anniversary)}{anniversaryElapsedDays(selectedAnniversary.anniversary) !== null ? ` · 已过 ${anniversaryElapsedDays(selectedAnniversary.anniversary)} 天` : ""}{selectedAnniversary.anniversary.reminder_enabled ? ` · ${selectedAnniversary.anniversary.reminder_time || "10:00"} 提醒` : " · 不提醒"}{selectedAnniversary.leapFallback ? " · 今年没有对应闰月，按普通月提醒" : ""}</p>
               </div>
               <button className="drawer-close" onClick={() => setSelectedAnniversary(null)} aria-label="关闭纪念日详情">×</button>
             </div>
             {selectedAnniversary.anniversary.notes && <p className="birthday-detail-notes">{selectedAnniversary.anniversary.notes}</p>}
-            <button className="primary-button birthday-detail-close" onClick={() => setSelectedAnniversary(null)}>知道了</button>
+            <div className="birthday-detail-actions">
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() => {
+                  setSelectedAnniversary(null);
+                  onOpenLifeRecords("anniversaries");
+                }}
+              >
+                去管理
+              </button>
+              <button className="primary-button birthday-detail-close" onClick={() => setSelectedAnniversary(null)}>知道了</button>
+            </div>
           </aside>
         </div>,
         document.body,
@@ -4111,12 +4290,24 @@ function CalendarView({
               <span className="birthday-detail-icon holiday-detail-icon"><PartyPopper size={22} /></span>
               <div>
                 <h2>{selectedHoliday.holiday.name}</h2>
-                <p>{holidayOccurrenceDateLabel(selectedHoliday)}{selectedHoliday.leapFallback ? " · 今年没有对应闰月，按普通月显示" : ""}</p>
+                <p>{holidayOccurrenceDateLabel(selectedHoliday)}{selectedHoliday.holiday.reminder_enabled ? ` · ${selectedHoliday.holiday.reminder_time || "10:00"} 提醒` : " · 不提醒"}{selectedHoliday.leapFallback ? " · 今年没有对应闰月，按普通月显示" : ""}</p>
               </div>
               <button className="drawer-close" onClick={() => setSelectedHoliday(null)} aria-label="关闭节日详情">×</button>
             </div>
             {selectedHoliday.holiday.notes && <p className="birthday-detail-notes">{selectedHoliday.holiday.notes}</p>}
-            <button className="primary-button birthday-detail-close" onClick={() => setSelectedHoliday(null)}>知道了</button>
+            <div className="birthday-detail-actions">
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() => {
+                  setSelectedHoliday(null);
+                  onOpenLifeRecords("holidays");
+                }}
+              >
+                去管理
+              </button>
+              <button className="primary-button birthday-detail-close" onClick={() => setSelectedHoliday(null)}>知道了</button>
+            </div>
           </aside>
         </div>,
         document.body,
@@ -4366,7 +4557,17 @@ function GanttView({
   );
 }
 
-function ModelsView({ models, refresh, embedded = false }: { models: ModelProfile[]; refresh: () => Promise<void>; embedded?: boolean }) {
+function ModelsView({
+  models,
+  refresh,
+  requestConfirm,
+  embedded = false,
+}: {
+  models: ModelProfile[];
+  refresh: () => Promise<void>;
+  requestConfirm?: (action: ConfirmAction) => void;
+  embedded?: boolean;
+}) {
   const defaultModel = useMemo(() => resolveDefaultModel(models), [models]);
   const [draft, setDraft] = useState<ModelDraft>(() => modelDraftFromPreset(MODEL_PRESETS[0]));
   const [editingModel, setEditingModel] = useState<ModelProfile | null>(null);
@@ -4375,6 +4576,33 @@ function ModelsView({ models, refresh, embedded = false }: { models: ModelProfil
   const [testing, setTesting] = useState(false);
   const [testingId, setTestingId] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+
+  const deleteModel = (model: ModelProfile) => {
+    if (model.is_system) return;
+    const execute = async () => {
+      try {
+        await api.deleteModel(model.id);
+        setEditorOpen(false);
+        setEditingModel(null);
+        setMessage(`已删除模型「${model.name}」`);
+        await refresh();
+      } catch (err) {
+        setMessage(err instanceof Error ? err.message : "删除模型失败");
+        throw err;
+      }
+    };
+    if (requestConfirm) {
+      requestConfirm({
+        title: "删除自定义模型",
+        body: `确认删除模型「${model.name}」吗？删除后无法恢复。`,
+        confirmText: "删除模型",
+        tone: "danger",
+        onConfirm: execute,
+      });
+    } else {
+      void execute();
+    }
+  };
 
   const openCreate = () => {
     setDraft(modelDraftFromPreset(MODEL_PRESETS[0]));
@@ -4538,16 +4766,28 @@ function ModelsView({ models, refresh, embedded = false }: { models: ModelProfil
               {model.is_system ? (
                 <span className="status-chip system-chip">系统提供</span>
               ) : (
-                <button
-                  className="mini-button"
-                  title="编辑模型"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    openEdit(model);
-                  }}
-                >
-                  <Pencil size={15} />
-                </button>
+                <>
+                  <button
+                    className="mini-button"
+                    title="编辑模型"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      openEdit(model);
+                    }}
+                  >
+                    <Pencil size={15} />
+                  </button>
+                  <button
+                    className="mini-button danger"
+                    title="删除模型"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      deleteModel(model);
+                    }}
+                  >
+                    <Trash2 size={15} />
+                  </button>
+                </>
               )}
               {!model.is_default && (
                 <button
@@ -4589,6 +4829,7 @@ function ModelsView({ models, refresh, embedded = false }: { models: ModelProfil
           onClose={() => setEditorOpen(false)}
           onSave={() => void saveModel()}
           onTest={() => editingModel && void test(editingModel)}
+          onDelete={editingModel && !editingModel.is_system ? () => deleteModel(editingModel) : undefined}
         />
       )}
     </section>
@@ -4607,6 +4848,7 @@ function ModelEditorModal({
   onClose,
   onSave,
   onTest,
+  onDelete,
 }: {
   draft: ModelDraft;
   editingModel: ModelProfile | null;
@@ -4619,8 +4861,10 @@ function ModelEditorModal({
   onClose: () => void;
   onSave: () => void;
   onTest: () => void;
+  onDelete?: () => void;
 }) {
   const isEditing = Boolean(editingModel);
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const defaultLocked = Boolean(editingModel?.is_default || (!isEditing && modelsCount === 0));
   const canSave = Boolean(draft.name.trim() && draft.provider.trim() && draft.baseUrl.trim() && draft.modelId.trim());
 
@@ -4661,28 +4905,12 @@ function ModelEditorModal({
           </div>
           <div className="settings-grid model-settings-grid">
             <label>
-              Provider 名称
+              模型显示名称
               <input value={draft.name} onChange={(event) => onDraftChange({ ...draft, name: event.target.value })} />
-            </label>
-            <label>
-              Provider ID
-              <input value={draft.provider} onChange={(event) => onDraftChange({ ...draft, provider: event.target.value })} />
-            </label>
-            <label className="wide">
-              Base URL
-              <input value={draft.baseUrl} onChange={(event) => onDraftChange({ ...draft, baseUrl: event.target.value })} />
             </label>
             <label>
               Model ID
               <input value={draft.modelId} onChange={(event) => onDraftChange({ ...draft, modelId: event.target.value })} />
-            </label>
-            <label>
-              超时秒数
-              <input type="number" min={5} max={180} value={draft.timeoutSeconds} onChange={(event) => onDraftChange({ ...draft, timeoutSeconds: Number(event.target.value) })} />
-            </label>
-            <label>
-              Temperature
-              <input type="number" min={0} max={2} step={0.1} value={draft.temperature} onChange={(event) => onDraftChange({ ...draft, temperature: Number(event.target.value) })} />
             </label>
             <label className="wide">
               API Key
@@ -4703,45 +4931,82 @@ function ModelEditorModal({
               <span>设为默认模型</span>
             </label>
           </div>
-          <div className="capability-matrix">
-            <CapabilityToggle
-              icon={Eye}
-              label="原生图片能力"
-              enabled={draft.supportsVision}
-              fallback="模型不接收图片"
-              onClick={() => onDraftChange({ ...draft, supportsVision: !draft.supportsVision, useOcr: draft.supportsVision ? true : draft.useOcr })}
-            />
-            <CapabilityToggle
-              icon={FileText}
-              label="OCR 脚本"
-              enabled={draft.useOcr}
-              enabledText="服务端先提取图片文字"
-              fallback="原图直接发送给模型"
-              disabled={!draft.supportsVision}
-              onClick={() => onDraftChange({ ...draft, useOcr: !draft.useOcr })}
-            />
-            <CapabilityToggle
-              icon={Volume2}
-              label="原生音频能力"
-              enabled={draft.supportsAudio}
-              fallback="模型不接收音频"
-              onClick={() => onDraftChange({ ...draft, supportsAudio: !draft.supportsAudio, useAsr: draft.supportsAudio ? true : draft.useAsr })}
-            />
-            <CapabilityToggle
-              icon={Mic}
-              label="ASR 脚本"
-              enabled={draft.useAsr}
-              enabledText="服务端先转写语音"
-              fallback="音频直接发送给模型"
-              disabled={!draft.supportsAudio}
-              onClick={() => onDraftChange({ ...draft, useAsr: !draft.useAsr })}
-            />
-            <CapabilityToggle icon={FileText} label="JSON Output" enabled={draft.supportsJson} fallback="关闭后使用本地 JSON 修复器" onClick={() => onDraftChange({ ...draft, supportsJson: !draft.supportsJson })} />
-          </div>
+          <button
+            type="button"
+            className="secondary-button"
+            style={{ width: "100%", justifyContent: "space-between", marginTop: 8 }}
+            onClick={() => setShowAdvanced((value) => !value)}
+          >
+            <span>高级参数与能力开关（Base URL / 超时 / OCR·ASR）</span>
+            <span>{showAdvanced ? "收起" : "展开"}</span>
+          </button>
+          {showAdvanced && (
+            <>
+              <div className="settings-grid model-settings-grid" style={{ marginTop: 10 }}>
+                <label>
+                  Provider ID
+                  <input value={draft.provider} onChange={(event) => onDraftChange({ ...draft, provider: event.target.value })} />
+                </label>
+                <label>
+                  超时秒数
+                  <input type="number" min={5} max={180} value={draft.timeoutSeconds} onChange={(event) => onDraftChange({ ...draft, timeoutSeconds: Number(event.target.value) })} />
+                </label>
+                <label className="wide">
+                  Base URL
+                  <input value={draft.baseUrl} onChange={(event) => onDraftChange({ ...draft, baseUrl: event.target.value })} />
+                </label>
+                <label>
+                  Temperature
+                  <input type="number" min={0} max={2} step={0.1} value={draft.temperature} onChange={(event) => onDraftChange({ ...draft, temperature: Number(event.target.value) })} />
+                </label>
+              </div>
+              <div className="capability-matrix">
+                <CapabilityToggle
+                  icon={Eye}
+                  label="原生图片能力"
+                  enabled={draft.supportsVision}
+                  fallback="关闭时自动使用 OCR 提取文字"
+                  onClick={() => onDraftChange({ ...draft, supportsVision: !draft.supportsVision, useOcr: draft.supportsVision ? true : draft.useOcr })}
+                />
+                <CapabilityToggle
+                  icon={FileText}
+                  label="OCR 脚本"
+                  enabled={draft.useOcr}
+                  enabledText="服务端先提取图片文字"
+                  fallback="原图直接发送给模型"
+                  disabled={!draft.supportsVision}
+                  onClick={() => onDraftChange({ ...draft, useOcr: !draft.useOcr })}
+                />
+                <CapabilityToggle
+                  icon={Volume2}
+                  label="原生音频能力"
+                  enabled={draft.supportsAudio}
+                  fallback="关闭时自动使用 ASR 转写语音"
+                  onClick={() => onDraftChange({ ...draft, supportsAudio: !draft.supportsAudio, useAsr: draft.supportsAudio ? true : draft.useAsr })}
+                />
+                <CapabilityToggle
+                  icon={Mic}
+                  label="ASR 脚本"
+                  enabled={draft.useAsr}
+                  enabledText="服务端先转写语音"
+                  fallback="音频直接发送给模型"
+                  disabled={!draft.supportsAudio}
+                  onClick={() => onDraftChange({ ...draft, useAsr: !draft.useAsr })}
+                />
+                <CapabilityToggle icon={FileText} label="JSON Output" enabled={draft.supportsJson} fallback="关闭后使用本地 JSON 修复器" onClick={() => onDraftChange({ ...draft, supportsJson: !draft.supportsJson })} />
+              </div>
+            </>
+          )}
           {message && <p className="inline-message model-editor-message">{message}</p>}
         </div>
 
         <div className="modal-actions">
+          {onDelete && (
+            <button className="secondary-button danger" onClick={onDelete} disabled={saving || testing}>
+              <Trash2 size={16} />
+              删除
+            </button>
+          )}
           {isEditing && (
             <button className="secondary-button" onClick={onTest} disabled={testing}>
               {testing && testingId === editingModel?.id ? <Loader2 className="spin" size={18} /> : <BrainCircuit size={18} />}
@@ -4871,6 +5136,7 @@ function EventDrawer({
   onClose,
   onEventChanged,
   onEventRemoved,
+  onAskAi,
   variant = "drawer",
 }: {
   event: EventItem;
@@ -4879,12 +5145,13 @@ function EventDrawer({
   onClose: () => void;
   onEventChanged: (event: EventItem) => void;
   onEventRemoved?: (eventId: string) => void;
+  onAskAi?: () => void;
   variant?: "drawer" | "gantt-fullscreen";
 }) {
   const event = useMemo(() => normalizeEventItem(incomingEvent), [incomingEvent]);
   const [title, setTitle] = useState(event.title);
   const [deadline, setDeadline] = useState(toLocalInput(event.deadline_at));
-  const [start, setStart] = useState(toLocalInput(event.start_at ?? event.issued_at));
+  const [location, setLocation] = useState(event.location ?? "");
   const currentTag = event.tag_id ? tagMap.get(event.tag_id) : null;
   const currentTagIsSelectable = Boolean(currentTag && !currentTag.deleted_at);
   const [tagId, setTagId] = useState(currentTagIsSelectable ? event.tag_id ?? "" : "");
@@ -4896,6 +5163,7 @@ function EventDrawer({
   const [notes, setNotes] = useState(event.notes ?? "");
   const [noteImages, setNoteImages] = useState<string[]>(event.note_images ?? []);
   const [message, setMessage] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
   const [source, setSource] = useState<Source | null>(null);
   const [sourceImageUrl, setSourceImageUrl] = useState<string | null>(null);
   const [imagePreviewOpen, setImagePreviewOpen] = useState(false);
@@ -4907,7 +5175,7 @@ function EventDrawer({
     const nextTag = event.tag_id ? tagMap.get(event.tag_id) : null;
     setTitle(event.title);
     setDeadline(toLocalInput(event.deadline_at));
-    setStart(toLocalInput(event.start_at ?? event.issued_at));
+    setLocation(event.location ?? "");
     setTagId(nextTag && !nextTag.deleted_at ? event.tag_id ?? "" : "");
     setTagTouched(false);
     setStatus(event.status);
@@ -4917,7 +5185,13 @@ function EventDrawer({
     setNotes(event.notes ?? "");
     setNoteImages(event.note_images ?? []);
     setMessage(null);
-  }, [event.id, event.title, event.deadline_at, event.start_at, event.issued_at, event.tag_id, event.status, event.priority, event.reminder_enabled, event.reminder_at, event.notes, event.note_images, tagMap]);
+  }, [event.id, event.title, event.deadline_at, event.location, event.issued_at, event.tag_id, event.status, event.priority, event.reminder_enabled, event.reminder_at, event.notes, event.note_images, tagMap]);
+
+  const reminderIsPast = useMemo(() => {
+    if (!reminderEnabled) return false;
+    const target = reminderAt.trim() ? new Date(reminderAt) : new Date(deadline);
+    return Number.isFinite(target.getTime()) && target.getTime() <= Date.now();
+  }, [deadline, reminderAt, reminderEnabled]);
 
   useEffect(() => {
     const onBack = (backEvent: Event) => {
@@ -4964,14 +5238,14 @@ function EventDrawer({
   }, [event.source_id]);
 
   const save = async () => {
-    const startDate = new Date(start);
-    const deadlineDate = new Date(deadline);
-    if (!Number.isFinite(startDate.getTime()) || !Number.isFinite(deadlineDate.getTime())) {
-      setMessage("请填写有效时间");
+    if (saving || drawerAction) return;
+    if (!title.trim()) {
+      setMessage("请填写事件名称");
       return;
     }
-    if (deadlineDate < startDate) {
-      setMessage("截止时间不能早于开始时间");
+    const deadlineDate = new Date(deadline);
+    if (!Number.isFinite(deadlineDate.getTime())) {
+      setMessage("请填写有效的截止时间");
       return;
     }
     let reminderIso: string | null = null;
@@ -4981,12 +5255,17 @@ function EventDrawer({
         setMessage("请填写有效的提醒时间");
         return;
       }
+      if (reminderDate.getTime() > deadlineDate.getTime()) {
+        setMessage("提醒时间不能晚于事件截止时间");
+        return;
+      }
       reminderIso = reminderDate.toISOString();
     }
     const payload: Record<string, unknown> = {
-      title,
+      title: title.trim(),
       deadline_at: deadlineDate.toISOString(),
-      start_at: startDate.toISOString(),
+      start_at: deadlineDate.toISOString(),
+      location: location.trim() || null,
       reminder_enabled: reminderEnabled,
       reminder_at: reminderEnabled ? reminderIso : null,
       status,
@@ -4997,16 +5276,24 @@ function EventDrawer({
     if (tagTouched) {
       payload.tag_id = tagId || null;
     }
-    const updatedEvent = await api.updateEvent(event.id, payload);
-    saveLocalEventReminder(event.id, reminderEnabled, reminderEnabled ? reminderIso : null);
-    onEventChanged(
-      hydrateEventReminder({
-        ...updatedEvent,
-        reminder_enabled: reminderEnabled,
-        reminder_at: reminderEnabled ? reminderIso : null,
-      }),
-    );
-    onClose();
+    setSaving(true);
+    setMessage(null);
+    try {
+      const updatedEvent = await api.updateEvent(event.id, payload);
+      saveLocalEventReminder(event.id, reminderEnabled, reminderEnabled ? reminderIso : null);
+      onEventChanged(
+        hydrateEventReminder({
+          ...updatedEvent,
+          reminder_enabled: reminderEnabled,
+          reminder_at: reminderEnabled ? reminderIso : null,
+        }),
+      );
+      onClose();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "保存失败，请稍后重试");
+    } finally {
+      setSaving(false);
+    }
   };
 
   const removeEvent = () => {
@@ -5037,9 +5324,9 @@ function EventDrawer({
   };
 
   const toggleCompleted = async () => {
-    if (drawerAction) return;
+    if (drawerAction || saving) return;
     const completedNow = status === "done" || status === "archived";
-    const nextStatus: EventItem["status"] = completedNow ? "pending" : "done";
+    const nextStatus: EventItem["status"] = completedNow ? "in_progress" : "done";
     setDrawerAction("complete");
     setMessage(null);
     try {
@@ -5069,7 +5356,19 @@ function EventDrawer({
         <button className="drawer-close" onClick={onClose}>×</button>
         <p className="eyebrow">事件详情</p>
         <h2><ImageSourceBadge event={event} />{event.title}</h2>
-        <UrgencyBadge level={event.urgency_level} />
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <UrgencyBadge level={event.urgency_level} />
+          {onAskAi && (
+            <button
+              type="button"
+              className="apple-pill-button"
+              onClick={onAskAi}
+            >
+              <Sparkles size={14} />
+              <span>AI 处理</span>
+            </button>
+          )}
+        </div>
       </div>
       <div className="drawer-body">
         <label>
@@ -5081,26 +5380,19 @@ function EventDrawer({
           <span>通知下发时间</span>
           <strong>{formatDateTime(event.issued_at)}</strong>
         </div>
-        <div className="drawer-time-grid">
-          <div className="apple-form-field">
-            <span className="apple-form-field-label">开始时间</span>
-            <AppleDateTimePicker
-              value={start}
-              onChange={setStart}
-              title="选择开始时间"
-              ariaLabel="开始时间"
-            />
-          </div>
-          <div className="apple-form-field">
-            <span className="apple-form-field-label">截止时间</span>
-            <AppleDateTimePicker
-              value={deadline}
-              onChange={setDeadline}
-              title="选择截止时间"
-              ariaLabel="截止时间"
-            />
-          </div>
+        <div className="apple-form-field">
+          <span className="apple-form-field-label">截止时间</span>
+          <AppleDateTimePicker
+            value={deadline}
+            onChange={setDeadline}
+            title="选择截止时间"
+            ariaLabel="截止时间"
+          />
         </div>
+        <label>
+          地点
+          <input value={location} onChange={(change) => setLocation(change.target.value)} placeholder="可选" />
+        </label>
         <div className="apple-form-field">
           <span className="apple-form-field-label">标签</span>
           <AppleSelect
@@ -5151,10 +5443,6 @@ function EventDrawer({
                   setReminderEnabled(enabled);
                   if (!enabled) {
                     setReminderAt("");
-                  } else if (!reminderAt) {
-                    const reminderDefault = new Date();
-                    reminderDefault.setHours(9, 0, 0, 0);
-                    setReminderAt(toLocalInput(reminderDefault.toISOString()));
                   }
                 }}
               />
@@ -5184,6 +5472,12 @@ function EventDrawer({
                 </button>
               )}
             </div>
+          )}
+          {reminderEnabled && reminderIsPast && (
+            <p className="apple-reminder-past-warn">当前提醒时间已早于现在，将不会触发响铃，请调整为未来时间。</p>
+          )}
+          {reminderEnabled && !isAndroidBuild && (
+            <p className="apple-reminder-platform-hint">提醒将同步至你的 Android 事件管家 App 触发。</p>
           )}
         </div>
         <div className="event-note-field">
@@ -5225,8 +5519,8 @@ function EventDrawer({
           {drawerAction === "delete" ? <Loader2 className="spin" size={18} /> : <Trash2 size={18} />}
           删除
         </button>
-        <button className="primary-button" onClick={() => void save()}>
-          <Pencil size={18} />
+        <button className="primary-button" disabled={saving || Boolean(drawerAction)} onClick={() => void save()}>
+          {saving ? <Loader2 className="spin" size={18} /> : <Pencil size={18} />}
           保存
         </button>
       </div>
@@ -5366,7 +5660,21 @@ function ImagePreviewModal({ imageUrl, title, onClose }: { imageUrl: string; tit
   );
 }
 
-function EventNameModal({ title, events, onClose }: { title: string; events: EventItem[]; onClose: () => void }) {
+function EventNameModal({
+  title,
+  events,
+  tagMap,
+  onSelect,
+  onAskButler,
+  onClose,
+}: {
+  title: string;
+  events: EventItem[];
+  tagMap: Map<string, Tag>;
+  onSelect: (event: EventItem) => void;
+  onAskButler?: () => void;
+  onClose: () => void;
+}) {
   useEffect(() => {
     const onBack = (event: Event) => {
       event.preventDefault();
@@ -5388,11 +5696,27 @@ function EventNameModal({ title, events, onClose }: { title: string; events: Eve
           <button className="drawer-close" onClick={onClose}>×</button>
         </div>
         <div className="event-name-list">
-          {events.map((event) => (
-            <div className="event-name-row" key={event.id}>
-              <span>{event.title}</span>
-            </div>
-          ))}
+          {events.map((event) => {
+            const tag = event.tag_id ? tagMap.get(event.tag_id) ?? null : null;
+            const overdue = isEventOverdue(event);
+            return (
+              <button
+                type="button"
+                className="event-name-row is-clickable"
+                key={event.id}
+                onClick={() => onSelect(event)}
+              >
+                <span className="event-name-row-main">
+                  <strong>{event.title}</strong>
+                  <small className={overdue ? "is-overdue" : undefined}>
+                    截止 {formatDateTime(event.deadline_at)} · {formatRemaining(event)}
+                    {tag ? ` · ${formatTagName(tag, tagMap)}` : ""}
+                  </small>
+                </span>
+                <ChevronRight size={16} />
+              </button>
+            );
+          })}
           {!events.length && (
             <div className="empty-state compact-empty">
               <ListChecks size={28} />
@@ -5400,6 +5724,14 @@ function EventNameModal({ title, events, onClose }: { title: string; events: Eve
             </div>
           )}
         </div>
+        {onAskButler && events.length > 0 && (
+          <div className="event-name-modal-foot">
+            <button type="button" className="primary-button" style={{ width: "100%" }} onClick={onAskButler}>
+              <Sparkles size={16} />
+              <span>让事件管家帮我梳理安排</span>
+            </button>
+          </div>
+        )}
       </section>
     </div>,
     document.body,
@@ -5546,10 +5878,49 @@ async function scheduleEventReminders(
     }
 
     if (settings.alarm.enabled) {
-      await EventScheduleNative.cancelSystemAlarms().catch(() => undefined);
-      const alarms = buildSystemAlarmPayloads(events, settings, birthdays, anniversaries, holidays, holidayReminderEnabled);
+      const allPlans = buildReminderPlans(events, settings, birthdays, anniversaries, holidays, holidayReminderEnabled);
+      const alarmPlans = allPlans.filter((plan) => (
+        plan.rule === "eventReminder" || plan.rule === "overdueDaily" || plan.rule === "todayAgendaDaily"
+      ));
+      const gentlePlans = allPlans.filter((plan) => (
+        plan.rule === "birthday" || plan.rule === "anniversary" || plan.rule === "holiday"
+      ));
+      const alarms = alarmPlans.map((plan) => ({
+        id: plan.id,
+        title: plan.title,
+        body: plan.body,
+        at: plan.at.getTime(),
+        eventTitles: plan.eventTitles,
+        sound: settings.alarm.sound,
+        vibration: settings.alarm.vibration,
+        repeatsDaily: plan.repeatsDaily,
+      })).slice(0, 64);
       if (alarms.length) {
         await EventScheduleNative.scheduleSystemAlarms({ alarms }).catch(() => undefined);
+      } else {
+        await EventScheduleNative.cancelSystemAlarms().catch(() => undefined);
+      }
+      if (notificationsAllowed && gentlePlans.length) {
+        await EventScheduleNative.ensureReminderNotificationChannel().catch(() => undefined);
+        const notifications = gentlePlans.map((plan) => ({
+          id: plan.id,
+          channelId: "event_butler_reminder_v1",
+          title: plan.title,
+          body: plan.body,
+          schedule: {
+            at: plan.at,
+            repeats: plan.repeatsDaily,
+            every: plan.repeatsDaily ? "day" as const : undefined,
+          },
+          extra: buildReminderExtra(plan.eventTitles, {
+            ...(plan.eventId ? { eventId: plan.eventId } : {}),
+            rule: plan.rule,
+            alarm: false,
+          }),
+        })).slice(0, 64);
+        if (notifications.length) {
+          await LocalNotifications.schedule({ notifications });
+        }
       }
       return;
     }
@@ -5603,28 +5974,6 @@ function buildReminderNotifications(
   })).slice(0, 64);
 }
 
-function buildSystemAlarmPayloads(
-  events: EventItem[],
-  settings: ReminderSettings,
-  birthdays: BirthdayItem[],
-  anniversaries: AnniversaryItem[],
-  holidays: HolidayItem[],
-  holidayReminderEnabled: boolean,
-): SystemAlarmPayload[] {
-  const alarm = settings.alarm;
-  if (!alarm.enabled) return [];
-  return buildReminderPlans(events, settings, birthdays, anniversaries, holidays, holidayReminderEnabled).map((plan) => ({
-    id: plan.id,
-    title: plan.title,
-    body: plan.body,
-    at: plan.at.getTime(),
-    eventTitles: plan.eventTitles,
-    sound: alarm.sound,
-    vibration: alarm.vibration,
-    repeatsDaily: plan.repeatsDaily,
-  })).slice(0, 64);
-}
-
 function buildReminderPlans(
   events: EventItem[],
   settings: ReminderSettings,
@@ -5634,13 +5983,14 @@ function buildReminderPlans(
   holidayReminderEnabled = true,
 ) {
   const now = Date.now();
-  const plans: ReminderPlan[] = [];
+  const priorityPlans: ReminderPlan[] = [];
+  const recurringPlans: ReminderPlan[] = [];
   for (const birthday of birthdays) {
     if (!birthday.reminder_enabled) continue;
-    for (const occurrence of upcomingBirthdayOccurrences(birthday, 5, new Date(now))) {
+    for (const occurrence of upcomingBirthdayOccurrences(birthday, 1, new Date(now))) {
       const at = reminderDateOnDay(occurrence.date, birthday.reminder_time || "10:00");
       if (at.getTime() <= now) continue;
-      plans.push({
+      recurringPlans.push({
         id: reminderNotificationId(`${birthday.id}:${occurrence.dateKey}`, "birthday"),
         title: `生日提醒：${birthday.name}`,
         body: `${birthday.name} 今天生日，别忘了送上祝福。`,
@@ -5652,10 +6002,10 @@ function buildReminderPlans(
   }
   for (const anniversary of anniversaries) {
     if (!anniversary.reminder_enabled) continue;
-    for (const occurrence of upcomingAnniversaryOccurrences(anniversary, 5, new Date(now))) {
+    for (const occurrence of upcomingAnniversaryOccurrences(anniversary, 1, new Date(now))) {
       const at = reminderDateOnDay(occurrence.date, anniversary.reminder_time || "10:00");
       if (at.getTime() <= now) continue;
-      plans.push({
+      recurringPlans.push({
         id: reminderNotificationId(`${anniversary.id}:${occurrence.dateKey}`, "anniversary"),
         title: `纪念日提醒：${anniversary.name}`,
         body: `${anniversary.name} 今天${occurrence.years ? `是 ${occurrence.years} 周年` : "到了"}，别忘记记录。`,
@@ -5668,10 +6018,10 @@ function buildReminderPlans(
   if (holidayReminderEnabled) {
     for (const holiday of holidays) {
       if (holiday.deleted_at || !holiday.reminder_enabled) continue;
-      for (const occurrence of upcomingHolidayOccurrences(holiday, 2, new Date(now))) {
+      for (const occurrence of upcomingHolidayOccurrences(holiday, 1, new Date(now))) {
         const at = reminderDateOnDay(occurrence.date, holiday.reminder_time || "10:00");
         if (at.getTime() <= now) continue;
-        plans.push({
+        recurringPlans.push({
           id: reminderNotificationId(`${holiday.id}:${occurrence.dateKey}`, "holiday"),
           title: `节日提醒：${holiday.name}`,
           body: `今天是${holiday.name}（${holidayOccurrenceDateLabel(occurrence)}）。`,
@@ -5698,7 +6048,7 @@ function buildReminderPlans(
       const titles = agendaEvents.map((event) => event.title);
       const preview = titles.slice(0, 4).join("、");
       const more = titles.length > 4 ? ` 等 ${titles.length} 个` : "";
-      plans.push({
+      priorityPlans.push({
         id: 900001 + offset,
         title: `${offset === 0 ? "今日" : `${day.getMonth() + 1}月${day.getDate()}日`}任务提醒：${agendaEvents.length} 个事件`,
         body: `${preview}${more}`,
@@ -5717,7 +6067,7 @@ function buildReminderPlans(
 
     const targetAt = resolveEventReminderDate(event);
     if (targetAt && targetAt.getTime() > now) {
-      plans.push({
+      priorityPlans.push({
         id: reminderNotificationId(event.id, "eventReminder"),
         title: `事件提醒：${event.title}`,
         body: event.reminder_at
@@ -5734,7 +6084,7 @@ function buildReminderPlans(
     if (overdueRule.enabled) {
       const firstOverdueAt = reminderDateAfterDeadline(deadline, overdueRule.days, overdueRule.time);
       const nextOverdueAt = nextDailyReminderDate(firstOverdueAt, overdueRule.time, now);
-      plans.push({
+      priorityPlans.push({
         id: reminderNotificationId(event.id, "overdueDaily"),
         title: `逾期提醒：${event.title}`,
         body: `事件已逾期，请完成或删除。截止时间 ${formatDateTime(event.deadline_at)}`,
@@ -5747,7 +6097,13 @@ function buildReminderPlans(
     }
   }
 
-  return plans.sort((left, right) => left.at.getTime() - right.at.getTime()).slice(0, 64);
+  priorityPlans.sort((left, right) => left.at.getTime() - right.at.getTime());
+  recurringPlans.sort((left, right) => left.at.getTime() - right.at.getTime());
+  const remainingSlots = Math.max(0, 64 - Math.min(priorityPlans.length, 48));
+  return [
+    ...priorityPlans.slice(0, 48),
+    ...recurringPlans.slice(0, remainingSlots),
+  ].sort((left, right) => left.at.getTime() - right.at.getTime());
 }
 
 function buildReminderExtra(titles: string[], extra: Record<string, string | boolean>) {
@@ -5821,16 +6177,9 @@ function eventNeedsAction(event: EventItem) {
 }
 
 function eventOccursOnDay(event: EventItem, day: Date) {
-  const start = new Date(event.start_at ?? event.issued_at);
   const deadline = new Date(event.deadline_at);
-  if (!isValidDate(start) || !isValidDate(deadline)) return false;
-  const dayStart = new Date(day);
-  dayStart.setHours(0, 0, 0, 0);
-  const dayEnd = new Date(dayStart);
-  dayEnd.setDate(dayEnd.getDate() + 1);
-  const eventStart = new Date(Math.min(start.getTime(), deadline.getTime()));
-  const eventEnd = new Date(Math.max(start.getTime(), deadline.getTime()));
-  return eventStart < dayEnd && eventEnd >= dayStart;
+  if (!isValidDate(deadline)) return false;
+  return isSameDay(deadline, day);
 }
 
 function getStatEvents(events: EventItem[], kind: "pending" | "overdue" | "dueSoon") {
@@ -5849,19 +6198,14 @@ function getStatEvents(events: EventItem[], kind: "pending" | "overdue" | "dueSo
 function buildLocalStats(events: EventItem[]): Stats {
   const now = new Date();
   const actionable = (event: EventItem) => !["done", "archived", "trashed"].includes(event.status);
-  const dateKey = (date: Date) => new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Shanghai",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(date);
-  const todayKey = dateKey(now);
+  const localDayKey = (date: Date) => dateKey(date);
+  const todayKey = localDayKey(now);
   return {
-    total: events.length,
+    total: events.filter((event) => event.status !== "trashed").length,
     pending: events.filter((event) => event.status === "pending" || event.status === "in_progress").length,
     done: events.filter((event) => event.status === "done" || event.status === "archived").length,
     overdue: events.filter((event) => actionable(event) && new Date(event.deadline_at).getTime() < now.getTime()).length,
-    due_today: events.filter((event) => actionable(event) && dateKey(new Date(event.deadline_at)) === todayKey).length,
+    due_today: events.filter((event) => actionable(event) && localDayKey(new Date(event.deadline_at)) === todayKey).length,
     due_soon: events.filter((event) => {
       const remaining = new Date(event.deadline_at).getTime() - now.getTime();
       return actionable(event) && remaining >= 0 && remaining <= 3 * 24 * 60 * 60 * 1000;
@@ -5919,14 +6263,22 @@ function formatTagName(tag: Tag, tagMap: Map<string, Tag>) {
 }
 
 function compareEvents(left: EventItem, right: EventItem, sortMode: EventSortMode) {
-  if (sortMode === "deadline" || sortMode === "remaining") {
-    return eventTime(left.deadline_at) - eventTime(right.deadline_at);
-  }
   if (sortMode === "created") {
     return eventTime(right.created_at) - eventTime(left.created_at);
   }
-  const urgency = right.urgency_score - left.urgency_score;
-  return urgency || eventTime(left.deadline_at) - eventTime(right.deadline_at);
+  const leftDone = left.status === "done" || left.status === "archived";
+  const rightDone = right.status === "done" || right.status === "archived";
+  if (leftDone !== rightDone) return leftDone ? 1 : -1;
+  if (sortMode === "urgency") {
+    const priorityRank: Record<EventItem["priority"], number> = { urgent: 4, high: 3, normal: 2, low: 1 };
+    const leftOverdue = isEventOverdue(left) ? 1 : 0;
+    const rightOverdue = isEventOverdue(right) ? 1 : 0;
+    if (leftOverdue !== rightOverdue) return rightOverdue - leftOverdue;
+    const priorityDiff = (priorityRank[right.priority] ?? 2) - (priorityRank[left.priority] ?? 2);
+    if (priorityDiff !== 0) return priorityDiff;
+    return eventTime(left.deadline_at) - eventTime(right.deadline_at);
+  }
+  return eventTime(left.deadline_at) - eventTime(right.deadline_at);
 }
 
 function eventTime(value: string | null) {
@@ -6208,13 +6560,7 @@ function formatTime(value: string | null) {
 }
 
 function formatDateRange(event: EventItem) {
-  const start = event.start_at ?? event.issued_at;
-  const startDate = new Date(start);
-  const deadlineDate = new Date(event.deadline_at);
-  if (isValidDate(startDate) && isValidDate(deadlineDate) && isSameDay(startDate, deadlineDate)) {
-    return `${formatTime(start)}-${formatTime(event.deadline_at)}`;
-  }
-  return `${formatDateTime(start)} 至 ${formatDateTime(event.deadline_at)}`;
+  return formatDateTime(event.deadline_at);
 }
 
 function formatTimelineDay(value: Date) {
@@ -6233,7 +6579,7 @@ function formatAgendaDate(value: Date) {
 }
 
 function formatRemaining(event: EventItem) {
-  if (event.status === "done") return "已完成";
+  if (event.status === "done" || event.status === "archived") return "已完成";
   const seconds = remainingSeconds(event);
   const abs = Math.abs(seconds);
   const days = Math.floor(abs / 86400);
@@ -6259,7 +6605,7 @@ function remainingSeconds(event: EventItem) {
 }
 
 function isEventOverdue(event: EventItem) {
-  return event.status !== "done" && event.status !== "trashed" && remainingSeconds(event) < 0;
+  return eventNeedsAction(event) && remainingSeconds(event) < 0;
 }
 
 function buildCalendarDays(anchorDate: Date) {
@@ -6344,10 +6690,29 @@ function buildTimelineRange(events: EventItem[]) {
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   const start = new Date(today);
-  start.setDate(today.getDate() - 62);
+  start.setDate(today.getDate() - 30);
+  const end = new Date(today);
+  end.setDate(today.getDate() + 93);
+  const maxEnd = new Date(today);
+  maxEnd.setDate(today.getDate() + 365);
+  const minStart = new Date(today);
+  minStart.setDate(today.getDate() - 180);
+
+  for (const event of events) {
+    const deadline = new Date(event.deadline_at);
+    if (!isValidDate(deadline)) continue;
+    deadline.setHours(0, 0, 0, 0);
+    if (deadline < start && deadline >= minStart) {
+      start.setTime(deadline.getTime() - 3 * 86400000);
+    }
+    if (deadline > end && deadline <= maxEnd) {
+      end.setTime(deadline.getTime() + 7 * 86400000);
+    }
+  }
+
   const days: Date[] = [];
   const cursor = new Date(start);
-  while (days.length < 156) {
+  while (cursor <= end && days.length < 560) {
     days.push(new Date(cursor));
     cursor.setDate(cursor.getDate() + 1);
   }
@@ -6356,20 +6721,15 @@ function buildTimelineRange(events: EventItem[]) {
 }
 
 function eventPosition(event: EventItem, start: Date, totalDays: number) {
-  const issued = new Date(event.start_at ?? event.issued_at);
   const deadline = new Date(event.deadline_at);
-  if (!isValidDate(issued) || !isValidDate(deadline)) return null;
-  issued.setHours(0, 0, 0, 0);
+  if (!isValidDate(deadline)) return null;
   deadline.setHours(0, 0, 0, 0);
-  const rawStartIndex = Math.floor((issued.getTime() - start.getTime()) / 86400000);
-  const rawEndIndex = Math.floor((deadline.getTime() - start.getTime()) / 86400000) + 1;
-  if (rawEndIndex <= 0) {
+  const deadlineIndex = Math.floor((deadline.getTime() - start.getTime()) / 86400000);
+  if (deadlineIndex < 0) {
     return event.status === "pending" || event.status === "in_progress" ? { start: 0, span: 1 } : null;
   }
-  if (rawStartIndex >= totalDays) return null;
-  const startIndex = Math.max(0, rawStartIndex);
-  const endIndex = Math.min(totalDays, Math.max(startIndex + 1, rawEndIndex));
-  return { start: startIndex, span: Math.max(1, endIndex - startIndex) };
+  if (deadlineIndex >= totalDays) return null;
+  return { start: deadlineIndex, span: 1 };
 }
 
 function toLocalInput(value: string) {

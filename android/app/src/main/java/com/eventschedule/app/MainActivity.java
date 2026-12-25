@@ -20,6 +20,7 @@ public class MainActivity extends BridgeActivity {
     private static final Object PENDING_ACTION_LOCK = new Object();
     private static String pendingActionDetail;
     private String pendingNotificationAction;
+    private String pendingWidgetEventId;
     private BroadcastReceiver alarmStoppedReceiver;
 
     @Override
@@ -58,12 +59,14 @@ public class MainActivity extends BridgeActivity {
             public void onReceive(Context context, Intent intent) {
                 if (!AlarmDismissReceiver.ACTION_STOP_ALARM_EFFECTS.equals(intent.getAction())) return;
                 if (getBridge() == null || getBridge().getWebView() == null) return;
+                int alarmId = intent.getIntExtra(SystemAlarmReceiver.EXTRA_ID, 0);
+                boolean stopAll = intent.getBooleanExtra(AlarmDismissReceiver.EXTRA_STOP_ALL, false);
+                boolean isTestAlarm = alarmId == AlarmDismissReceiver.TEST_ALARM_ID;
+                String js = "window.dispatchEvent(new CustomEvent('event-schedule-alarm-stopped',{detail:{alarmId:"
+                    + alarmId + ",isTestAlarm:" + isTestAlarm + ",stopAll:" + stopAll + "}}));";
                 getBridge().getWebView().post(() -> {
                     if (getBridge() == null || getBridge().getWebView() == null) return;
-                    getBridge().getWebView().evaluateJavascript(
-                        "window.dispatchEvent(new CustomEvent('event-schedule-alarm-stopped'));",
-                        null
-                    );
+                    getBridge().getWebView().evaluateJavascript(js, null);
                 });
             }
         };
@@ -91,7 +94,8 @@ public class MainActivity extends BridgeActivity {
             || ACTION_WIDGET_CREATE_EVENT.equals(action)
             || ACTION_WIDGET_AI_CREATE.equals(action)) {
             pendingNotificationAction = action;
-            setPendingActionDetail(detailForAction(action));
+            pendingWidgetEventId = intent.getStringExtra("widgetEventId");
+            setPendingActionDetail(detailForAction(action, pendingWidgetEventId));
         }
     }
 
@@ -100,8 +104,10 @@ public class MainActivity extends BridgeActivity {
         WebView webView = getBridge().getWebView();
         if (webView == null) return;
         String action = pendingNotificationAction;
+        String eventId = pendingWidgetEventId;
         pendingNotificationAction = null;
-        String detail = detailForAction(action);
+        pendingWidgetEventId = null;
+        String detail = detailForAction(action, eventId);
         setPendingActionDetail(detail);
         String script = "(function(){var d=" + detail + ";"
             + "window.__eventSchedulePendingAction=d;"
@@ -130,7 +136,7 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
-    private static String detailForAction(String action) {
+    private static String detailForAction(String action, String eventId) {
         if (ACTION_OPEN_NOTES.equals(action)) {
             return "{\"openView\":\"notes\"}";
         }
@@ -141,7 +147,11 @@ public class MainActivity extends BridgeActivity {
             return "{\"openView\":\"events\",\"openCreateEvent\":true}";
         }
         if (ACTION_WIDGET_AI_CREATE.equals(action)) {
-            return "{\"openView\":\"events\",\"openAssistant\":true,\"assistantPrompt\":\"帮我创建一个事件\",\"assistantAutoSend\":false}";
+            return "{\"openView\":\"butler\"}";
+        }
+        if (eventId != null && !eventId.isEmpty()) {
+            String safeId = eventId.replace("\\", "\\\\").replace("\"", "\\\"");
+            return "{\"openView\":\"events\",\"openEventId\":\"" + safeId + "\"}";
         }
         return "{\"openView\":\"events\"}";
     }

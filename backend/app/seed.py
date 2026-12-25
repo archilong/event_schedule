@@ -107,7 +107,7 @@ def ensure_builtin_holidays(session: Session, user: User) -> int:
             day=day,
             is_leap_month=False,
             builtin_key=key,
-            reminder_enabled=bool(user.holiday_reminder_enabled),
+            reminder_enabled=False if key.startswith("solar-term-") else bool(user.holiday_reminder_enabled),
             reminder_time="10:00",
             show_on_calendar=bool(user.holiday_calendar_enabled),
             notes="",

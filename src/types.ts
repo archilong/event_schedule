@@ -111,6 +111,7 @@ export interface ButlerMessage {
   files: ButlerGeneratedFile[];
   attachments?: ButlerAttachment[];
   created_events?: EventItem[];
+  updated_events?: EventItem[];
   created_birthdays?: BirthdayItem[];
   created_notes?: NoteItem[];
   updated_notes?: NoteItem[];
@@ -142,6 +143,7 @@ export interface ButlerChatResponse {
   warnings: string[];
   referenced_event_count: number;
   created_events?: EventItem[];
+  updated_events?: EventItem[];
   created_birthdays?: BirthdayItem[];
   created_notes?: NoteItem[];
   updated_notes?: NoteItem[];

@@ -114,6 +114,7 @@ function SwipeActionCard({
   onOpenChange,
   onEdit,
   onDelete,
+  deleteLabel = "删除",
   onMove,
   onView,
   className,
@@ -124,6 +125,7 @@ function SwipeActionCard({
   onOpenChange: (id: string | null) => void;
   onEdit: () => void;
   onDelete: () => void;
+  deleteLabel?: string;
   onMove?: () => void;
   onView: () => void;
   className: string;
@@ -207,7 +209,7 @@ function SwipeActionCard({
       <div className={`swipe-action-buttons${onMove ? " has-move" : ""}`} aria-hidden={!open}>
         {onMove && <button type="button" className="swipe-move-button" disabled={!open} onClick={() => { onOpenChange(null); onMove(); }}>移动</button>}
         <button type="button" className="swipe-edit-button" disabled={!open} onClick={() => { onOpenChange(null); onEdit(); }}>编辑</button>
-        <button type="button" className="swipe-delete-button" disabled={!open} onClick={() => { onOpenChange(null); onDelete(); }}>删除</button>
+        <button type="button" className="swipe-delete-button" disabled={!open} onClick={() => { onOpenChange(null); onDelete(); }}>{deleteLabel}</button>
       </div>
       <div
         className={`swipe-action-content ${className}`}
@@ -264,6 +266,8 @@ interface NotesModuleProps {
   backEventName?: string;
   initialNoteId?: string | null;
   initialMode?: "notes" | "knowledge" | "birthdays" | "anniversaries" | "holidays";
+  initialModeRequest?: { id: number; mode: "notes" | "birthdays" | "anniversaries" | "holidays" } | null;
+  onInitialModeHandled?: (id: number) => void;
   knowledgeOnly?: boolean;
   aiBridgeRef?: MutableRefObject<NotesPageAiBridge | null>;
   aiBusy?: boolean;
@@ -318,6 +322,8 @@ export function NotesModule({
   backEventName,
   initialNoteId = null,
   initialMode = "notes",
+  initialModeRequest = null,
+  onInitialModeHandled,
   knowledgeOnly = false,
   aiBridgeRef,
   aiBusy = false,
@@ -1394,6 +1400,42 @@ export function NotesModule({
     })();
   }, [refreshToken]);
 
+  useEffect(() => {
+    if (!initialModeRequest || knowledgeOnly) return;
+    setEditorOpen(false);
+    setMode(initialModeRequest.mode);
+    onInitialModeHandled?.(initialModeRequest.id);
+  }, [initialModeRequest, knowledgeOnly, onInitialModeHandled]);
+
+  useEffect(() => {
+    if (!editorOpen || !dirty || !selectedId || aiBusy) return undefined;
+    const timer = window.setTimeout(() => {
+      if (dirtyRef.current && !savingRef.current) {
+        void saveCurrent(true);
+      }
+    }, 1800);
+    return () => window.clearTimeout(timer);
+  }, [aiBusy, contentHtml, dirty, editorGroupId, editorOpen, knowledgeEnabled, pinned, selectedId, tagsText, title]);
+
+  useEffect(() => {
+    const flushPending = () => {
+      if (document.visibilityState === "hidden" && dirtyRef.current && !savingRef.current) {
+        void saveCurrent(true);
+      }
+    };
+    const handlePageHide = () => {
+      if (dirtyRef.current && !savingRef.current) {
+        void saveCurrent(true);
+      }
+    };
+    document.addEventListener("visibilitychange", flushPending);
+    window.addEventListener("pagehide", handlePageHide);
+    return () => {
+      document.removeEventListener("visibilitychange", flushPending);
+      window.removeEventListener("pagehide", handlePageHide);
+    };
+  }, []);
+
   useEffect(() => () => {
     void (async () => {
       while (savingRef.current) {
@@ -1524,6 +1566,42 @@ export function NotesModule({
     if (historyTimerRef.current !== null) window.clearTimeout(historyTimerRef.current);
     historyTimerRef.current = window.setTimeout(pushHistorySnapshot, 450);
   }, [pushHistorySnapshot]);
+
+  useEffect(() => {
+    if (!initialModeRequest || knowledgeOnly) return;
+    setEditorOpen(false);
+    setMode(initialModeRequest.mode);
+    onInitialModeHandled?.(initialModeRequest.id);
+  }, [initialModeRequest, knowledgeOnly, onInitialModeHandled]);
+
+  useEffect(() => {
+    if (!editorOpen || !dirty || !selectedId || aiBusy) return undefined;
+    const timer = window.setTimeout(() => {
+      if (dirtyRef.current && !savingRef.current) {
+        void saveCurrent(true);
+      }
+    }, 1800);
+    return () => window.clearTimeout(timer);
+  }, [aiBusy, contentHtml, dirty, editorGroupId, editorOpen, knowledgeEnabled, pinned, selectedId, tagsText, title]);
+
+  useEffect(() => {
+    const flushPending = () => {
+      if (document.visibilityState === "hidden" && dirtyRef.current && !savingRef.current) {
+        void saveCurrent(true);
+      }
+    };
+    const handlePageHide = () => {
+      if (dirtyRef.current && !savingRef.current) {
+        void saveCurrent(true);
+      }
+    };
+    document.addEventListener("visibilitychange", flushPending);
+    window.addEventListener("pagehide", handlePageHide);
+    return () => {
+      document.removeEventListener("visibilitychange", flushPending);
+      window.removeEventListener("pagehide", handlePageHide);
+    };
+  }, []);
 
   useEffect(() => () => {
     if (historyTimerRef.current !== null) window.clearTimeout(historyTimerRef.current);
@@ -1722,16 +1800,17 @@ export function NotesModule({
   const saveAndReturn = async () => {
     const saved = await saveCurrent(false);
     if (!saved) return;
-    setEditorOpen(false);
-    setMode(editorReturnModeRef.current);
+    showMessage("已保存");
   };
 
   const createNewNote = async () => {
     if (dirty) await saveCurrent(true);
     try {
+      const targetGroupId = selectedGroupId && selectedGroupId !== "ungrouped" ? selectedGroupId : null;
       const created = await api.createNote({
         title: "未命名笔记",
         content_html: "<p><br></p>",
+        group_id: targetGroupId,
         knowledge_enabled: true,
       });
       setNotes((current) => [created, ...current]);
@@ -1757,6 +1836,8 @@ export function NotesModule({
         await api.deleteNote(selectedId);
         const remaining = notes.filter((note) => note.id !== selectedId);
         setNotes(remaining);
+        setEditorOpen(false);
+        setMode(editorReturnModeRef.current);
         applyNoteToEditor(remaining[0] ?? null);
         onNotesChanged?.();
         showMessage("笔记已删除");
@@ -2675,8 +2756,20 @@ export function NotesModule({
       ) : (
         <>
       <div className="notes-topbar">
-        {knowledgeOnly ? (
-          <div className="notes-page-title"><BookOpen size={18} /> 知识库</div>
+        {knowledgeOnly || mode === "knowledge" ? (
+          <div className="notes-page-title">
+            {!knowledgeOnly && (
+              <button
+                type="button"
+                className="note-editor-back"
+                onClick={() => switchMode("notes")}
+                aria-label="返回记录"
+              >
+                <ArrowLeft size={18} />
+              </button>
+            )}
+            <BookOpen size={18} /> 知识库
+          </div>
         ) : (
           <div className="notes-mode-switch" role="tablist" aria-label="记录、生日、纪念日与节日">
             <button className={mode === "notes" ? "active" : ""} onClick={() => switchMode("notes")}>
@@ -2696,11 +2789,11 @@ export function NotesModule({
         <div className="notes-top-actions">
           {message && <span className="notes-message">{message}</span>}
           <button className="notes-ai-button" onClick={() => askAi()}>
-            <Sparkles size={16} /> AI
+            <Sparkles size={16} /> <span>AI</span>
           </button>
           <button
             className="notes-new-button"
-            hidden={knowledgeOnly}
+            hidden={knowledgeOnly || mode === "knowledge"}
             onClick={() => {
               if (mode === "birthdays") {
                 openCreateBirthday();
@@ -2713,7 +2806,7 @@ export function NotesModule({
               }
             }}
           >
-            <FilePlus2 size={16} /> {mode === "birthdays" ? "新建生日" : mode === "anniversaries" ? "新建纪念日" : mode === "holidays" ? "新建节日" : "新建记录"}
+            <FilePlus2 size={16} /> <span>{mode === "birthdays" ? "新建生日" : mode === "anniversaries" ? "新建纪念日" : mode === "holidays" ? "新建节日" : "新建记录"}</span>
           </button>
         </div>
       </div>
@@ -2796,7 +2889,17 @@ export function NotesModule({
               ) : visibleNotes.length === 0 ? (
                 <div className="notes-empty">
                   <FileText size={24} />
-                  <span>{searchQuery ? "没有匹配的记录" : "还没有记录，点击右上角新建"}</span>
+                  <span>{searchQuery ? "当前分组没有匹配的记录" : "还没有记录，点击右上角新建"}</span>
+                  {searchQuery && selectedGroupId !== null && (
+                    <button
+                      type="button"
+                      className="apple-pill-button"
+                      style={{ marginTop: 8 }}
+                      onClick={() => setSelectedGroupId(null)}
+                    >
+                      在全部分组中搜索
+                    </button>
+                  )}
                 </div>
               ) : visibleNotes.map((note) => (
                 <SwipeActionCard
@@ -2848,16 +2951,6 @@ export function NotesModule({
         </div>
       ) : mode === "knowledge" ? (
         <div className="knowledge-panel knowledge-panel-standalone">
-          {!knowledgeOnly && (
-            <button
-              type="button"
-              className="knowledge-back-button"
-              onClick={() => switchMode("notes")}
-            >
-              <ArrowLeft size={16} />
-              <span>返回记录</span>
-            </button>
-          )}
           <div className="knowledge-stats">
             <div><strong>{knowledgeOverview?.note_count ?? 0}</strong><span>已收录笔记</span></div>
             <div><strong>{knowledgeOverview?.chunk_count ?? 0}</strong><span>知识块</span></div>
@@ -3020,7 +3113,13 @@ export function NotesModule({
                       <strong>{item.name}</strong>
                       <span>{birthdayDateLabel(item)}</span>
                     </div>
-                    <p>{days === 0 ? "今天生日" : days === 1 ? "明天生日" : days !== null ? `${days} 天后` : "日期待确认"}{item.birth_year ? ` · ${new Date().getFullYear() - item.birth_year} 岁` : ""} · {item.reminder_enabled ? item.reminder_time : "不提醒"}{item.notes ? ` · ${item.notes}` : ""}</p>
+                    <p>
+                      {days === 0 ? "今天生日" : days === 1 ? "明天生日" : days !== null ? `${days} 天后` : "日期待确认"}
+                      {item.birth_year && new Date().getFullYear() >= item.birth_year ? ` · ${new Date().getFullYear() - item.birth_year} 岁` : ""}
+                      {" · "}
+                      {item.reminder_enabled ? item.reminder_time : "不提醒"}
+                      {item.notes ? ` · ${item.notes}` : ""}
+                    </p>
                   </div>
                 </SwipeActionCard>
               );
@@ -3064,7 +3163,13 @@ export function NotesModule({
                       <strong>{item.name}</strong>
                       <span>{anniversaryDateLabel(item)}</span>
                     </div>
-                    <p>{elapsedDays !== null ? `已经${item.name}了${elapsedDays}天` : days === 0 ? "就是今天" : days === 1 ? "明天" : days !== null ? `${days} 天后` : "日期待确认"} · {item.reminder_enabled ? item.reminder_time : "不提醒"}{item.notes ? ` · ${item.notes}` : ""}</p>
+                    <p>
+                      {days === 0 ? "就是今天" : days === 1 ? "明天" : days !== null ? `${days} 天后` : "日期待确认"}
+                      {elapsedDays !== null ? ` · 已过 ${elapsedDays} 天` : ""}
+                      {" · "}
+                      {item.reminder_enabled ? item.reminder_time : "不提醒"}
+                      {item.notes ? ` · ${item.notes}` : ""}
+                    </p>
                   </div>
                 </SwipeActionCard>
               );
@@ -3167,6 +3272,7 @@ export function NotesModule({
                       onOpenChange={setOpenSwipeId}
                       onEdit={() => editHoliday(item)}
                       onDelete={() => { setOpenSwipeId(null); void archiveHoliday(item); }}
+                      deleteLabel="归档"
                       onView={() => setHolidayDetail(item)}
                       className="birthday-item holiday-item"
                     >
@@ -3180,23 +3286,27 @@ export function NotesModule({
                       </div>
                       <div className="holiday-item-toggles">
                         <label
-                          className="holiday-mini-toggle"
+                          className={`holiday-mini-toggle${!holidayReminderEnabled ? " is-muted" : ""}`}
+                          title={holidayReminderEnabled ? "单独控制此节日提醒" : "需先开启上方「节日提醒」总开关"}
                           onClick={(event) => event.stopPropagation()}
                         >
                           <input
                             type="checkbox"
                             checked={item.reminder_enabled}
+                            disabled={!holidayReminderEnabled}
                             onChange={(event) => void updateHolidayFlags(item, { reminder_enabled: event.target.checked })}
                           />
                           <span>提醒</span>
                         </label>
                         <label
-                          className="holiday-mini-toggle"
+                          className={`holiday-mini-toggle${!holidayCalendarEnabled ? " is-muted" : ""}`}
+                          title={holidayCalendarEnabled ? "单独控制是否在日历显示" : "需先开启上方「在日历显示」总开关"}
                           onClick={(event) => event.stopPropagation()}
                         >
                           <input
                             type="checkbox"
                             checked={item.show_on_calendar}
+                            disabled={!holidayCalendarEnabled}
                             onChange={(event) => void updateHolidayFlags(item, { show_on_calendar: event.target.checked })}
                           />
                           <span>日历</span>
@@ -3277,6 +3387,7 @@ export function NotesModule({
                     month={birthdayMonth}
                     day={birthdayDay}
                     yearLabel="出生年份"
+                    maxYear={new Date().getFullYear()}
                     onChange={(next) => {
                       setBirthdayYear(next.year ? String(next.year) : "");
                       setBirthdayMonth(next.month);
@@ -3576,6 +3687,17 @@ export function NotesModule({
               {birthdayDetail.notes && <p className="card-detail-text">{birthdayDetail.notes}</p>}
             </div>
             <div className="app-dialog-actions">
+              <button
+                type="button"
+                className="app-dialog-secondary danger"
+                onClick={() => {
+                  const item = birthdayDetail;
+                  setBirthdayDetail(null);
+                  void removeBirthday(item);
+                }}
+              >
+                删除
+              </button>
               <button type="button" className="app-dialog-secondary" onClick={() => setBirthdayDetail(null)}>关闭</button>
               <button type="button" className="app-dialog-primary" onClick={() => { const item = birthdayDetail; setBirthdayDetail(null); editBirthday(item); }}>编辑</button>
             </div>
@@ -3591,7 +3713,7 @@ export function NotesModule({
               <div>
                 <span className="birthday-kicker anniversary-kicker"><Heart size={15} /> 纪念日</span>
                 <h2>{anniversaryDetail.name}</h2>
-                <p>{anniversaryDateLabel(anniversaryDetail)}{anniversaryElapsedDays(anniversaryDetail) !== null ? ` · 已经${anniversaryDetail.name}了${anniversaryElapsedDays(anniversaryDetail)}天` : ""}</p>
+                <p>{anniversaryDateLabel(anniversaryDetail)}{anniversaryElapsedDays(anniversaryDetail) !== null ? ` · 已过 ${anniversaryElapsedDays(anniversaryDetail)} 天` : ""}</p>
               </div>
               <button type="button" className="app-dialog-close" aria-label="关闭" onClick={() => setAnniversaryDetail(null)}><X size={18} /></button>
             </div>
@@ -3600,6 +3722,17 @@ export function NotesModule({
               {anniversaryDetail.notes && <p className="card-detail-text">{anniversaryDetail.notes}</p>}
             </div>
             <div className="app-dialog-actions">
+              <button
+                type="button"
+                className="app-dialog-secondary danger"
+                onClick={() => {
+                  const item = anniversaryDetail;
+                  setAnniversaryDetail(null);
+                  void removeAnniversary(item);
+                }}
+              >
+                删除
+              </button>
               <button type="button" className="app-dialog-secondary" onClick={() => setAnniversaryDetail(null)}>关闭</button>
               <button type="button" className="app-dialog-primary" onClick={() => { const item = anniversaryDetail; setAnniversaryDetail(null); editAnniversary(item); }}>编辑</button>
             </div>
@@ -3626,6 +3759,17 @@ export function NotesModule({
               {holidayDetail.notes && <p className="card-detail-text">{holidayDetail.notes}</p>}
             </div>
             <div className="app-dialog-actions">
+              <button
+                type="button"
+                className="app-dialog-secondary danger"
+                onClick={() => {
+                  const item = holidayDetail;
+                  setHolidayDetail(null);
+                  void archiveHoliday(item);
+                }}
+              >
+                归档
+              </button>
               <button type="button" className="app-dialog-secondary" onClick={() => setHolidayDetail(null)}>关闭</button>
               <button type="button" className="app-dialog-primary" onClick={() => { const item = holidayDetail; setHolidayDetail(null); editHoliday(item); }}>编辑</button>
             </div>

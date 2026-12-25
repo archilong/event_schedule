@@ -143,7 +143,8 @@ public final class PersistentStatusNotification {
 
                     String time = item.optString("time", "");
                     boolean completed = item.optBoolean("completed", false);
-                    String state = completed ? "已完成" : "待处理";
+                    boolean overdue = item.optBoolean("overdue", false);
+                    String state = completed ? "已完成" : (overdue ? "已逾期" : "待处理");
                     String detail = time.isEmpty() ? state : time + " · " + state;
 
                     NotificationCompat.Builder child = new NotificationCompat.Builder(context, CHANNEL_ID)

@@ -1135,9 +1135,10 @@ def create_ephemeral_page_task(
     allowed_event_ids: set[str] = set()
     note_revision = ""
 
+    if skill.id == "note.editor.v1" and not normalized_resource_id:
+        skill = resolve_page_skill("notes", "knowledge")
+
     if skill.id == "note.editor.v1":
-        if not normalized_resource_id:
-            raise PageAssistantError("请先打开一篇笔记，再唤起页面助手。")
         note = session.get(Note, normalized_resource_id)
         if not note or note.user_id != user_id or note.deleted_at:
             raise PageAssistantError("当前笔记不存在或不属于当前账户。")
@@ -1776,7 +1777,7 @@ class PageToolbox:
         deadline_at = _parse_datetime(args.get("deadline_at"), self._timezone)
         if deadline_at is None:
             raise PageAssistantToolError("事件截止时间不能为空。")
-        start_at = _parse_datetime(args.get("start_at"), self._timezone) or utc_now()
+        start_at = _parse_datetime(args.get("start_at"), self._timezone) or deadline_at
         priority_text = _safe_text(args.get("priority"), 20) or "normal"
         try:
             priority = Priority(priority_text)
@@ -2023,9 +2024,9 @@ class PageToolbox:
         if "is_leap_month" in args:
             item.is_leap_month = bool(args.get("is_leap_month")) if item.calendar_type == "lunar" else False
             changed.append("闰月")
-        if "anniversary_day" in args or "anniversary_month" in args or "calendar_type" in args:
+        if "birth_day" in args or "birth_month" in args or "calendar_type" in args:
             max_day = 30 if item.calendar_type == "lunar" else 31
-            item.anniversary_day = min(item.anniversary_day, max_day)
+            item.birth_day = min(item.birth_day, max_day)
         if "reminder_enabled" in args:
             item.reminder_enabled = bool(args.get("reminder_enabled"))
             changed.append("提醒")

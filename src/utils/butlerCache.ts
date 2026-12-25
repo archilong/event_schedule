@@ -383,6 +383,7 @@ export function areButlerMessagesEqual(
       || !areFilesEqual(a.files, b.files)
       || !areAttachmentsEqual(a.attachments, b.attachments)
       || !areCreatedEventsEqual(a.created_events, b.created_events)
+      || !areCreatedEventsEqual(a.updated_events, b.updated_events)
       || !areCreatedBirthdaysEqual(a.created_birthdays, b.created_birthdays)
       || !areStringListsEqual(a.warnings, b.warnings)
       || (a.turn_id ?? null) !== (b.turn_id ?? null)

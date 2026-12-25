@@ -3,7 +3,8 @@ import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { WheelColumn, type WheelColumnOption } from "./WheelDatePicker";
 
-const APP_BACK_EVENT_NAME = "event-schedule-app-back";
+const APP_BACK_EVENT_NAME = "event-schedule-back";
+const WEEKDAY_NAMES = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 
 type DateTimeParts = {
   year: number;
@@ -90,12 +91,14 @@ export function AppleDateTimePicker({
   const [draft, setDraft] = useState<DateTimeParts>(() => parseParts(value, fallbackValue));
 
   const currentYear = new Date().getFullYear();
+  const minYear = Math.min(currentYear - 10, draft.year);
+  const maxYear = Math.max(currentYear + 15, draft.year);
   const yearOptions = useMemo<WheelColumnOption[]>(
-    () => Array.from({ length: currentYear + 20 - 1900 + 1 }, (_, index) => {
-      const year = 1900 + index;
+    () => Array.from({ length: maxYear - minYear + 1 }, (_, index) => {
+      const year = minYear + index;
       return { value: year, label: String(year) };
     }),
-    [currentYear],
+    [maxYear, minYear],
   );
   const monthOptions = useMemo<WheelColumnOption[]>(
     () => Array.from({ length: 12 }, (_, index) => ({
@@ -106,11 +109,15 @@ export function AppleDateTimePicker({
   );
   const maxDay = daysInMonth(draft.year, draft.month);
   const dayOptions = useMemo<WheelColumnOption[]>(
-    () => Array.from({ length: maxDay }, (_, index) => ({
-      value: index + 1,
-      label: `${index + 1}日`,
-    })),
-    [maxDay],
+    () => Array.from({ length: maxDay }, (_, index) => {
+      const dayNum = index + 1;
+      const weekday = WEEKDAY_NAMES[new Date(draft.year, draft.month - 1, dayNum).getDay()];
+      return {
+        value: dayNum,
+        label: `${dayNum}日 ${weekday}`,
+      };
+    }),
+    [draft.month, draft.year, maxDay],
   );
   const hourOptions = useMemo<WheelColumnOption[]>(
     () => Array.from({ length: 24 }, (_, index) => ({
@@ -231,30 +238,39 @@ export function AppleDateTimePicker({
             <div className="apple-sheet-handle" aria-hidden="true" />
             <div className="apple-sheet-header">
               <h3>{title}</h3>
-              <button
-                type="button"
-                className="apple-sheet-close"
-                aria-label="关闭日期时间选择"
-                onClick={() => setOpen(false)}
-              >
-                <X size={18} />
-              </button>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <button
+                  type="button"
+                  className="apple-nav-text-btn"
+                  onClick={() => setDraft(toParts(new Date()))}
+                >
+                  回到现在
+                </button>
+                <button
+                  type="button"
+                  className="apple-sheet-close"
+                  aria-label="关闭日期时间选择"
+                  onClick={() => setOpen(false)}
+                >
+                  <X size={18} />
+                </button>
+              </div>
             </div>
             <div className="apple-datetime-body">
               <div className="wheel-datetime-picker">
                 <div className="wheel-datetime-labels" aria-hidden="true">
-                  <span style={{ width: "24%" }}>年</span>
-                  <span style={{ width: "19%" }}>月</span>
-                  <span style={{ width: "19%" }}>日</span>
-                  <span style={{ width: "19%" }}>时</span>
-                  <span style={{ width: "19%" }}>分</span>
+                  <span style={{ width: "21%" }}>年</span>
+                  <span style={{ width: "16%" }}>月</span>
+                  <span style={{ width: "29%" }}>日</span>
+                  <span style={{ width: "17%" }}>时</span>
+                  <span style={{ width: "17%" }}>分</span>
                 </div>
                 <div className="wheel-datetime-columns">
-                  <WheelColumn label="年份" options={yearOptions} value={draft.year} onChange={updateYear} width="24%" />
-                  <WheelColumn label="月份" options={monthOptions} value={draft.month} onChange={updateMonth} width="19%" loop />
-                  <WheelColumn label="日期" options={dayOptions} value={Math.min(draft.day, maxDay)} onChange={updateDay} width="19%" loop />
-                  <WheelColumn label="小时" options={hourOptions} value={draft.hour} onChange={updateHour} width="19%" loop />
-                  <WheelColumn label="分钟" options={minuteOptions} value={draft.minute} onChange={updateMinute} width="19%" loop />
+                  <WheelColumn label="年份" options={yearOptions} value={draft.year} onChange={updateYear} width="21%" />
+                  <WheelColumn label="月份" options={monthOptions} value={draft.month} onChange={updateMonth} width="16%" loop />
+                  <WheelColumn label="日期" options={dayOptions} value={Math.min(draft.day, maxDay)} onChange={updateDay} width="29%" loop />
+                  <WheelColumn label="小时" options={hourOptions} value={draft.hour} onChange={updateHour} width="17%" loop />
+                  <WheelColumn label="分钟" options={minuteOptions} value={draft.minute} onChange={updateMinute} width="17%" loop />
                   <span className="wheel-selection-band" aria-hidden="true" />
                 </div>
               </div>

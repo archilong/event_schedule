@@ -268,21 +268,27 @@ export function dismissPermissionPromptForToday() {
   }
 }
 
-export function countMissingRequiredPermissions(status: {
-  notifications: boolean;
-  exactAlarm: boolean;
-  fullScreenIntent: boolean;
-  overlay: boolean;
-  batteryUnrestricted: boolean;
-} | null): number {
+export function countMissingRequiredPermissions(
+  status: {
+    notifications: boolean;
+    exactAlarm: boolean;
+    fullScreenIntent: boolean;
+    overlay: boolean;
+    batteryUnrestricted: boolean;
+  } | null,
+  strongAlarmEnabled = false,
+): number {
   if (!status) return 0;
-  return [
-    status.notifications,
-    status.exactAlarm,
-    status.fullScreenIntent,
-    status.overlay,
-    status.batteryUnrestricted,
-  ].filter((ok) => !ok).length;
+  const required = strongAlarmEnabled
+    ? [
+        status.notifications,
+        status.exactAlarm,
+        status.fullScreenIntent,
+        status.overlay,
+        status.batteryUnrestricted,
+      ]
+    : [status.notifications, status.batteryUnrestricted];
+  return required.filter((ok) => !ok).length;
 }
 
 export function buildTagLabel(tag: Tag, tagMap: Map<string, Tag>): string {

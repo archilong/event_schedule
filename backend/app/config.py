@@ -51,10 +51,10 @@ class Settings(BaseSettings):
     ai_tokens_per_point: int = 10_000
     ai_usage_retention_days: int = 90
     ai_quota_reservation_seconds: int = 600
-    app_update_version: str = "0.0.60"
-    app_update_version_code: int = 67
+    app_update_version: str = "0.0.61"
+    app_update_version_code: int = 68
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.60：事件标记完成与删除改为乐观确认模式，点击完成立即打勾、删除立即显示转圈，卡片保留至后端确认成功后再关闭或移除，失败自动恢复并提示原因。"
+    app_update_notes: str = "事件管家 0.0.61：精简事件流程移除开始时间并补全地点编辑；修复事件提醒默认过期与全屏闹钟缺少稍后5分钟；打通离线完成/删除与撤销回收站；增强事件管家修改/完成事件与查询生日节日能力；优化笔记自动保存、手环联动反馈与双端智能合并。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

@@ -2,6 +2,7 @@ import { Capacitor } from "@capacitor/core";
 import { App as CapacitorApp } from "@capacitor/app";
 import {
   Bell,
+  Cake,
   CalendarClock,
   Camera,
   CheckCircle2,
@@ -99,7 +100,11 @@ interface ButlerModuleProps {
   tags: Tag[];
   tagMap: Map<string, Tag>;
   onEventsCreated: (events: EventItem[]) => void;
+  onEventsUpdated?: (events: EventItem[]) => void;
   onBirthdaysCreated?: (birthdays: BirthdayItem[]) => void;
+  onOpenBirthdays?: () => void;
+  draftPromptRequest?: { id: number; prompt: string; autoSend?: boolean } | null;
+  onDraftPromptHandled?: (id: number) => void;
   onNotesChanged?: () => void;
   onOpenNote?: (noteId: string) => void;
   onSelectEvent: (event: EventItem) => void;
@@ -247,7 +252,11 @@ export function ButlerModule({
   user,
   tagMap,
   onEventsCreated,
+  onEventsUpdated,
   onBirthdaysCreated,
+  onOpenBirthdays,
+  draftPromptRequest,
+  onDraftPromptHandled,
   onNotesChanged,
   onOpenNote,
   onSelectEvent,
@@ -598,6 +607,12 @@ export function ButlerModule({
         if (createdEvents.length > 0) {
           onEventsCreated(createdEvents);
         }
+        const updatedEvents = newlyReceivedAssistantMessages.flatMap(
+          (message) => message.updated_events ?? [],
+        );
+        if (updatedEvents.length > 0) {
+          onEventsUpdated?.(updatedEvents);
+        }
         const changedNotes = newlyReceivedAssistantMessages.flatMap(
           (message) => [...(message.created_notes ?? []), ...(message.updated_notes ?? [])],
         );
@@ -904,7 +919,20 @@ export function ButlerModule({
   };
 
   const addFilesToPending = (fileList: FileList | File[], autoSend = false) => {
-    const incoming = Array.from(fileList).slice(0, 6);
+    const rawFiles = Array.from(fileList);
+    if (!rawFiles.length) return;
+    const MAX_FILE_BYTES = 30 * 1024 * 1024;
+    const validSizeFiles = rawFiles.filter((file) => file.size <= MAX_FILE_BYTES);
+    const notices: string[] = [];
+    if (validSizeFiles.length < rawFiles.length) {
+      notices.push("已跳过超过 30MB 的大文件");
+    }
+    const availableSlots = Math.max(0, 6 - (autoSend ? 0 : pendingAttachments.length));
+    if (validSizeFiles.length > availableSlots) {
+      notices.push("单次最多携带 6 个附件，已自动截断多余文件");
+    }
+    const incoming = validSizeFiles.slice(0, Math.max(0, availableSlots));
+    if (notices.length) setMessage(notices.join("；"));
     if (!incoming.length) return;
     if (autoSend) {
       void sendMessage({ filesOverride: incoming, textOverride: "" });
@@ -952,6 +980,10 @@ export function ButlerModule({
     const text = (options?.textOverride !== undefined ? options.textOverride : input).trim();
     const attachedFiles = options?.filesOverride ?? pendingAttachments.map((item) => item.file);
     if ((!text && !attachedFiles.length) || sendingRef.current) return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      setMessage("当前处于离线状态，AI 对话暂不可用，可使用「普通创建」离线添加事件");
+      return;
+    }
     if (!canChat) {
       setMessage("请先在「设置 → AI 模型配置」中配置可用模型");
       return;
@@ -963,6 +995,7 @@ export function ButlerModule({
     setMessage(null);
     scrollBehaviorRef.current = isAtBottomRef.current ? "smooth" : "none";
 
+    const savedPendingAttachments = options?.filesOverride ? [] : pendingAttachments;
     const localPreviews: ButlerAttachment[] = attachedFiles.map((file, idx) => {
       const existing = pendingAttachments.find((att) => att.file === file);
       const image = isImageFile(file);
@@ -1095,6 +1128,10 @@ export function ButlerModule({
       if (created.length > 0) {
         onEventsCreated(created);
       }
+      const updated = result.updated_events ?? result.assistant_message?.updated_events ?? [];
+      if (updated.length > 0) {
+        onEventsUpdated?.(updated);
+      }
       const changedNotes = [
         ...(result.created_notes ?? []),
         ...(result.updated_notes ?? []),
@@ -1123,6 +1160,9 @@ export function ButlerModule({
       setMessages(reverted);
       setMessage(error instanceof Error ? error.message : "事件管家暂时无法回答");
       if (options?.textOverride === undefined) setInput(text);
+      if (savedPendingAttachments.length > 0) {
+        setPendingAttachments(savedPendingAttachments);
+      }
       void syncFromServer();
     } finally {
       sendingRef.current = false;
@@ -1332,6 +1372,17 @@ export function ButlerModule({
   const failedTurns = latestTurn?.status === "failed" ? [latestTurn] : [];
   const unreadCount = unreadConversationIds.size;
 
+  useEffect(() => {
+    if (!draftPromptRequest || !isActive) return;
+    onDraftPromptHandled?.(draftPromptRequest.id);
+    if (draftPromptRequest.autoSend && canChat && !sendingRef.current) {
+      void sendMessage({ textOverride: draftPromptRequest.prompt });
+    } else {
+      setInput(draftPromptRequest.prompt);
+      textareaRef.current?.focus();
+    }
+  }, [canChat, draftPromptRequest, isActive, onDraftPromptHandled]);
+
   const matrixCards = [
     {
       id: "unfinished",
@@ -1363,11 +1414,11 @@ export function ButlerModule({
     {
       id: "camera-create",
       title: "拍照创建",
-      subtitle: "拍通知/海报，对话自动建事件",
+      subtitle: "拍通知/海报，先预览再创建",
       tone: "orange",
       icon: Camera,
       disabled: sending || !canChat,
-      onClick: () => triggerCameraCapture(true),
+      onClick: () => triggerCameraCapture(false),
     },
     {
       id: "upload-create",
@@ -1622,6 +1673,63 @@ export function ButlerModule({
                       })}
                     </div>
                   )}
+                  {/* Clickable Updated Event Cards */}
+                  {Boolean(item.updated_events?.length) && (
+                    <div className="apple-butler-created-events">
+                      {item.updated_events!.map((ev) => {
+                        const tag = ev.tag_id ? tagMap.get(ev.tag_id) ?? null : null;
+                        return (
+                          <button
+                            type="button"
+                            key={`updated-${ev.id}`}
+                            className="apple-butler-event-card"
+                            onClick={() => onSelectEvent(ev)}
+                          >
+                            <span className="apple-butler-event-check">
+                              <CheckCircle2 size={18} />
+                            </span>
+                            <span className="apple-butler-event-info">
+                              <strong>{ev.title}</strong>
+                              <small>
+                                <span>{ev.status === "done" ? "已标记完成" : `已更新 · 截止 ${formatDateTime(ev.deadline_at)}`}</span>
+                                {tag && <span> · {formatTagName(tag, tagMap)}</span>}
+                              </small>
+                            </span>
+                            <ChevronRight size={16} className="apple-chevron" />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Clickable Created Birthday Cards */}
+                  {Boolean(item.created_birthdays?.length) && (
+                    <div className="apple-butler-created-events">
+                      {item.created_birthdays!.map((bday) => (
+                        <button
+                          type="button"
+                          key={`bday-${bday.id}`}
+                          className="apple-butler-event-card"
+                          onClick={() => onOpenBirthdays?.()}
+                        >
+                          <span className="apple-butler-event-check">
+                            <Cake size={18} />
+                          </span>
+                          <span className="apple-butler-event-info">
+                            <strong>{bday.name} 的生日</strong>
+                            <small>
+                              <span>
+                                {bday.calendar_type === "lunar" ? "农历" : "阳历"} {bday.birth_month}月{bday.birth_day}日
+                              </span>
+                              <span> · {bday.reminder_enabled ? `${bday.reminder_time || "10:00"} 提醒` : "未开提醒"}</span>
+                            </small>
+                          </span>
+                          <ChevronRight size={16} className="apple-chevron" />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
                   {[...(item.created_notes ?? []), ...(item.updated_notes ?? [])].length > 0 && (
                     <div className="apple-butler-created-events">
                       {[...(item.created_notes ?? []), ...(item.updated_notes ?? [])].map((note: NoteItem) => (
@@ -1760,6 +1868,20 @@ export function ButlerModule({
                 清空
               </button>
             )}
+          </div>
+        )}
+        {pendingAttachments.length > 0 && !input.trim() && (
+          <div className="apple-pending-intent-row">
+            {["识别并创建事件", "识别其中的生日", "整理成一篇笔记"].map((intent) => (
+              <button
+                key={intent}
+                type="button"
+                className="apple-quick-time-chip"
+                onClick={() => void sendMessage({ textOverride: intent })}
+              >
+                {intent}
+              </button>
+            ))}
           </div>
         )}
 

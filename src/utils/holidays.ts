@@ -223,14 +223,26 @@ export function holidayOccurrenceDateLabel(occurrence: HolidayOccurrence) {
   if (isSolarTermHoliday(occurrence.holiday)) {
     return `${occurrence.date.getMonth() + 1}月${occurrence.date.getDate()}日`;
   }
+  if (occurrence.holiday.calendar_type === "lunar") {
+    try {
+      const converted = solarLunar.solar2lunar(
+        occurrence.date.getFullYear(),
+        occurrence.date.getMonth() + 1,
+        occurrence.date.getDate(),
+      );
+      if (converted !== -1) {
+        return `${converted.isLeap ? "闰" : ""}${LUNAR_MONTH_NAMES[converted.lMonth - 1] ?? `${converted.lMonth}月`}${LUNAR_DAY_NAMES[converted.lDay - 1] ?? `${converted.lDay}日`}`;
+      }
+    } catch {
+      // Fallback to configured date label.
+    }
+  }
   return holidayDateLabel(occurrence.holiday, occurrence.date.getFullYear());
 }
 
 export function holidayDateLabelForItem(item: HolidayItem, now = new Date()) {
-  if (isSolarTermHoliday(item)) {
-    const occurrence = nextHolidayOccurrence(item, now);
-    if (occurrence) return holidayOccurrenceDateLabel(occurrence);
-  }
+  const occurrence = nextHolidayOccurrence(item, now);
+  if (occurrence) return holidayOccurrenceDateLabel(occurrence);
   return holidayDateLabel(item, now.getFullYear());
 }
 
@@ -273,7 +285,7 @@ export function defaultHolidayItem(builtin: BuiltinHoliday, id: string, now = ne
     day: builtin.day,
     is_leap_month: false,
     builtin_key: builtin.key,
-    reminder_enabled: true,
+    reminder_enabled: !builtin.key.startsWith("solar-term-"),
     reminder_time: "10:00",
     show_on_calendar: true,
     notes: "",

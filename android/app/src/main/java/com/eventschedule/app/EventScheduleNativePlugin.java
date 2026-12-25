@@ -186,7 +186,7 @@ public class EventScheduleNativePlugin extends Plugin {
             call.reject("alarms is required");
             return;
         }
-        cancelKnownSystemAlarms();
+        cancelKnownSystemAlarms(false);
         int scheduled = 0;
         for (int index = 0; index < alarms.length(); index += 1) {
             try {
@@ -222,7 +222,7 @@ public class EventScheduleNativePlugin extends Plugin {
 
     @PluginMethod
     public void cancelSystemAlarms(PluginCall call) {
-        cancelKnownSystemAlarms();
+        cancelKnownSystemAlarms(true);
         call.resolve();
     }
 
@@ -856,12 +856,14 @@ public class EventScheduleNativePlugin extends Plugin {
         return detected == null ? "application/octet-stream" : detected;
     }
 
-    private void cancelKnownSystemAlarms() {
+    private void cancelKnownSystemAlarms(boolean includeSnoozes) {
         scheduledAlarmIds.clear();
         scheduledAlarmIds.addAll(loadScheduledAlarmIds());
         for (int id : scheduledAlarmIds) {
             SystemAlarmReceiver.cancel(getContext(), id);
-            SystemAlarmReceiver.cancel(getContext(), AlarmDismissReceiver.snoozeIdFor(id));
+            if (includeSnoozes) {
+                SystemAlarmReceiver.cancel(getContext(), AlarmDismissReceiver.snoozeIdFor(id));
+            }
         }
         scheduledAlarmIds.clear();
         saveScheduledAlarmIds();

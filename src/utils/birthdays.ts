@@ -111,11 +111,12 @@ export function birthdayOccurrencesInYear(birthdays: BirthdayItem[], year: numbe
       for (const lunarYear of [year - 1, year]) {
         const resolved = lunarOccurrenceDate(birthday, lunarYear);
         if (!resolved || resolved.date.getFullYear() !== year) continue;
+        const lunarAge = birthday.birth_year ? lunarYear - birthday.birth_year : null;
         occurrences.push({
           birthday,
           date: resolved.date,
           dateKey: birthdayDateKey(resolved.date),
-          age: null,
+          age: lunarAge !== null && lunarAge >= 0 ? lunarAge : null,
           leapFallback: resolved.fallback,
         });
       }

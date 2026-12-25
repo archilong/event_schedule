@@ -21,7 +21,6 @@ import java.util.TimeZone;
 public class HomeWidgetProvider extends AppWidgetProvider {
     private static final String PREFS = "event_schedule_home_widget";
     private static final String PAYLOAD_KEY = "payload";
-    private static final TimeZone DISPLAY_TIME_ZONE = TimeZone.getTimeZone("Asia/Shanghai");
 
     public static boolean syncAndUpdate(Context context, JSONObject payload) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -126,19 +125,22 @@ public class HomeWidgetProvider extends AppWidgetProvider {
             return fallback.isEmpty() ? "待完成" : fallback;
         }
         long now = System.currentTimeMillis();
+        boolean overdue = item.optBoolean("overdue", false) || at < now;
+        TimeZone tz = TimeZone.getDefault();
         SimpleDateFormat dayFormat = new SimpleDateFormat("yyyy-MM-dd", Locale.SIMPLIFIED_CHINESE);
-        dayFormat.setTimeZone(DISPLAY_TIME_ZONE);
+        dayFormat.setTimeZone(tz);
         SimpleDateFormat timeFormat = new SimpleDateFormat("HH:mm", Locale.SIMPLIFIED_CHINESE);
-        timeFormat.setTimeZone(DISPLAY_TIME_ZONE);
+        timeFormat.setTimeZone(tz);
         SimpleDateFormat monthDayFormat = new SimpleDateFormat("M月d日", Locale.SIMPLIFIED_CHINESE);
-        monthDayFormat.setTimeZone(DISPLAY_TIME_ZONE);
+        monthDayFormat.setTimeZone(tz);
         String today = dayFormat.format(new Date(now));
         String tomorrow = dayFormat.format(new Date(now + 24L * 60L * 60L * 1000L));
         String itemDay = dayFormat.format(new Date(at));
         String time = timeFormat.format(new Date(at));
-        if (today.equals(itemDay)) return "今天 " + time;
-        if (tomorrow.equals(itemDay)) return "明天 " + time;
-        return monthDayFormat.format(new Date(at)) + " " + time;
+        String prefix = overdue ? "已逾期 · " : "";
+        if (today.equals(itemDay)) return prefix + "今天 " + time;
+        if (tomorrow.equals(itemDay)) return prefix + "明天 " + time;
+        return prefix + monthDayFormat.format(new Date(at)) + " " + time;
     }
 
     private static PendingIntent actionIntent(

@@ -57,7 +57,9 @@ public class HomeWidgetService extends RemoteViewsService {
             );
             views.setTextViewText(R.id.widget_event_title, item.title);
             views.setTextViewText(R.id.widget_event_time, item.time);
-            Intent fillIn = new Intent().putExtra("widgetEventIndex", position);
+            Intent fillIn = new Intent()
+                .putExtra("widgetEventIndex", position)
+                .putExtra("widgetEventId", item.id);
             views.setOnClickFillInIntent(R.id.widget_event_row, fillIn);
             return views;
         }
@@ -92,7 +94,9 @@ public class HomeWidgetService extends RemoteViewsService {
                     if (item == null) continue;
                     String title = item.optString("title", "");
                     if (title.isEmpty()) continue;
+                    String id = item.optString("id", "");
                     next.add(new WidgetItem(
+                        id,
                         title,
                         HomeWidgetProvider.formatTime(context, item)
                     ));
@@ -103,10 +107,12 @@ public class HomeWidgetService extends RemoteViewsService {
     }
 
     private static final class WidgetItem {
+        final String id;
         final String title;
         final String time;
 
-        WidgetItem(String title, String time) {
+        WidgetItem(String id, String title, String time) {
+            this.id = id;
             this.title = title;
             this.time = time;
         }

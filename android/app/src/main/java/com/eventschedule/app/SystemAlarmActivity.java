@@ -272,6 +272,28 @@ public class SystemAlarmActivity extends AppCompatActivity {
         actions.addView(closeButton, closeParams);
         card.addView(actions, matchParams(0, 0));
 
+        if (alarmId != AlarmDismissReceiver.TEST_ALARM_ID) {
+            TextView snoozeButton = createActionButton(
+                "稍后 5 分钟再提醒",
+                dark ? 0xFF242428 : 0xFFF2F2F7,
+                dark ? 0xFFD1D1D6 : 0xFF3A3A3C
+            );
+            snoozeButton.setOnClickListener((view) -> {
+                Intent snoozeBroadcast = new Intent(this, AlarmDismissReceiver.class)
+                    .setAction(AlarmDismissReceiver.ACTION_DISMISS_ALARM)
+                    .putExtra(SystemAlarmReceiver.EXTRA_ID, alarmId)
+                    .putExtra(AlarmDismissReceiver.EXTRA_SNOOZE_MINUTES, 5)
+                    .putExtra(SystemAlarmReceiver.EXTRA_TITLE, intent.getStringExtra(SystemAlarmReceiver.EXTRA_TITLE))
+                    .putExtra(SystemAlarmReceiver.EXTRA_BODY, intent.getStringExtra(SystemAlarmReceiver.EXTRA_BODY))
+                    .putExtra(SystemAlarmReceiver.EXTRA_EVENT_TITLES, intent.getStringExtra(SystemAlarmReceiver.EXTRA_EVENT_TITLES))
+                    .putExtra(SystemAlarmReceiver.EXTRA_SOUND, intent.getBooleanExtra(SystemAlarmReceiver.EXTRA_SOUND, true))
+                    .putExtra(SystemAlarmReceiver.EXTRA_VIBRATION, intent.getBooleanExtra(SystemAlarmReceiver.EXTRA_VIBRATION, true));
+                sendBroadcast(snoozeBroadcast);
+                finishAlarm();
+            });
+            card.addView(snoozeButton, matchParams(10, 0, dp(44)));
+        }
+
         return root;
     }
 

@@ -49,19 +49,13 @@ export function anniversaryDateLabel(item: AnniversaryItem) {
 }
 
 export function anniversaryElapsedDays(item: AnniversaryItem, now = new Date()) {
+  if (!item.anniversary_year) return null;
   let start: Date | null = null;
-  if (item.anniversary_year && item.calendar_type === "lunar") {
+  if (item.calendar_type === "lunar") {
     const resolved = lunarOccurrenceDate(item, item.anniversary_year);
     start = resolved?.date ?? null;
-  } else if (item.anniversary_year) {
-    start = dateFromParts(item.anniversary_year, item.anniversary_month, item.anniversary_day);
   } else {
-    const created = new Date(item.created_at);
-    if (Number.isFinite(created.getTime())) {
-      start = dateFromParts(created.getFullYear(), created.getMonth() + 1, created.getDate());
-    } else {
-      start = dateFromParts(now.getFullYear(), now.getMonth() + 1, now.getDate());
-    }
+    start = dateFromParts(item.anniversary_year, item.anniversary_month, item.anniversary_day);
   }
   if (!start || !Number.isFinite(start.getTime())) return null;
   const today = dateFromParts(now.getFullYear(), now.getMonth() + 1, now.getDate());
@@ -116,7 +110,14 @@ export function anniversaryOccurrencesInYear(items: AnniversaryItem[], year: num
       for (const lunarYear of [year - 1, year]) {
         const resolved = lunarOccurrenceDate(item, lunarYear);
         if (!resolved || resolved.date.getFullYear() !== year) continue;
-        occurrences.push({ anniversary: item, date: resolved.date, dateKey: anniversaryDateKey(resolved.date), years: null, leapFallback: resolved.fallback });
+        const lunarYears = item.anniversary_year ? lunarYear - item.anniversary_year : null;
+        occurrences.push({
+          anniversary: item,
+          date: resolved.date,
+          dateKey: anniversaryDateKey(resolved.date),
+          years: lunarYears !== null && lunarYears >= 0 ? lunarYears : null,
+          leapFallback: resolved.fallback,
+        });
       }
       continue;
     }
