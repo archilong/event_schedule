@@ -138,16 +138,17 @@ def _clean_part(value: str, limit: int = 60) -> str:
 
 
 def has_personalization(req: BlessingGenerateRequest) -> bool:
-    return any(
-        (value or "").strip()
-        for value in (
-            req.recipient,
-            req.recipient_role,
-            req.traits,
-            req.hobbies,
-            req.memories,
-        )
-    )
+    return bool((req.recipient or "").strip() or (req.custom_request or "").strip())
+
+
+CUSTOM_REQUEST_RULES = """【人物定制解析规则 —— 优先级高于通用 Skill 的写法限制】
+请仔细阅读并理解用户用大白话写的【定制需求】，像阅读理解一样拆解出用户的每一个要求，再逐条落实到文案中：
+1. 句式与修辞：用户如果要求“用排比句”“三段式”“对仗”“押韵”“一句话别断句”“分两段”等，必须照做——此时允许排比句，不受下面 Skill 里“禁止连续排比”的限制。
+2. 特别感谢的事：用户如果提到“感谢……”“特别感谢……”“记得那次……”，要把具体感谢的人和事自然写出来，真诚、具体，不要一笔带过也不要照搬流水账。
+3. 要提到的人：用户如果要求“提到某人”“带上家人/老师/孩子/老公/老婆的名字或称呼”，必须在祝福里自然地提到这个人（如“也祝 XX 健健康康”“替我给 XX 问声好”），位置要通顺。
+4. 字数与格式冲突：如果用户定制需求里明确提出了字数或段落数量要求，优先按定制需求来；否则按上面的字数档位。
+5. 信息不要漏、事实不要编：定制需求里的要点尽量全部覆盖；但用户没提到的具体往事、回忆或细节不要凭空编造，围绕主题、称呼和定制需求真实表达即可。
+"""
 
 
 GENERIC_BIRTHDAY_POOL: dict[str, list[str]] = {
@@ -272,7 +273,7 @@ def build_local_blessing(req: BlessingGenerateRequest, seed: str = "") -> str:
     name = _clean_part(req.name, 40)
     kind = req.kind
     recipient_name = _clean_part(req.recipient, 30)
-    role = _clean_part(req.recipient_role, 20)
+    custom_request = _clean_part(req.custom_request, 300)
 
     simple_fest = {
         "春节": "新年快乐！祝您和家人身体健康、团团圆圆，新的一年顺顺利利！",
@@ -281,7 +282,7 @@ def build_local_blessing(req: BlessingGenerateRequest, seed: str = "") -> str:
         "冬至": "冬至快乐！今天记得吃饺子或汤圆，别凑合。天冷了多穿点，注意保暖！",
         "教师节": "老师节日快乐！谢谢老师一直以来的教导和照顾，祝您身体健康、少操心、每天都有好心情！",
     }
-    if kind == "holiday" and name in simple_fest and req.length == "short":
+    if kind == "holiday" and name in simple_fest and req.length == "short" and not custom_request:
         base = simple_fest[name]
         return (f"{recipient_name}，{base}" if recipient_name else base)[:480]
 
@@ -296,17 +297,13 @@ def build_local_blessing(req: BlessingGenerateRequest, seed: str = "") -> str:
         "祝您平安顺遂，日子过得舒心自在。",
         "感谢您一直以来的关照，祝您身体健康、诸事顺心。",
     ]
-    seed_text = f"{req.kind}|{name}|{req.style}|{req.length}|{recipient_name}|{role}|{req.hobbies}|{req.memories}|{seed}"
+    seed_text = f"{req.kind}|{name}|{req.style}|{req.length}|{recipient_name}|{custom_request}|{seed}"
     pool = formal_pool if req.style == "formal" else tail_pool
     tail_line = pool[_variant_index(seed_text + ":a", len(pool))]
 
-    salutation = recipient_name or (name if kind == "birthday" else (role or ""))
+    salutation = recipient_name or ""
 
-    detail_bits: list[str] = []
-    if _clean_part(req.memories, 60):
-        detail_bits.append(f"想起{_clean_part(req.memories, 60)}，到现在还觉得挺开心的")
-    if _clean_part(req.hobbies, 40):
-        detail_bits.append(f"也祝你{_clean_part(req.hobbies, 40)}玩得尽兴、每次都有好心情")
+    request_hint = f"（离线兜底模板，未能调用 AI 解析定制需求：{custom_request[:50]}）" if custom_request else ""
 
     if kind == "birthday":
         head = f"{salutation}，生日快乐！" if salutation else f"{name}，生日快乐！"
@@ -328,11 +325,13 @@ def build_local_blessing(req: BlessingGenerateRequest, seed: str = "") -> str:
     if req.length == "short":
         text = f"{head}{short_tail}" if kind != "holiday" or salutation else short_tail
     elif req.length == "long":
-        mid = f"{''.join(detail_bits[:3])}" if detail_bits else tail_line
+        mid = ""
         text = f"{head}{body}{mid}{long_extra}"
     else:
-        mid = f"{detail_bits[0]}" if detail_bits else ""
+        mid = ""
         text = f"{head}{body}{mid}"
+    if request_hint:
+        text = f"{text}\n{request_hint}"
 
     if req.emoji:
         suffix = " 🎂" if kind == "birthday" else " 💕" if kind == "anniversary" else " 😊"
@@ -368,16 +367,10 @@ def _build_prompt(req: BlessingGenerateRequest) -> str:
             lines.append(f"- 记录中的备注线索：{req.notes[:200]}")
         if req.recipient:
             lines.append(f"- 收祝福的人称呼：{req.recipient}（开头请自然称呼对方）")
-        if req.recipient_role:
-            lines.append(f"- 与对方的关系/对方身份：{req.recipient_role}")
-        if req.traits:
-            lines.append(f"- 对方性格特点：{req.traits}")
-        if req.hobbies:
-            lines.append(f"- 对方兴趣爱好：{req.hobbies}（至少自然融入其中一点）")
-        if req.memories:
-            lines.append(f"- 共同回忆/特别想说的事：{req.memories}（请巧妙融入，让文案有专属感，不要照搬流水账）")
-        if not req.recipient and req.kind == "birthday" and (req.traits or req.hobbies or req.memories):
-            lines.append("- 注意：用户没有额外填写收祝福人的称呼，如主题名称含有人名可谨慎使用；无法确定称呼时直接说“生日快乐”，不要生硬加称呼。")
+        if not req.recipient:
+            lines.append("- 称呼：用户未填写具体称呼，开头不要强行加人名，直接祝福即可。")
+        if req.custom_request.strip():
+            lines.append(f"- 【定制需求】（用户原话，请逐条理解并落实）：{req.custom_request.strip()[:400]}")
     lines.extend([
         f"- 风格要求：{style_rule}",
         f"- 字数要求：{length_rule}",
@@ -391,7 +384,8 @@ def _build_prompt(req: BlessingGenerateRequest) -> str:
     if not personalized:
         lines.append("再次确认：这是通用祝福，未选择人物定制。正文中绝不能出现具体人名称呼、恋爱或陪伴指向、共同回忆、年龄或周年天数，也不要把主题名称当人名。直接输出通用祝福正文。")
         return "\n".join(lines)
-    lines.append("最后检查一遍：读出来像不像一个真人会发出去的微信？如果像模板、像客服、像贺卡广告，就改成口语重写。直接输出祝福正文本身。")
+    lines.append(CUSTOM_REQUEST_RULES)
+    lines.append("最后检查一遍：定制需求里的每一条要求（排比/感谢事项/要提到的人等）是否都已写进文案，且读起来像真人说话？确认无误后直接输出祝福正文本身，不要解释。")
     return "\n".join(lines)
 
 

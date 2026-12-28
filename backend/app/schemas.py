@@ -551,10 +551,7 @@ class BlessingGenerateRequest(BaseModel):
     years: Optional[int] = Field(default=None, ge=0, le=200)
     elapsed_days: Optional[int] = Field(default=None, ge=0, le=100000)
     recipient: str = Field(default="", max_length=40)
-    recipient_role: str = Field(default="", max_length=40)
-    traits: str = Field(default="", max_length=80)
-    hobbies: str = Field(default="", max_length=80)
-    memories: str = Field(default="", max_length=160)
+    custom_request: str = Field(default="", max_length=400)
     style: Literal["warm", "formal", "lively", "literary", "humorous", "classic"] = "warm"
     length: Literal["short", "medium", "long"] = "medium"
     emoji: bool = True

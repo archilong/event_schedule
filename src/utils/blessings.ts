@@ -11,10 +11,7 @@ export interface BlessingPayload {
   years?: number | null;
   elapsed_days?: number | null;
   recipient: string;
-  recipient_role: string;
-  traits: string;
-  hobbies: string;
-  memories: string;
+  custom_request: string;
   style: BlessingStyle;
   length: BlessingLength;
   emoji: boolean;
@@ -42,21 +39,14 @@ export const BLESSING_LENGTHS: Array<{ value: BlessingLength; label: string; hin
   { value: "long", label: "字多", hint: "约150字" },
 ];
 
-export const RECIPIENT_ROLE_PRESETS: Array<{ label: string; style?: BlessingStyle }> = [
-  { label: "朋友", style: "lively" },
-  { label: "闺蜜", style: "lively" },
-  { label: "恋人", style: "warm" },
-  { label: "长辈", style: "formal" },
-  { label: "亲戚", style: "warm" },
-  { label: "老师", style: "formal" },
-  { label: "领导", style: "formal" },
-  { label: "同事", style: "warm" },
-  { label: "客户", style: "formal" },
-  { label: "孩子", style: "lively" },
+export const CUSTOM_REQUEST_SUGGESTIONS = [
+  "用排比句写",
+  "加上特别感谢的事",
+  "提到家人或朋友",
+  "正式又真诚",
+  "幽默一点",
+  "短一点好发朋友圈",
 ];
-
-export const TRAIT_SUGGESTIONS = ["温柔", "开朗", "幽默", "细心", "知性", "浪漫", "低调", "乐天派"];
-export const HOBBY_SUGGESTIONS = ["摄影", "旅行", "美食", "音乐", "运动", "阅读", "养花", "游戏"];
 
 export interface BlessingVisualTheme {
   gradient: string;
@@ -201,26 +191,19 @@ export function buildLocalBlessingText(
 ): string {
   const hasCustom = Boolean(
     input.recipient.trim()
-    || input.recipient_role.trim()
-    || input.traits.trim()
-    || input.hobbies.trim()
-    || input.memories.trim(),
+    || input.custom_request.trim(),
   );
   if (!hasCustom) {
     return buildGenericLocalBlessingText(input);
   }
-  const seed = hashSeed(`${input.kind}|${input.name}|${input.style}|${input.length}|${input.recipient}|${input.recipient_role}|${input.hobbies}|${input.memories}|${input.previous_text || ""}|${Date.now()}`);
-  const role = input.recipient_role.trim();
-  const salutation = input.recipient.trim() || (input.kind === "birthday" ? input.name : role);
+  const seed = hashSeed(`${input.kind}|${input.name}|${input.style}|${input.length}|${input.recipient}|${input.custom_request}|${input.previous_text || ""}|${Date.now()}`);
+  const salutation = input.recipient.trim();
   const tailPool = input.style === "formal"
     ? ["祝您身体康健，工作顺心，有空多休息。", "祝您平安顺遂，日子过得舒心自在。", "感谢您一直以来的关照，祝您身体健康、诸事顺心。"]
     : ["别太累着自己，累了就歇一歇，想吃啥就去吃。", "希望你天天睡得好、笑口常开，烦心事都绕道走。", "新的一年顺顺利利的，有啥好事别忘了跟我分享。", "日子慢慢过，平平安安就挺好，遇到好事记得多犒劳自己。"];
   const tail = pick(tailPool, seed);
-  const detailBits: string[] = [];
-  if (input.memories.trim()) detailBits.push(`想起${input.memories.trim()}，到现在还觉得挺开心的。`);
-  if (input.hobbies.trim()) detailBits.push(`也祝你${input.hobbies.trim()}玩得尽兴、每次都有好心情。`);
 
-  if (input.kind === "holiday" && input.length === "short") {
+  if (input.kind === "holiday" && input.length === "short" && !input.custom_request.trim()) {
     const map: Record<string, string> = {
       春节: "新年快乐！祝您和家人身体健康、团团圆圆！",
       中秋节: "中秋快乐！记得吃月饼，祝您和家人平平安安、和和美美！",
@@ -234,22 +217,22 @@ export function buildLocalBlessingText(
   }
 
   if (input.kind === "birthday") {
-    const head = `${salutation || input.name}，生日快乐！`;
+    const head = salutation ? `${salutation}，生日快乐！` : "生日快乐！";
     if (input.length === "short") return decorate(input, `${head}祝你新的一岁吃嘛嘛香、天天开心，少点烦恼多点惊喜！`);
-    if (input.length === "medium") return decorate(input, `${head}又长大一岁啦，今年也辛苦你了。${tail}${detailBits[0] || ""}`);
-    return decorate(input, `${head}又长大一岁啦，今年也辛苦你了。${tail}${detailBits.slice(0, 2).join("")}\n\n以后有什么想做的就大胆去试，身边有朋友给你撑腰。`);
+    if (input.length === "medium") return decorate(input, `${head}又长大一岁啦，今年也辛苦你了。${tail}`);
+    return decorate(input, `${head}又长大一岁啦，今年也辛苦你了。${tail}\n\n以后有什么想做的就大胆去试，身边有人惦记你、给你撑腰。`);
   }
   if (input.kind === "anniversary") {
-    const head = `${salutation && salutation !== input.name ? `${salutation}，` : ""}${input.name}快乐！`;
+    const head = salutation ? `${salutation}，${input.name}快乐！` : `${input.name}快乐！`;
     const timeText = input.elapsed_days ? `算下来已经一起走过 ${input.elapsed_days} 天了，` : "";
     if (input.length === "short") return decorate(input, `${head}谢谢你一直在我身边，往后的日子也请多关照！`);
-    if (input.length === "medium") return decorate(input, `${head}${timeText}回头看这段时间，最开心的就是大事小事都有人分享。${detailBits[0] || ""}`);
-    return decorate(input, `${head}${timeText}谢谢你一直以来的包容和陪伴，跟你在一起的日子都很踏实。${detailBits.join("")}\n\n以后也继续一起好好吃饭、好好生活，遇到什么事都一起商量着来。`);
+    if (input.length === "medium") return decorate(input, `${head}${timeText}回头看这段时间，最开心的就是大事小事都有人分享。`);
+    return decorate(input, `${head}${timeText}谢谢你一直以来的包容和陪伴，跟你在一起的日子都很踏实。\n\n以后也继续一起好好吃饭、好好生活，遇到什么事都一起商量着来。`);
   }
   const head = `${salutation ? `${salutation}，` : ""}${input.name}快乐！`;
   if (input.length === "short") return decorate(input, `${salutation ? `${salutation}，` : ""}${input.name}快乐，祝你这几天好好放松，吃好玩好！`);
-  if (input.length === "medium") return decorate(input, `${head}${input.name}到了，也该好好歇一歇啦。${tail}${detailBits[0] || ""}`);
-  return decorate(input, `${head}${tail}${detailBits.join("")}\n\n趁着${input.name}的好日子，约上想见的人好好聚一聚。祝你天天都有好心情！`);
+  if (input.length === "medium") return decorate(input, `${head}${input.name}到了，也该好好歇一歇啦。${tail}`);
+  return decorate(input, `${head}${tail}\n\n趁着${input.name}的好日子，约上想见的人好好聚一聚。祝你天天都有好心情！`);
 }
 
 function buildGenericLocalBlessingText(input: Omit<BlessingPayload, "previous_text"> & { previous_text?: string }): string {

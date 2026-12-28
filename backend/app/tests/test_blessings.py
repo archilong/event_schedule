@@ -5,6 +5,7 @@ from sqlmodel import Session, SQLModel, create_engine
 from app import main
 from app.models import AuthSession, ModelProfile, User
 from app.services.blessing import (
+    CUSTOM_REQUEST_RULES,
     GENERIC_BLESSING_RULES,
     HUMAN_BLESSING_SKILL,
     _build_prompt,
@@ -44,13 +45,14 @@ def test_local_blessing_supports_birthday_anniversary_holiday_and_styles():
             kind="birthday",
             name="小林",
             age=25,
-            hobbies="摄影和徒步",
+            recipient="小林",
+            custom_request="提一下他喜欢摄影",
             style="lively",
             length="long",
             emoji=True,
         )
     )
-    assert "生日快乐" in birthday and "摄影和徒步" in birthday and "🎂" in birthday
+    assert "生日快乐" in birthday and "小林" in birthday and "🎂" in birthday
 
     anniversary = build_local_blessing(
         BlessingGenerateRequest(
@@ -61,7 +63,7 @@ def test_local_blessing_supports_birthday_anniversary_holiday_and_styles():
             length="medium",
             emoji=False,
             recipient="阿雪",
-            recipient_role="恋人",
+            custom_request="写给恋人的温馨话",
         )
     )
     assert "在一起快乐" in anniversary and "🎂" not in anniversary
@@ -113,7 +115,7 @@ def test_blessing_api_requires_auth_and_returns_template_when_no_model(tmp_path,
                 "length": "medium",
                 "emoji": False,
                 "recipient": "老婆",
-                "recipient_role": "恋人",
+                "custom_request": "写给老婆的结婚纪念日",
             },
         )
         assert resp.status_code == 200, resp.text
@@ -169,13 +171,20 @@ def test_personalized_mode_uses_custom_details_and_skips_generic_rules():
         kind="birthday",
         name="摄影好友生日",
         recipient="阿杰",
-        recipient_role="朋友",
-        hobbies="摄影",
+        custom_request="用排比句写，特别感谢他上次帮我搬家，再提到他妈妈也生日快乐",
         length="long",
         emoji=True,
     )
     prompt = _build_prompt(req)
     assert GENERIC_BLESSING_RULES not in prompt
-    assert "人物定制模式" in prompt and "阿杰" in prompt and "摄影" in prompt
+    assert "人物定制模式" in prompt and "阿杰" in prompt and "排比句" in prompt
+    assert CUSTOM_REQUEST_RULES in prompt and "允许排比句" in prompt
     text = build_local_blessing(req)
-    assert "阿杰" in text and "摄影" in text
+    assert "阿杰" in text
+
+
+def test_custom_request_only_without_recipient_triggers_personalized_prompt():
+    req = BlessingGenerateRequest(kind="holiday", name="教师节", custom_request="排比句，特别感谢班主任，提到班长小李")
+    assert req.recipient == ""
+    prompt = _build_prompt(req)
+    assert "人物定制模式" in prompt and "排比句，特别感谢班主任，提到班长小李" in prompt

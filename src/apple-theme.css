@@ -4424,3 +4424,7 @@ body {
 :root[data-theme="deep"] .timezone-picker-search {
   background: rgba(118, 118, 128, 0.22);
 }
+
+.blessing-requirement-chips {
+  margin-top: 8px;
+}

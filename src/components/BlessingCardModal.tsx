@@ -15,9 +15,7 @@ import { AppleSelect } from "./ApplePicker";
 import {
   BLESSING_LENGTHS,
   BLESSING_STYLES,
-  HOBBY_SUGGESTIONS,
-  RECIPIENT_ROLE_PRESETS,
-  TRAIT_SUGGESTIONS,
+  CUSTOM_REQUEST_SUGGESTIONS,
   buildLocalBlessingText,
   resolveBlessingVisual,
   type BlessingKind,
@@ -28,7 +26,7 @@ import {
 
 const APP_BACK_EVENT_NAME = "event-schedule-back";
 const STORAGE_KEY_PREFIX = "event_schedule_blessing_custom:";
-const BLESSING_CACHE_KEY_PREFIX = "event_schedule_blessing_cache:v2:";
+const BLESSING_CACHE_KEY_PREFIX = "event_schedule_blessing_cache:v3:";
 
 type CachedBlessingEntry = {
   text: string;
@@ -36,7 +34,7 @@ type CachedBlessingEntry = {
   updatedAt: number;
 };
 
-type StoredCustomization = Pick<BlessingPayload, "recipient" | "recipient_role" | "traits" | "hobbies" | "memories"> & {
+type StoredCustomization = Pick<BlessingPayload, "recipient" | "custom_request"> & {
   style?: BlessingStyle;
   length?: BlessingLength;
   emoji?: boolean;
@@ -64,10 +62,7 @@ function buildBlessingParamKey(
     overrides.length || "medium",
     (overrides.emoji ?? true) ? "1" : "0",
     (overrides.recipient || "").trim(),
-    (overrides.recipient_role || "").trim(),
-    (overrides.traits || "").trim(),
-    (overrides.hobbies || "").trim(),
-    (overrides.memories || "").trim(),
+    (overrides.custom_request || "").trim(),
     (base.notes || "").trim(),
     base.age ?? "",
     base.elapsedDays ?? "",
@@ -165,13 +160,8 @@ export function BlessingCardModal({
   const [length, setLength] = useState<BlessingLength>("medium");
   const [emoji, setEmoji] = useState(true);
   const [recipient, setRecipient] = useState("");
-  const [recipientRole, setRecipientRole] = useState("");
-  const [traits, setTraits] = useState("");
-  const [hobbies, setHobbies] = useState("");
-  const [memories, setMemories] = useState("");
+  const [customRequest, setCustomRequest] = useState("");
   const [customOpen, setCustomOpen] = useState(false);
-  const [traitDraft, setTraitDraft] = useState("");
-  const [hobbyDraft, setHobbyDraft] = useState("");
 
   const [text, setText] = useState("");
   const [source, setSource] = useState<"ai" | "template">("template");
@@ -241,10 +231,7 @@ export function BlessingCardModal({
       years: base.years ?? null,
       elapsed_days: base.elapsedDays ?? null,
       recipient: "",
-      recipient_role: "",
-      traits: "",
-      hobbies: "",
-      memories: "",
+      custom_request: "",
       style: "warm",
       length: "medium",
       emoji: true,
@@ -260,7 +247,7 @@ export function BlessingCardModal({
         if (options.persistCustomization) {
           writeStoredCustomization(storageKey, { ...options.persistCustomization, activeKey: key });
         } else {
-          writeStoredCustomization(storageKey, { recipient: "", recipient_role: "", traits: "", hobbies: "", memories: "", activeKey: key });
+          writeStoredCustomization(storageKey, { recipient: "", custom_request: "", activeKey: key });
         }
       } else if (storageKey) {
         const prev = readStoredCustomization(storageKey);
@@ -357,10 +344,7 @@ export function BlessingCardModal({
     const stored = readStoredCustomization(key);
     const currentParamKey = buildBlessingParamKey(target, {
       recipient: stored?.recipient ?? "",
-      recipient_role: stored?.recipient_role ?? "",
-      traits: stored?.traits ?? "",
-      hobbies: stored?.hobbies ?? "",
-      memories: stored?.memories ?? "",
+      custom_request: stored?.custom_request ?? "",
       style: stored?.style ?? "warm",
       length: stored?.length ?? "medium",
       emoji: stored?.emoji ?? true,
@@ -369,19 +353,13 @@ export function BlessingCardModal({
     const cachedEntry = targetKey ? readBlessingCache(key)[targetKey] : undefined;
     activeParamKeyRef.current = cachedEntry ? targetKey : "";
     const nextRecipient = stored?.recipient ?? "";
-    const nextRole = stored?.recipient_role ?? "";
-    const nextTraits = stored?.traits ?? "";
-    const nextHobbies = stored?.hobbies ?? "";
-    const nextMemories = stored?.memories ?? "";
+    const nextCustomRequest = stored?.custom_request ?? "";
     const nextStyle = stored?.style ?? "warm";
     const nextLength = stored?.length ?? "medium";
     const nextEmoji = stored?.emoji ?? true;
 
     setRecipient(nextRecipient);
-    setRecipientRole(nextRole);
-    setTraits(nextTraits);
-    setHobbies(nextHobbies);
-    setMemories(nextMemories);
+    setCustomRequest(nextCustomRequest);
     setStyle(nextStyle);
     setLength(nextLength);
     setEmoji(nextEmoji);
@@ -399,10 +377,7 @@ export function BlessingCardModal({
     } else {
       runGenerate(target, {
         recipient: nextRecipient,
-        recipient_role: nextRole,
-        traits: nextTraits,
-        hobbies: nextHobbies,
-        memories: nextMemories,
+        custom_request: nextCustomRequest,
         style: nextStyle,
         length: nextLength,
         emoji: nextEmoji,
@@ -448,13 +423,10 @@ export function BlessingCardModal({
 
   if (!target || !visual) return null;
 
-  const hasCustom = Boolean(recipient.trim() || recipientRole.trim() || traits.trim() || hobbies.trim() || memories.trim());
+  const hasCustom = Boolean(recipient.trim() || customRequest.trim());
   const persistSnapshot = (): StoredCustomization => ({
     recipient: recipient.trim(),
-    recipient_role: recipientRole.trim(),
-    traits: traits.trim(),
-    hobbies: hobbies.trim(),
-    memories: memories.trim(),
+    custom_request: customRequest.trim(),
     style,
     length,
     emoji,
@@ -474,10 +446,7 @@ export function BlessingCardModal({
     if (patch.emoji !== undefined) setEmoji(patch.emoji);
     const snapshot: StoredCustomization = {
       recipient: recipient.trim(),
-      recipient_role: recipientRole.trim(),
-      traits: traits.trim(),
-      hobbies: hobbies.trim(),
-      memories: memories.trim(),
+      custom_request: customRequest.trim(),
       style: nextStyle,
       length: nextLength,
       emoji: nextEmoji,
@@ -485,47 +454,11 @@ export function BlessingCardModal({
     runGenerate(target, snapshot, { persistCustomization: snapshot });
   };
 
-  const toggleTag = (field: "traits" | "hobbies", tag: string) => {
-    const current = field === "traits" ? traits : hobbies;
-    const parts = current.split(/[、,，\s]+/).map((item) => item.trim()).filter(Boolean);
-    const nextParts = parts.includes(tag) ? parts.filter((item) => item !== tag) : [...parts, tag];
-    const joined = nextParts.join("、");
-    if (field === "traits") setTraits(joined);
-    else setHobbies(joined);
-  };
-
-  const hasTag = (field: "traits" | "hobbies", tag: string) => {
-    const current = field === "traits" ? traits : hobbies;
-    return current.split(/[、,，\s]+/).includes(tag);
-  };
-
-  const applyTagsDraft = () => {
-    if (traitDraft.trim()) {
-      const merged = [traits.trim(), traitDraft.trim()].filter(Boolean).join("、");
-      setTraits(merged);
-      setTraitDraft("");
-    }
-    if (hobbyDraft.trim()) {
-      const merged = [hobbies.trim(), hobbyDraft.trim()].filter(Boolean).join("、");
-      setHobbies(merged);
-      setHobbyDraft("");
-    }
-  };
-
   const handleApplyCustom = () => {
-    const mergedTraits = [traits.trim(), traitDraft.trim()].filter(Boolean).join("、");
-    const mergedHobbies = [hobbies.trim(), hobbyDraft.trim()].filter(Boolean).join("、");
-    setTraits(mergedTraits);
-    setHobbies(mergedHobbies);
-    setTraitDraft("");
-    setHobbyDraft("");
     setCustomOpen(false);
     const snapshot: StoredCustomization = {
       recipient: recipient.trim(),
-      recipient_role: recipientRole.trim(),
-      traits: mergedTraits,
-      hobbies: mergedHobbies,
-      memories: memories.trim(),
+      custom_request: customRequest.trim(),
       style,
       length,
       emoji,
@@ -535,19 +468,11 @@ export function BlessingCardModal({
 
   const handleClearCustom = () => {
     setRecipient("");
-    setRecipientRole("");
-    setTraits("");
-    setHobbies("");
-    setMemories("");
-    setTraitDraft("");
-    setHobbyDraft("");
+    setCustomRequest("");
     setCustomOpen(false);
     runGenerate(target, {
       recipient: "",
-      recipient_role: "",
-      traits: "",
-      hobbies: "",
-      memories: "",
+      custom_request: "",
       style,
       length,
       emoji,
@@ -712,96 +637,46 @@ export function BlessingCardModal({
           <div className="blessing-custom-panel">
             <div className="blessing-custom-head">
               <strong><UserRound size={15} /> 人物专属定制</strong>
-              <small>填写的信息越多，祝福越贴心</small>
+              <small>AI 会理解你的要求并写进祝福</small>
             </div>
 
             <div className="blessing-custom-field">
-              <span>收祝福的人（名字 / 称呼 / 群体）</span>
+              <span>称呼（选填）</span>
               <input
                 value={recipient}
                 maxLength={40}
-                placeholder="例如：王老师、妈妈、课题组全体同学"
+                placeholder="例如：王老师、老妈、阿杰、课题组"
                 onChange={(event) => setRecipient(event.target.value)}
               />
             </div>
 
             <div className="blessing-custom-field">
-              <span>与我的关系 / 对方身份</span>
-              <div className="blessing-chip-cloud">
-                {RECIPIENT_ROLE_PRESETS.map((item) => (
+              <span>定制需求（选填）</span>
+              <textarea
+                value={customRequest}
+                maxLength={400}
+                rows={3}
+                placeholder="用大白话直接写，例如：用排比句写；特别感谢王老师上学期熬夜帮我改论文；结尾提一下也祝师母身体健康。"
+                onChange={(event) => setCustomRequest(event.target.value)}
+              />
+              <div className="blessing-chip-cloud compact blessing-requirement-chips">
+                {CUSTOM_REQUEST_SUGGESTIONS.map((item) => (
                   <button
-                    key={item.label}
+                    key={item}
                     type="button"
-                    className={recipientRole === item.label ? "active" : ""}
                     onClick={() => {
-                      const next = recipientRole === item.label ? "" : item.label;
-                      setRecipientRole(next);
-                      if (next && item.style) setStyle(item.style);
+                      setCustomRequest((prev) => {
+                        const trimmed = prev.trim();
+                        if (!trimmed) return item;
+                        if (trimmed.includes(item)) return trimmed;
+                        return `${trimmed.replace(/[；;。]+$/, "")}；${item}`;
+                      });
                     }}
                   >
-                    {item.label}
+                    {item}
                   </button>
                 ))}
               </div>
-            </div>
-
-            <div className="blessing-custom-field">
-              <span>性格特点</span>
-              <div className="blessing-chip-cloud compact">
-                {TRAIT_SUGGESTIONS.map((tag) => (
-                  <button
-                    key={tag}
-                    type="button"
-                    className={hasTag("traits", tag) ? "active" : ""}
-                    onClick={() => toggleTag("traits", tag)}
-                  >
-                    {tag}
-                  </button>
-                ))}
-              </div>
-              <input
-                className="blessing-inline-extra"
-                value={traitDraft}
-                maxLength={40}
-                placeholder="补充性格（回车添加）"
-                onChange={(event) => setTraitDraft(event.target.value)}
-                onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); applyTagsDraft(); } }}
-              />
-            </div>
-
-            <div className="blessing-custom-field">
-              <span>兴趣爱好</span>
-              <div className="blessing-chip-cloud compact">
-                {HOBBY_SUGGESTIONS.map((tag) => (
-                  <button
-                    key={tag}
-                    type="button"
-                    className={hasTag("hobbies", tag) ? "active" : ""}
-                    onClick={() => toggleTag("hobbies", tag)}
-                  >
-                    {tag}
-                  </button>
-                ))}
-              </div>
-              <input
-                className="blessing-inline-extra"
-                value={hobbyDraft}
-                maxLength={40}
-                placeholder="补充爱好（回车添加）"
-                onChange={(event) => setHobbyDraft(event.target.value)}
-                onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); applyTagsDraft(); } }}
-              />
-            </div>
-
-            <div className="blessing-custom-field">
-              <span>共同回忆 / 特别想说的话</span>
-              <textarea
-                value={memories}
-                maxLength={160}
-                rows={2}
-                placeholder="例如：一起备考的那个冬天、第一次见面时你帮我解围…"
-                onChange={(event) => setMemories(event.target.value)}
-              />
             </div>
 
             <div className="blessing-custom-actions">
