@@ -197,3 +197,80 @@ def test_snapshot_preserves_utc_offset_for_event_times(tmp_path):
     finally:
         main.app.dependency_overrides.pop(main.get_session, None)
         client.close()
+
+
+def test_snapshot_dedupes_ids_and_sanitizes_invalid_enums(tmp_path):
+    client = _client(tmp_path)
+    try:
+        r = client.put("/sync/snapshot", json={
+            "events": [
+                {"id": "ev-dup", "title": "第一条", "deadline_at": "2026-12-28T10:00:00+08:00", "status": "completed", "priority": "medium", "extraction_method": "unknown"},
+                {"id": "ev-dup", "title": "重复ID", "deadline_at": "2026-12-28T11:00:00+08:00"},
+            ],
+            "tags": [
+                {"id": "tag-dup", "name": "标签A"},
+                {"id": "tag-dup", "name": "标签B"},
+            ],
+            "birthdays": [
+                {"id": "b-dup", "name": "甲"},
+                {"id": "b-dup", "name": "乙"},
+            ],
+            "notes": [
+                {"id": "n-dup", "title": "笔记1", "tags": {"bad": "type"}},
+                {"id": "n-dup", "title": "笔记2"},
+            ],
+        })
+        assert r.status_code == 200, r.text
+        snap = client.get("/sync/snapshot").json()
+        assert len(snap["events"]) == 1
+        assert snap["events"][0]["title"] == "第一条"
+        assert snap["events"][0]["status"] == "pending"
+        assert snap["events"][0]["priority"] == "normal"
+        assert snap["events"][0]["extraction_method"] == "manual"
+        assert len(snap["tags"]) == 1
+        assert len(snap["birthdays"]) == 1
+        assert len(snap["notes"]) == 1
+
+        client.patch("/settings/preferences", json={"timezone": "Asia/Shanghai"})
+        assert client.get("/bootstrap").status_code == 200
+    finally:
+        main.app.dependency_overrides.pop(main.get_session, None)
+        client.close()
+
+
+def test_snapshot_repairs_previously_corrupted_enum_rows(tmp_path):
+    from datetime import datetime, timezone
+
+    engine = create_engine(
+        f"sqlite:///{tmp_path / 'corrupt.db'}",
+        connect_args={"check_same_thread": False},
+    )
+    SQLModel.metadata.create_all(engine)
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    with Session(engine) as session:
+        user = User(username="corrupt-user", password_hash=hash_password("test-password"))
+        session.add(user)
+        session.commit()
+        session.refresh(user)
+        session.add(AuthSession(token="corrupt-token", user_id=user.id))
+        session.connection().exec_driver_sql(
+            "INSERT INTO event (id, user_id, title, issued_at, deadline_at, status, priority, reminder_enabled, confidence, extraction_method, participants_json, warnings_json, note_images_json, timezone, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ("ev-corrupt", user.id, "脏数据事件", now.isoformat(), now.isoformat(), "completed", "medium", 0, 1.0, "bad_method", "[]", "[]", "[]", "Asia/Shanghai", now.isoformat(), now.isoformat()),
+        )
+        session.commit()
+
+    def override_session():
+        with Session(engine) as session:
+            yield session
+
+    main.app.dependency_overrides[main.get_session] = override_session
+    client = TestClient(main.app, raise_server_exceptions=True)
+    client.headers["Authorization"] = "Bearer corrupt-token"
+    try:
+        snap = client.get("/sync/snapshot")
+        assert snap.status_code == 200, snap.text
+        ev = next(item for item in snap.json()["events"] if item["id"] == "ev-corrupt")
+        assert ev["status"] == "pending" and ev["priority"] == "normal"
+    finally:
+        main.app.dependency_overrides.pop(main.get_session, None)
+        client.close()

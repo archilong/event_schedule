@@ -726,25 +726,36 @@ function comparableEvent(event: EventItem) {
   const startAt = comparableDate(event.start_at);
   return {
     id: event.id,
-    title: event.title,
+    title: event.title || "未命名事件",
     deadline_at: comparableDate(event.deadline_at),
     start_at: startAt === issuedAt ? null : startAt,
     reminder_enabled: reminderEnabled,
     reminder_at: reminderEnabled ? comparableDate(event.reminder_at) : null,
-    status: event.status,
-    priority: event.priority,
+    status: event.status || "pending",
+    priority: event.priority || "normal",
     tag_id: event.tag_id ?? null,
     source_id: event.source_id ?? null,
-    confidence: Number(event.confidence ?? 0),
+    confidence: Math.round(Number(event.confidence ?? 0) * 100) / 100,
     extraction_method: event.extraction_method || "manual",
     location: event.location ?? null,
     participants: Array.isArray(event.participants) ? event.participants : [],
     source_quote: event.source_quote ?? null,
     warnings: Array.isArray(event.warnings) ? event.warnings : [],
     notes: event.notes ?? null,
-    note_images: Array.isArray(event.note_images) ? event.note_images : [],
-    timezone: event.timezone || "Asia/Shanghai",
+    note_images: Array.isArray(event.note_images) ? event.note_images.map(comparableImageUrl).filter(Boolean) : [],
+    timezone: event.timezone || snapshotZoneFallback || "Asia/Shanghai",
   };
+}
+
+let snapshotZoneFallback = "";
+
+function comparableImageUrl(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  if (!trimmed) return "";
+  const marker = "/notes/assets/";
+  const idx = trimmed.indexOf(marker);
+  return idx >= 0 ? trimmed.slice(idx) : trimmed;
 }
 
 function comparableTag(tag: Tag) {
@@ -807,9 +818,9 @@ function comparableHoliday(item: HolidayItem) {
 function comparableNote(note: NoteItem) {
   return {
     id: note.id,
-    title: note.title,
+    title: note.title || "未命名笔记",
     content_html: note.content_html || "",
-    tags: Array.isArray(note.tags) ? note.tags : [],
+    tags: Array.isArray(note.tags) ? note.tags.filter((t): t is string => typeof t === "string") : [],
     group_id: note.group_id ?? null,
     linked_event_id: note.linked_event_id ?? null,
     pinned: Boolean(note.pinned),
@@ -818,11 +829,13 @@ function comparableNote(note: NoteItem) {
 }
 
 function comparableSnapshot(snapshot: SyncSnapshot) {
+  snapshotZoneFallback = snapshot.preferences?.timezone || "Asia/Shanghai";
   const sortById = <T extends { id: string }>(items: T[]) =>
     items.map(stableValue).sort((left, right) =>
       String((left as { id: string }).id).localeCompare(String((right as { id: string }).id)));
   const eventIds = new Set(snapshot.events.map((event) => event.id));
   const tagIds = new Set(snapshot.tags.map((tag) => tag.id));
+  const groupIds = new Set((snapshot.note_groups ?? []).map((group) => group.id));
   return stableValue({
     events: sortById(snapshot.events.map((event) => comparableEvent({
       ...event,
@@ -837,12 +850,13 @@ function comparableSnapshot(snapshot: SyncSnapshot) {
     notes: sortById(snapshot.notes.map((note) => comparableNote({
       ...note,
       linked_event_id: note.linked_event_id && eventIds.has(note.linked_event_id) ? note.linked_event_id : null,
+      group_id: note.group_id && groupIds.has(note.group_id) ? note.group_id : null,
     }))),
     preferences: {
       knowledge_auto_refine: snapshot.preferences?.knowledge_auto_refine ?? true,
       holiday_reminder_enabled: snapshot.preferences?.holiday_reminder_enabled ?? true,
       holiday_calendar_enabled: snapshot.preferences?.holiday_calendar_enabled ?? true,
-      timezone: snapshot.preferences?.timezone ?? "",
+      timezone: snapshot.preferences?.timezone || "Asia/Shanghai",
     },
   });
 }
@@ -863,9 +877,19 @@ export function toSyncSnapshot(workspace: LocalWorkspace): SyncSnapshot {
       knowledge_auto_refine: workspace.preferences?.knowledge_auto_refine !== false,
       holiday_reminder_enabled: workspace.preferences?.holiday_reminder_enabled !== false,
       holiday_calendar_enabled: workspace.preferences?.holiday_calendar_enabled !== false,
-      timezone: typeof workspace.preferences?.timezone === "string" ? workspace.preferences.timezone : "",
+      timezone: (typeof workspace.preferences?.timezone === "string" && workspace.preferences.timezone)
+        || (typeof window !== "undefined" ? readStoredAppTimeZone() : "")
+        || "Asia/Shanghai",
     },
   };
+}
+
+function readStoredAppTimeZone(): string {
+  try {
+    return window.localStorage.getItem("event_schedule_timezone_v1") || "";
+  } catch {
+    return "";
+  }
 }
 
 export function localSnapshotFingerprint(snapshot: SyncSnapshot) {
@@ -1029,6 +1053,7 @@ export interface WorkspaceDiffSummary {
   anniversaries: WorkspaceDiffBucket;
   holidays: WorkspaceDiffBucket;
   notes: WorkspaceDiffBucket;
+  noteGroups: WorkspaceDiffBucket;
 }
 
 export function workspaceDiffSummary(workspace: LocalWorkspace, remote: SyncSnapshot): WorkspaceDiffSummary {
@@ -1039,6 +1064,7 @@ export function workspaceDiffSummary(workspace: LocalWorkspace, remote: SyncSnap
     anniversaries: Array<{ id: string }>;
     holidays: Array<{ id: string }>;
     notes: Array<{ id: string }>;
+    note_groups: Array<{ id: string }>;
   };
   const remoteComparable = comparableSnapshot(remote) as unknown as typeof localComparable;
   const compareBucket = (left: Array<{ id: string }>, right: Array<{ id: string }>): WorkspaceDiffBucket => {
@@ -1070,6 +1096,7 @@ export function workspaceDiffSummary(workspace: LocalWorkspace, remote: SyncSnap
     anniversaries: compareBucket(localComparable.anniversaries, remoteComparable.anniversaries),
     holidays: compareBucket(localComparable.holidays, remoteComparable.holidays),
     notes: compareBucket(localComparable.notes, remoteComparable.notes),
+    noteGroups: compareBucket(localComparable.note_groups, remoteComparable.note_groups),
   };
 }
 

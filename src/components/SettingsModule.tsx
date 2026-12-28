@@ -42,7 +42,6 @@ import {
   resolveDefaultModel,
 } from "../utils/appHelpers";
 import { groupTags, sortTags } from "../utils/tags";
-import { AppleSelect } from "./ApplePicker";
 import { TIMEZONE_OPTIONS, formatInTimeZone, getActiveTimeZone, getPhoneTimeZone } from "../utils/timezone";
 
 export type SettingsSection =
@@ -192,6 +191,62 @@ export function SettingsModule({
   const [liveVersionCode, setLiveVersionCode] = useState(__APP_VERSION_CODE__);
   const [selectedTagParentId, setSelectedTagParentId] = useState<string | null>(null);
   const [passwordMessage, setPasswordMessage] = useState<string | null>(null);
+  const [timezonePickerOpen, setTimezonePickerOpen] = useState(false);
+  const [timezoneQuery, setTimezoneQuery] = useState("");
+  const [timezoneSaving, setTimezoneSaving] = useState(false);
+  const [timezoneError, setTimezoneError] = useState("");
+
+  useEffect(() => {
+    if (!timezonePickerOpen) return undefined;
+    const onBack = (event: Event) => {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (!timezoneSaving) setTimezonePickerOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !timezoneSaving) setTimezonePickerOpen(false);
+    };
+    window.addEventListener(appBackEventName || "event-schedule-back", onBack, true);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener(appBackEventName || "event-schedule-back", onBack, true);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [appBackEventName, timezonePickerOpen, timezoneSaving]);
+
+  const timezoneChoices = useMemo(() => {
+    const phoneTz = getPhoneTimeZone();
+    const list: Array<{ value: string; label: string; sublabel: string }> = [
+      {
+        value: "Asia/Shanghai",
+        label: "中国标准时间（上海 / 北京）",
+        sublabel: "UTC+8 · 默认时区",
+      },
+    ];
+    if (phoneTz !== "Asia/Shanghai") {
+      list.push({
+        value: phoneTz,
+        label: `手机当前时区（${phoneTz}）`,
+        sublabel: "与这台手机系统时间一致",
+      });
+    }
+    for (const item of TIMEZONE_OPTIONS) {
+      if (item.value === "Asia/Shanghai" || item.value === phoneTz) continue;
+      const cityPart = item.label.split("（")[0];
+      const offsetPart = item.label.match(/（(.*?)）/)?.[1] || "";
+      list.push({ value: item.value, label: cityPart, sublabel: offsetPart });
+    }
+    const query = timezoneQuery.trim().toLowerCase();
+    if (!query) return list;
+    return list.filter((entry) => `${entry.label} ${entry.sublabel} ${entry.value}`.toLowerCase().includes(query));
+  }, [timezoneQuery]);
+
+  const currentTimezoneLabel = useMemo(() => {
+    if (timezone === "Asia/Shanghai") return "中国标准时间（上海 / 北京）";
+    if (timezone === getPhoneTimeZone()) return `手机当前时区（${timezone}）`;
+    const fromPreset = TIMEZONE_OPTIONS.find((item) => item.value === timezone)?.label;
+    return fromPreset || timezone;
+  }, [timezone]);
 
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return;
@@ -390,40 +445,28 @@ export function SettingsModule({
                 <ChevronRight size={17} className="apple-chevron" />
               </button>
 
-              <div className="apple-list-row static settings-timezone-row">
+              <button
+                type="button"
+                className="apple-list-row settings-timezone-card-btn"
+                onClick={() => {
+                  setTimezoneQuery("");
+                  setTimezoneError("");
+                  setTimezonePickerOpen(true);
+                }}
+              >
                 <span className="apple-row-icon blue">
                   <Clock3 size={16} />
                 </span>
                 <div className="apple-row-text">
                   <span className="apple-row-title">时区</span>
-                  <small className="apple-row-sub">
-                    当前 {formatInTimeZone(new Date(), { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }, timezone)}
-                    {timezone === getPhoneTimeZone() ? "（与手机时区一致）" : `（手机：${getPhoneTimeZone()}）`}
-                  </small>
+                  <small className="apple-row-sub">{currentTimezoneLabel}</small>
                 </div>
-                <div className="settings-timezone-picker">
-                  <AppleSelect
-                    compact
-                    value={timezone}
-                    title="选择应用时区"
-                    options={[
-                      { value: getPhoneTimeZone(), label: `手机当前时区（${getPhoneTimeZone()}）` },
-                      { value: "Asia/Shanghai", label: "默认：东八区上海时间（UTC+8）" },
-                      ...TIMEZONE_OPTIONS
-                        .filter((item) => item.value !== getPhoneTimeZone() && item.value !== "Asia/Shanghai")
-                        .map((item) => ({ value: item.value, label: item.label })),
-                      ...(!TIMEZONE_OPTIONS.some((item) => item.value === timezone) && timezone !== getPhoneTimeZone()
-                        ? [{ value: timezone, label: `${timezone}（当前时区）` }]
-                        : []),
-                    ]}
-                    onChange={(next) => void onTimezoneChange(next)}
-                  />
-                </div>
-              </div>
+                <span className="settings-timezone-card-time">
+                  {formatInTimeZone(new Date(), { hour: "2-digit", minute: "2-digit" }, timezone)}
+                </span>
+                <ChevronRight size={17} className="apple-chevron" />
+              </button>
             </div>
-            <p className="settings-timezone-footnote">
-              切换时区后，事件卡片、日历日期归属、提醒时间和 AI 助手显示的时间都会按新时区重新换算，已保存事件对应的时刻不会改变。
-            </p>
           </div>
 
           {/* Group 1.5: AI 与知识库 */}
@@ -662,6 +705,89 @@ export function SettingsModule({
             )}
           </div>
         </div>
+      )}
+
+      {timezonePickerOpen && createPortal(
+        <div
+          className="apple-sheet-backdrop timezone-sheet-backdrop"
+          role="presentation"
+          onClick={() => { if (!timezoneSaving) setTimezonePickerOpen(false); }}
+        >
+          <div
+            className="apple-picker-sheet timezone-picker-sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-label="选择时区"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="apple-sheet-handle" aria-hidden="true" />
+            <div className="apple-sheet-header">
+              <h3>选择时区</h3>
+              <button
+                type="button"
+                className="apple-sheet-close"
+                aria-label="关闭时区选择"
+                disabled={timezoneSaving}
+                onClick={() => setTimezonePickerOpen(false)}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="timezone-picker-search">
+              <Search size={16} />
+              <input
+                value={timezoneQuery}
+                placeholder="搜索城市或时区，例如：上海、东京、纽约"
+                onChange={(event) => setTimezoneQuery(event.target.value)}
+                autoFocus
+              />
+            </div>
+            <div className="apple-sheet-options timezone-sheet-options" role="listbox" aria-label="时区列表">
+              {timezoneChoices.length === 0 && (
+                <div className="timezone-sheet-empty">没有找到匹配的时区</div>
+              )}
+              {timezoneChoices.map((option) => {
+                const selected = option.value === timezone;
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    className={`apple-sheet-option${selected ? " is-selected" : ""}`}
+                    disabled={timezoneSaving}
+                    onClick={async () => {
+                      if (selected) {
+                        setTimezonePickerOpen(false);
+                        return;
+                      }
+                      setTimezoneSaving(true);
+                      setTimezoneError("");
+                      try {
+                        await onTimezoneChange(option.value);
+                        setTimezonePickerOpen(false);
+                      } catch (error) {
+                        setTimezoneError(error instanceof Error ? error.message : "时区保存失败，请稍后重试");
+                      } finally {
+                        setTimezoneSaving(false);
+                      }
+                    }}
+                  >
+                    <span className="apple-sheet-option-main">
+                      <span className="apple-sheet-option-text">
+                        <strong>{option.label}</strong>
+                        <small>{option.sublabel} · {formatInTimeZone(new Date(), { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }, option.value)}</small>
+                      </span>
+                    </span>
+                    {selected && <span className="apple-sheet-check"><Check size={20} /></span>}
+                  </button>
+                );
+              })}
+            </div>
+            {timezoneError && <p className="timezone-sheet-error" role="alert">{timezoneError}</p>}
+          </div>
+        </div>,
+        document.body,
       )}
     </section>
   );

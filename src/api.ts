@@ -77,9 +77,14 @@ async function materializeEventNoteImages(
         materialized.push(existing);
         continue;
       }
-      const asset = await uploadNoteAssetFile(dataUrlToFile(image, index));
-      uploaded?.set(image, asset.url);
-      materialized.push(asset.url);
+      try {
+        const asset = await uploadNoteAssetFile(dataUrlToFile(image, index));
+        uploaded?.set(image, asset.url);
+        materialized.push(asset.url);
+      } catch {
+        // One failed image upload must not block syncing all other data.
+        continue;
+      }
     } else {
       materialized.push(image);
     }

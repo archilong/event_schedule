@@ -4353,3 +4353,74 @@ body {
   font-size: 12px;
   line-height: 1.55;
 }
+
+.settings-timezone-card-btn {
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.settings-timezone-card-btn:active {
+  background: rgba(120, 120, 128, 0.08);
+}
+
+.settings-timezone-card-time {
+  flex: 0 0 auto;
+  font-size: 13px;
+  color: var(--muted, #8e8e93);
+  font-variant-numeric: tabular-nums;
+}
+
+.timezone-picker-sheet {
+  display: flex;
+  flex-direction: column;
+  max-height: min(76dvh, 620px);
+}
+
+.timezone-picker-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 16px 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(118, 118, 128, 0.1);
+  color: #8e8e93;
+}
+
+.timezone-picker-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font-size: 14px;
+}
+
+.timezone-sheet-options {
+  overflow-y: auto;
+  padding-bottom: 18px;
+}
+
+.timezone-sheet-empty {
+  padding: 24px 16px;
+  text-align: center;
+  color: #8e8e93;
+  font-size: 14px;
+}
+
+.timezone-sheet-error {
+  margin: 0 16px 14px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(255, 59, 48, 0.1);
+  color: #ff3b30;
+  font-size: 13px;
+}
+
+:root[data-theme="deep"] .timezone-picker-search {
+  background: rgba(118, 118, 128, 0.22);
+}

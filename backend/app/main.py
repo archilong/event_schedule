@@ -15,7 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, or_, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import aliased
 from sqlmodel import Session, col, select
 
@@ -194,7 +194,7 @@ def _request_origin(request: Request) -> str:
 
 ALLOWED_CORS_ORIGINS = _parse_allowed_cors_origins()
 
-app = FastAPI(title="事件管家 API", version="0.0.67")
+app = FastAPI(title="事件管家 API", version="0.0.68")
 
 app.add_middleware(
     CORSMiddleware,
@@ -3512,6 +3512,7 @@ def _snapshot_event_dict(event: Event, source_type: SourceType | None = None) ->
 
 @app.get("/sync/snapshot", response_model=SyncSnapshotRead)
 def get_sync_snapshot(session: SessionDep, user: CurrentUser) -> SyncSnapshotRead:
+    _repair_corrupt_event_enums(session, user.id)
     if ensure_builtin_holidays(session, user) or session.new or session.dirty:
         session.commit()
     events = session.exec(select(Event).where(Event.user_id == user.id)).all()
@@ -3606,6 +3607,81 @@ def _snapshot_note_images(value: Any) -> list[str]:
     return images
 
 
+def _dedupe_snapshot_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    seen: set[str] = set()
+    result: list[dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        raw_id = item.get("id")
+        item_id = str(raw_id)[:64] if raw_id else ""
+        if not item_id or item_id in seen:
+            continue
+        seen.add(item_id)
+        normalized = dict(item)
+        normalized["id"] = item_id
+        result.append(normalized)
+    return result
+
+
+def _snapshot_enum(value: Any, enum_cls: type, default: Any) -> Any:
+    raw = str(value or "").strip()
+    for member in enum_cls:
+        if raw == member.value:
+            return member
+    return default
+
+
+def _snapshot_hhmm(value: Any, default: str = "10:00") -> str:
+    text = str(value or default)[:5]
+    return text if re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", text) else default
+
+
+def _snapshot_str_list(value: Any, limit: int = 20, item_limit: int = 40) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    out: list[str] = []
+    for entry in value:
+        if isinstance(entry, str) and entry.strip():
+            out.append(entry.strip()[:item_limit])
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _snapshot_num(value: Any, default: float = 0.0) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _repair_corrupt_event_enums(session: Session, user_id: str) -> bool:
+    """Convert legacy/invalid raw enum strings via SQL UPDATE so ORM reads never crash."""
+    changed = False
+    status_values = {item.value for item in EventStatus}
+    priority_values = {item.value for item in Priority}
+    method_values = {item.value for item in ExtractionMethod}
+    rows = session.connection().exec_driver_sql(
+        "SELECT id, status, priority, extraction_method FROM event WHERE user_id = ?",
+        (user_id,),
+    ).fetchall()
+    for row_id, status_val, priority_val, method_val in rows:
+        fixed_status = status_val if status_val in status_values else "pending"
+        fixed_priority = priority_val if priority_val in priority_values else "normal"
+        fixed_method = method_val if method_val in method_values else "manual"
+        if fixed_status != status_val or fixed_priority != priority_val or fixed_method != method_val:
+            session.connection().exec_driver_sql(
+                "UPDATE event SET status = ?, priority = ?, extraction_method = ? WHERE id = ?",
+                (fixed_status, fixed_priority, fixed_method, row_id),
+            )
+            changed = True
+    if changed:
+        session.commit()
+        session.expire_all()
+    return changed
+
+
 @app.put("/sync/snapshot")
 def put_sync_snapshot(
     payload: SyncSnapshotWrite,
@@ -3615,27 +3691,79 @@ def put_sync_snapshot(
 ) -> dict[str, Any]:
     from sqlalchemy import delete as sql_delete
 
+    clean_events = _dedupe_snapshot_items(payload.events)
+    clean_tags = _dedupe_snapshot_items(payload.tags)
+    clean_birthdays = _dedupe_snapshot_items(payload.birthdays)
+    clean_anniversaries = _dedupe_snapshot_items(payload.anniversaries)
+    clean_holidays = _dedupe_snapshot_items(payload.holidays or []) if payload.holidays is not None else None
+    clean_groups = _dedupe_snapshot_items(payload.note_groups or []) if payload.note_groups is not None else None
+    clean_notes = _dedupe_snapshot_items(payload.notes)
+
+    # IDs are globally unique primary keys; remap any ID already owned by another account.
+    for model, items in (
+        (Event, clean_events),
+        (Tag, clean_tags),
+        (Birthday, clean_birthdays),
+        (Anniversary, clean_anniversaries),
+        (Holiday, clean_holidays or []),
+        (NoteGroup, clean_groups or []),
+        (Note, clean_notes),
+    ):
+        if not items:
+            continue
+        candidate_ids = [str(item["id"]) for item in items]
+        rows = session.exec(
+            select(model).where(col(model.id).in_(candidate_ids))  # type: ignore[attr-defined]
+        ).all()
+        conflicting = {row.id for row in rows if row.user_id != user.id}
+        if conflicting:
+            remap: dict[str, str] = {}
+            for item in items:
+                old_id = str(item["id"])
+                if old_id in conflicting:
+                    new_id_value = f"{user.id[:8]}-{new_id()}"[:64]
+                    remap[old_id] = new_id_value
+                    item["id"] = new_id_value
+            for item in items:
+                pid = str(item.get("parent_id") or "")
+                if pid in remap:
+                    item["parent_id"] = remap[pid]
+                tag_ref = str(item.get("tag_id") or "")
+                if tag_ref in remap:
+                    item["tag_id"] = remap[tag_ref]
+                group_ref = str(item.get("group_id") or "")
+                if group_ref in remap:
+                    item["group_id"] = remap[group_ref]
+                linked_ref = str(item.get("linked_event_id") or "")
+                if linked_ref in remap:
+                    item["linked_event_id"] = remap[linked_ref]
+
     session.exec(sql_delete(KnowledgeChunk).where(KnowledgeChunk.user_id == user.id))
     session.exec(sql_delete(KnowledgeCard).where(KnowledgeCard.user_id == user.id))
     session.exec(sql_delete(NoteRevision).where(NoteRevision.user_id == user.id))
+    # Detach assets instead of leaving dangling FKs; image files are shared by URL.
+    session.connection().exec_driver_sql(
+        "UPDATE noteasset SET note_id = NULL WHERE note_id IN (SELECT id FROM note WHERE user_id = ?)",
+        (user.id,),
+    )
     session.exec(sql_delete(Note).where(Note.user_id == user.id))
-    if payload.note_groups is not None:
+    if clean_groups is not None:
         session.exec(sql_delete(NoteGroup).where(NoteGroup.user_id == user.id))
     session.exec(sql_delete(Event).where(Event.user_id == user.id))
     session.exec(sql_delete(Birthday).where(Birthday.user_id == user.id))
     session.exec(sql_delete(Anniversary).where(Anniversary.user_id == user.id))
-    if payload.holidays is not None:
+    if clean_holidays is not None:
         session.exec(sql_delete(Holiday).where(Holiday.user_id == user.id))
     session.exec(sql_delete(Tag).where(Tag.user_id == user.id))
 
     tag_ids = {
         str(item["id"])[:64]
-        for item in payload.tags
+        for item in clean_tags
         if item.get("id") and item.get("name")
     }
     event_ids = {
         str(item["id"])[:64]
-        for item in payload.events
+        for item in clean_events
         if item.get("id") and item.get("title") and item.get("deadline_at")
     }
     source_ids = {
@@ -3658,7 +3786,7 @@ def put_sync_snapshot(
     if payload.preferences.get("timezone"):
         user.timezone = normalize_timezone_name(str(payload.preferences.get("timezone")), _user_timezone(user))
 
-    tag_items = [item for item in payload.tags if item.get("id") and item.get("name")]
+    tag_items = [item for item in clean_tags if item.get("id") and item.get("name")]
     pending_tags = list(tag_items)
     inserted_tag_ids: set[str] = set()
     while pending_tags:
@@ -3699,7 +3827,7 @@ def put_sync_snapshot(
             break
         pending_tags = next_pending
     session.flush()
-    for item in payload.events:
+    for item in clean_events:
         if not item.get("id") or not item.get("title") or not item.get("deadline_at"):
             continue
         tag_id = str(item["tag_id"])[:64] if item.get("tag_id") and str(item["tag_id"])[:64] in tag_ids else None
@@ -3707,59 +3835,74 @@ def put_sync_snapshot(
         reminder_enabled = bool(item.get("reminder_enabled"))
         reminder_at = _parse_snapshot_datetime(item.get("reminder_at"))
         deadline_at = _parse_snapshot_datetime(item.get("deadline_at")) or utc_now()
+        start_at = _parse_snapshot_datetime(item.get("start_at"))
         if reminder_enabled and reminder_at and reminder_at > deadline_at:
             reminder_enabled = False
             reminder_at = None
+        confidence = min(1.0, max(0.0, _snapshot_num(item.get("confidence"), 0.0)))
         session.add(Event(
             id=str(item["id"])[:64],
             user_id=user.id,
-            title=str(item["title"])[:500],
-            issued_at=_parse_snapshot_datetime(item.get("issued_at")) or utc_now(),
-            deadline_at=_parse_snapshot_datetime(item.get("deadline_at")) or utc_now(),
-            start_at=_parse_snapshot_datetime(item.get("start_at")),
+            title=str(item["title"]).strip()[:500] or "未命名事件",
+            issued_at=_parse_snapshot_datetime(item.get("issued_at")) or deadline_at or utc_now(),
+            deadline_at=deadline_at,
+            start_at=start_at,
             reminder_enabled=reminder_enabled,
             reminder_at=reminder_at,
-            status=item.get("status") or "pending",
-            priority=item.get("priority") or "normal",
+            status=_snapshot_enum(item.get("status"), EventStatus, EventStatus.pending),
+            priority=_snapshot_enum(item.get("priority"), Priority, Priority.normal),
             tag_id=tag_id,
             source_id=source_id,
-            confidence=float(item.get("confidence") or 0),
-            extraction_method=item.get("extraction_method") or "manual",
-            location=item.get("location"),
-            participants_json=dumps_json(item.get("participants") or []),
-            source_quote=item.get("source_quote"),
-            warnings_json=dumps_json(item.get("warnings") or []),
-            notes=item.get("notes"),
+            confidence=confidence,
+            extraction_method=_snapshot_enum(item.get("extraction_method"), ExtractionMethod, ExtractionMethod.manual),
+            location=str(item["location"])[:300] if item.get("location") is not None else None,
+            participants_json=dumps_json(_snapshot_str_list(item.get("participants"), 20, 80)),
+            source_quote=str(item["source_quote"])[:2000] if item.get("source_quote") is not None else None,
+            warnings_json=dumps_json(_snapshot_str_list(item.get("warnings"), 20, 200)),
+            notes=str(item["notes"])[:20000] if item.get("notes") is not None else None,
             note_images_json=dumps_json(_snapshot_note_images(item.get("note_images"))),
-            timezone=normalize_timezone_name(str(item.get("timezone") or _user_timezone(user)), _user_timezone(user)),
+            timezone=normalize_timezone_name(str(item.get("timezone") or _user_timezone(user)), _user_timezone(user))[:40],
             created_at=_parse_snapshot_datetime(item.get("created_at")) or utc_now(),
             updated_at=_parse_snapshot_datetime(item.get("updated_at")) or utc_now(),
         ))
-    for item in payload.birthdays:
+    for item in clean_birthdays:
         if not item.get("id") or not item.get("name"):
             continue
+        birth_month = min(12, max(1, int(item.get("birth_month") or 1)))
+        birth_day = min(30, max(1, int(item.get("birth_day") or 1)))
+        birth_year = None
+        if item.get("birth_year"):
+            try:
+                candidate_year = int(item["birth_year"])
+                if 1900 <= candidate_year <= 2200:
+                    birth_year = candidate_year
+            except (TypeError, ValueError):
+                birth_year = None
         session.add(Birthday(
             id=str(item["id"])[:64],
             user_id=user.id,
             name=str(item["name"])[:80],
             calendar_type="lunar" if item.get("calendar_type") == "lunar" else "solar",
-            birth_month=int(item.get("birth_month") or 1),
-            birth_day=int(item.get("birth_day") or 1),
-            birth_year=int(item["birth_year"]) if item.get("birth_year") else None,
+            birth_month=birth_month,
+            birth_day=birth_day,
+            birth_year=birth_year,
             is_leap_month=bool(item.get("is_leap_month")),
             reminder_enabled=bool(item.get("reminder_enabled", True)),
-            reminder_time=str(item.get("reminder_time") or "10:00")[:5],
-            notes=str(item.get("notes") or ""),
+            reminder_time=_snapshot_hhmm(item.get("reminder_time")),
+            notes=str(item.get("notes") or "")[:2000],
             created_at=_parse_snapshot_datetime(item.get("created_at")) or utc_now(),
             updated_at=_parse_snapshot_datetime(item.get("updated_at")) or utc_now(),
         ))
-    for item in payload.anniversaries:
+    for item in clean_anniversaries:
         if not item.get("id") or not item.get("name"):
             continue
         calendar_type = "lunar" if item.get("calendar_type") == "lunar" else "solar"
-        anniversary_month = int(item.get("anniversary_month") or 1)
-        anniversary_day = int(item.get("anniversary_day") or 1)
-        reminder_time = str(item.get("reminder_time") or "10:00")[:5]
+        try:
+            anniversary_month = int(item.get("anniversary_month") or 1)
+            anniversary_day = int(item.get("anniversary_day") or 1)
+        except (TypeError, ValueError):
+            continue
+        reminder_time = _snapshot_hhmm(item.get("reminder_time"))
         if not (1 <= anniversary_month <= 12 and 1 <= anniversary_day <= (30 if calendar_type == "lunar" else 31)):
             continue
         if calendar_type == "solar" and anniversary_month in (2, 4, 6, 9, 11):
@@ -3790,9 +3933,9 @@ def put_sync_snapshot(
             created_at=_parse_snapshot_datetime(item.get("created_at")) or utc_now(),
             updated_at=_parse_snapshot_datetime(item.get("updated_at")) or utc_now(),
         ))
-    if payload.holidays is not None:
+    if clean_holidays is not None:
         seen_holiday_ids: set[str] = set()
-        for item in payload.holidays:
+        for item in clean_holidays:
             if not item.get("id") or not item.get("name"):
                 continue
             holiday_id = str(item["id"])[:64]
@@ -3809,9 +3952,7 @@ def put_sync_snapshot(
             if calendar_type == "solar" and holiday_month in (2, 4, 6, 9, 11):
                 if holiday_day > (29 if holiday_month == 2 else 30):
                     continue
-            reminder_time = str(item.get("reminder_time") or "10:00")[:5]
-            if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", reminder_time):
-                reminder_time = "10:00"
+            reminder_time = _snapshot_hhmm(item.get("reminder_time"))
             session.add(Holiday(
                 id=holiday_id,
                 user_id=user.id,
@@ -3834,9 +3975,9 @@ def put_sync_snapshot(
     ensure_builtin_holidays(session, user)
     session.flush()
     group_ids: set[str] = set()
-    if payload.note_groups is not None:
+    if clean_groups is not None:
         seen_group_ids: set[str] = set()
-        for idx, item in enumerate(payload.note_groups):
+        for idx, item in enumerate(clean_groups):
             if not item.get("id") or not str(item.get("name") or "").strip():
                 continue
             group_id = str(item["id"])[:64]
@@ -3864,7 +4005,7 @@ def put_sync_snapshot(
         existing_groups = session.exec(select(NoteGroup).where(NoteGroup.user_id == user.id)).all()
         group_ids = {item.id for item in existing_groups}
     session.flush()
-    for item in payload.notes:
+    for item in clean_notes:
         if not item.get("id"):
             continue
         content_html = sanitize_note_html(str(item.get("content_html") or ""))
@@ -3881,7 +4022,7 @@ def put_sync_snapshot(
             title=str(item.get("title") or "未命名笔记")[:200],
             content_html=content_html,
             plain_text=plain_text_from_html(content_html) or str(item.get("plain_text") or "")[:1_000_000],
-            tags_json=dumps_json(item.get("tags") or []),
+            tags_json=dumps_json(_snapshot_str_list(item.get("tags"), 12, 40)),
             group_id=group_id,
             linked_event_id=linked_event_id,
             pinned=bool(item.get("pinned")),
@@ -3894,15 +4035,28 @@ def put_sync_snapshot(
         refresh_note_knowledge_index(session, note)
         if note.knowledge_enabled and user.knowledge_auto_refine:
             background_tasks.add_task(schedule_note_knowledge_refresh, note.id, user.id)
-    session.commit()
+    try:
+        session.commit()
+    except IntegrityError as exc:
+        session.rollback()
+        logger.warning("Snapshot upload integrity conflict for user %s: %s", user.id, exc)
+        raise HTTPException(status_code=409, detail="合并上传的数据存在重复或关联冲突，请重试一次") from exc
+    except SQLAlchemyError as exc:
+        session.rollback()
+        logger.exception("Snapshot upload database error for user %s", user.id)
+        raise HTTPException(status_code=400, detail="合并数据包含无法保存的字段格式，请检查异常记录") from exc
+    except Exception:
+        session.rollback()
+        logger.exception("Snapshot upload failed unexpectedly for user %s", user.id)
+        raise
     return {
         "status": "synced",
-        "events": len(payload.events),
-        "tags": len(payload.tags),
-        "birthdays": len(payload.birthdays),
-        "anniversaries": len(payload.anniversaries),
-        "holidays": len(payload.holidays or []),
-        "notes": len(payload.notes),
+        "events": len(clean_events),
+        "tags": len(clean_tags),
+        "birthdays": len(clean_birthdays),
+        "anniversaries": len(clean_anniversaries),
+        "holidays": len(clean_holidays or []),
+        "notes": len(clean_notes),
     }
 
 

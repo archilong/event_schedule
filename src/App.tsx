@@ -851,6 +851,7 @@ function App() {
       formatWorkspaceDiffLine("生日", "条", changes.birthdays),
       formatWorkspaceDiffLine("纪念日", "条", changes.anniversaries),
       formatWorkspaceDiffLine("节日", "条", changes.holidays),
+      formatWorkspaceDiffLine("笔记分组", "个", changes.noteGroups),
     ].join("\n");
     const remotePreference = remote.preferences?.knowledge_auto_refine !== false;
     const localPreference = localWorkspace.preferences?.knowledge_auto_refine !== false;
@@ -867,6 +868,11 @@ function App() {
     }
     if (localHolidayCalendar !== remoteHolidayCalendar) {
       preferenceDiffs.push(`“节日日历显示”：本地${localHolidayCalendar ? "开启" : "关闭"} / 云端${remoteHolidayCalendar ? "开启" : "关闭"}`);
+    }
+    const localTzValue = String(localWorkspace.preferences?.timezone || "Asia/Shanghai");
+    const remoteTzValue = String(remote.preferences?.timezone || "Asia/Shanghai");
+    if (localTzValue !== remoteTzValue) {
+      preferenceDiffs.push(`“时区”：本地 ${localTzValue} / 云端 ${remoteTzValue}`);
     }
     const preferenceNote = preferenceDiffs.length
       ? `\n\n以下偏好设置不一致，将随本次选择一并生效：\n- ${preferenceDiffs.join("\n- ")}`
@@ -913,7 +919,14 @@ function App() {
         };
         const uploadSnapshot = await prepareSyncSnapshotForUpload(toSyncSnapshot(mergedWorkspace));
         await api.putSyncSnapshot(uploadSnapshot);
-        const syncedRemote = await fetchRemoteSnapshot();
+        let syncedRemote: SyncSnapshot;
+        try {
+          syncedRemote = await fetchRemoteSnapshot();
+        } catch {
+          // The upload already succeeded; retry once before surfacing an error.
+          await new Promise((resolve) => window.setTimeout(resolve, 800));
+          syncedRemote = await fetchRemoteSnapshot();
+        }
         const syncedLocal = workspaceFromRemote(syncedRemote, mergedWorkspace);
         await replaceLocalWorkspace(userId, syncedLocal);
         await updateLocalSyncMeta(userId, { queue: [] });
@@ -987,6 +1000,7 @@ function App() {
     };
     refreshInFlightRef.current = true;
     try {
+      const [noteGroupsResult, notesResult] = await Promise.allSettled([api.noteGroups(), api.notes()]);
       try {
         const bootstrap = await api.bootstrap();
         const hydratedEvents = hydrateEventsReminders(bootstrap.events);
@@ -999,6 +1013,8 @@ function App() {
           anniversaries: bootstrap.anniversaries ?? [],
           holidays: bootstrap.holidays ?? [],
           models: bootstrap.models,
+          noteGroups: noteGroupsResult.status === "fulfilled" ? noteGroupsResult.value : (bootstrap as { note_groups?: import("./types").NoteGroup[] }).note_groups,
+          notes: notesResult.status === "fulfilled" ? notesResult.value : undefined,
         });
         writeBootstrapCache(authUser.id, { ...bootstrap, events: hydratedEvents });
         clearRefreshRetry();
@@ -1046,6 +1062,8 @@ function App() {
           anniversaries: anniversaryResult.status === "fulfilled" ? anniversaryResult.value : undefined,
           holidays: holidayResult.status === "fulfilled" ? holidayResult.value : undefined,
           models: nextModels,
+          noteGroups: noteGroupsResult.status === "fulfilled" ? noteGroupsResult.value : undefined,
+          notes: notesResult.status === "fulfilled" ? notesResult.value : undefined,
         });
         writeBootstrapCache(authUser.id, { events: nextEvents, tags: nextTags, models: nextModels, stats: nextStats, birthdays: nextBirthdays, anniversaries: nextAnniversaries, holidays: nextHolidays });
         clearRefreshRetry();
@@ -1216,6 +1234,13 @@ function App() {
             setHolidayReminderEnabled(remote.preferences?.holiday_reminder_enabled !== false);
             setHolidayCalendarEnabled(remote.preferences?.holiday_calendar_enabled !== false);
           } else if (isSnapshotEmpty(remote) || !workspacesEqual(current, remote)) {
+            // Never prompt for trivial preference-only differences (e.g. timezone sync): apply remote prefs silently.
+            const localDataOnly = { ...toSyncSnapshot(current), preferences: remote.preferences };
+            if (localSnapshotFingerprint(localDataOnly) === localSnapshotFingerprint(remote)) {
+              await applyRemoteSnapshotInBackground(userId, current, remote);
+              if (!cancelled) setSyncReady(true);
+              return;
+            }
             const baseline = metaAfterFlush.serverFingerprint;
             const legacyBaseline = isLegacySnapshotFingerprint(baseline);
             const remoteFingerprint = legacyBaseline
@@ -3813,6 +3838,10 @@ function CalendarView({
   const handleCalendarPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.pointerType === "mouse" && event.button !== 0) return;
     if (calendarSliding || calendarCollapsed) return;
+    if (isWebCalendar) {
+      calendarSwipeClickRef.current = false;
+      return;
+    }
     calendarSwipeClickRef.current = false;
     calendarDragRef.current = {
       startX: event.clientX,
@@ -3821,10 +3850,10 @@ function CalendarView({
       horizontal: null,
       lastX: event.clientX,
     };
-    event.currentTarget.setPointerCapture?.(event.pointerId);
   };
 
   const handleCalendarPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (isWebCalendar) return;
     const drag = calendarDragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
     const deltaX = event.clientX - drag.startX;
@@ -3837,6 +3866,8 @@ function CalendarView({
         calendarDragRef.current = null;
         return;
       }
+      // Capture only once an actual horizontal swipe is underway; plain taps keep native click targeting.
+      event.currentTarget.setPointerCapture?.(event.pointerId);
     }
     if (!drag.horizontal) return;
     const width = Math.max(1, event.currentTarget.clientWidth);
@@ -3846,6 +3877,7 @@ function CalendarView({
   };
 
   const finishCalendarSwipe = (event: ReactPointerEvent<HTMLDivElement>, cancelled = false) => {
+    if (isWebCalendar) return;
     const drag = calendarDragRef.current;
     calendarDragRef.current = null;
     if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
