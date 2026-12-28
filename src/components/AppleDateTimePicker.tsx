@@ -2,6 +2,7 @@ import { CalendarClock, ChevronDown, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { WheelColumn, type WheelColumnOption } from "./WheelDatePicker";
+import { getActiveTimeZone, getZonedParts, toZonedInputValue, zonedInputToIso } from "../utils/timezone";
 
 const APP_BACK_EVENT_NAME = "event-schedule-back";
 const WEEKDAY_NAMES = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
@@ -39,21 +40,21 @@ function parseLocalDateTime(value: string): Date | null {
   return date;
 }
 
-function toParts(date: Date): DateTimeParts {
-  return {
-    year: date.getFullYear(),
-    month: date.getMonth() + 1,
-    day: date.getDate(),
-    hour: date.getHours(),
-    minute: date.getMinutes(),
-  };
-}
-
 function parseParts(value: string, fallbackValue?: string): DateTimeParts {
-  const date = parseLocalDateTime(value)
-    ?? (fallbackValue ? parseLocalDateTime(fallbackValue) : null)
-    ?? new Date();
-  return toParts(date);
+  const tz = getActiveTimeZone();
+  if (value) {
+    const hasZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(value.trim());
+    const wall = toZonedInputValue(hasZone ? value : zonedInputToIso(value, tz), tz);
+    const d = parseLocalDateTime(wall) || new Date();
+    return { year: d.getFullYear(), month: d.getMonth() + 1, day: d.getDate(), hour: d.getHours(), minute: d.getMinutes() };
+  }
+  const fb = fallbackValue ? new Date(fallbackValue) : null;
+  if (fb && Number.isFinite(fb.getTime())) {
+    const p = getZonedParts(fb, tz);
+    return { year: p.year, month: p.month, day: p.day, hour: p.hour, minute: p.minute };
+  }
+  const p = getZonedParts(new Date(), tz);
+  return { year: p.year, month: p.month, day: p.day, hour: p.hour, minute: p.minute };
 }
 
 function formatValue(parts: DateTimeParts) {
@@ -61,7 +62,9 @@ function formatValue(parts: DateTimeParts) {
 }
 
 function formatDisplay(value: string) {
-  const date = parseLocalDateTime(value);
+  if (!value) return "";
+  const localStr = toZonedInputValue(value, getActiveTimeZone());
+  const date = localStr ? parseLocalDateTime(localStr) : null;
   if (!date) return "";
   return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日 ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
@@ -90,7 +93,7 @@ export function AppleDateTimePicker({
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<DateTimeParts>(() => parseParts(value, fallbackValue));
 
-  const currentYear = new Date().getFullYear();
+  const currentYear = getZonedParts(new Date(), getActiveTimeZone()).year;
   const minYear = Math.min(currentYear - 10, draft.year);
   const maxYear = Math.max(currentYear + 15, draft.year);
   const yearOptions = useMemo<WheelColumnOption[]>(
@@ -242,7 +245,7 @@ export function AppleDateTimePicker({
                 <button
                   type="button"
                   className="apple-nav-text-btn"
-                  onClick={() => setDraft(toParts(new Date()))}
+                  onClick={() => { const p = getZonedParts(new Date(), getActiveTimeZone()); setDraft({ year: p.year, month: p.month, day: p.day, hour: p.hour, minute: p.minute }); }}
                 >
                   回到现在
                 </button>
@@ -283,7 +286,7 @@ export function AppleDateTimePicker({
                 type="button"
                 className="apple-datetime-confirm"
                 onClick={() => {
-                  onChange(formatValue(draft));
+                  onChange(zonedInputToIso(formatValue(draft), getActiveTimeZone()));
                   setOpen(false);
                 }}
               >

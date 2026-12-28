@@ -98,6 +98,18 @@ import type { ActiveNoteContext } from "./components/NotesModule";
 import type { EventsPageAiBridge } from "./components/EventsModule";
 import type { SettingsSection } from "./components/SettingsModule";
 import { loadSourceImageBlob } from "./sourceImageCache";
+import {
+  formatInTimeZone,
+  getActiveTimeZone,
+  getPhoneTimeZone,
+  getZonedParts,
+  isValidTimeZone,
+  nowInTimeZoneDate,
+  setActiveTimeZone,
+  toZonedInputValue,
+  zonedDayKey,
+  zonedLocalDateAtMidday,
+} from "./utils/timezone";
 import type { AppUpdateInfo, AuthUser, EventItem, ModelProfile, NoteItem, Priority, Source, Stats, Tag, SyncSnapshot } from "./types";
 import {
   dismissPermissionPromptForToday,
@@ -651,6 +663,7 @@ function App() {
   const [permissionStatus, setPermissionStatus] = useState<NativePermissionStatus | null>(null);
   const [showPermissionPrompt, setShowPermissionPrompt] = useState(false);
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => readStoredTheme());
+  const [appTimezone, setAppTimezone] = useState<string>(() => getActiveTimeZone());
   const [featureVisibility, setFeatureVisibility] = useState<FeatureVisibility>(() => readStoredFeatureVisibility());
   const [reminderSettings, setReminderSettings] = useState<ReminderSettings>(() => readStoredReminderSettings());
   const [notesRefreshToken, setNotesRefreshToken] = useState(0);
@@ -781,6 +794,10 @@ function App() {
     }
     if (workspace.preferences?.holiday_calendar_enabled !== undefined) {
       setHolidayCalendarEnabled(workspace.preferences.holiday_calendar_enabled !== false);
+    }
+    if (typeof workspace.preferences?.timezone === "string" && workspace.preferences.timezone) {
+      setActiveTimeZone(workspace.preferences.timezone);
+      setAppTimezone(workspace.preferences.timezone);
     }
     setModels(workspace.models);
     setStats(workspace.stats);
@@ -1422,11 +1439,12 @@ function App() {
         item.deleted_at,
       ]),
       holidayReminderEnabled,
+      appTimezone,
     });
     if (reminderScheduleKeyRef.current === scheduleKey) return;
     reminderScheduleKeyRef.current = scheduleKey;
     void scheduleEventReminders(events, reminderSettings, birthdays, anniversaries, holidays, holidayReminderEnabled);
-  }, [anniversaries, birthdays, events, holidayReminderEnabled, holidays, reminderSettings]);
+  }, [anniversaries, appTimezone, birthdays, events, holidayReminderEnabled, holidays, reminderSettings]);
 
   useEffect(() => {
     if (!isAndroidBuild || !Capacitor.isNativePlatform()) return undefined;
@@ -1638,6 +1656,24 @@ function App() {
         if (local?.preferences?.holiday_calendar_enabled === undefined) {
           setHolidayCalendarEnabled(preferences.holiday_calendar_enabled);
         }
+        const localTz = typeof local?.preferences?.timezone === "string" ? local.preferences.timezone : "";
+        const serverTz = typeof preferences.timezone === "string" ? preferences.timezone : "";
+        const chosenTz = localTz || serverTz || getPhoneTimeZone();
+        if (isValidTimeZone(chosenTz)) {
+          setActiveTimeZone(chosenTz);
+          setAppTimezone(chosenTz);
+        }
+        if (!serverTz) {
+          // Persist phone timezone to backend so AI assistants immediately use it too.
+          try {
+            await api.updatePreferences({ timezone: chosenTz });
+          } catch {
+            // Offline; local queue already persisted it.
+          }
+        } else if (!localTz && isValidTimeZone(serverTz)) {
+          setActiveTimeZone(serverTz);
+          setAppTimezone(serverTz);
+        }
       } catch {
         // Keep the locally stored preference when the network is unavailable.
       }
@@ -1652,17 +1688,21 @@ function App() {
     const timer = window.setTimeout(() => {
       const now = new Date();
       const nowMs = now.getTime();
+      const tz = getActiveTimeZone();
       const dateKeyFormatter = new Intl.DateTimeFormat("en-CA", {
+        timeZone: tz,
         year: "numeric",
         month: "2-digit",
         day: "2-digit",
       });
       const timeFormatter = new Intl.DateTimeFormat("zh-CN", {
+        timeZone: tz,
         hour: "2-digit",
         minute: "2-digit",
         hour12: false,
       });
       const monthDayFormatter = new Intl.DateTimeFormat("zh-CN", {
+        timeZone: tz,
         month: "numeric",
         day: "numeric",
       });
@@ -2377,6 +2417,19 @@ function App() {
             stats={displayedStats}
             themeMode={themeMode}
             onThemeModeChange={setThemeMode}
+            timezone={appTimezone}
+            onTimezoneChange={async (next) => {
+              const previous = appTimezone;
+              setActiveTimeZone(next);
+              setAppTimezone(next);
+              try {
+                await api.updatePreferences({ timezone: next });
+              } catch (error) {
+                setActiveTimeZone(previous);
+                setAppTimezone(previous);
+                throw error;
+              }
+            }}
             featureItems={featureItems}
             featureVisibility={featureVisibility}
             onFeatureVisibilityChange={setFeatureVisibility}
@@ -3254,7 +3307,7 @@ function CreateEventModal({
   }
 
   const [title, setTitle] = useState("");
-  const [deadlineAt, setDeadlineAt] = useState(toLocalInput(initialDeadline.toISOString()));
+  const [deadlineAt, setDeadlineAt] = useState(initialDeadline.toISOString());
   const [tagId, setTagId] = useState("");
   const [priority, setPriority] = useState<Priority>("normal");
   const [location, setLocation] = useState("");
@@ -3298,7 +3351,7 @@ function CreateEventModal({
     const next = new Date();
     next.setDate(next.getDate() + daysFromToday);
     next.setHours(hour, 0, 0, 0);
-    setDeadlineAt(toLocalInput(next.toISOString()));
+    setDeadlineAt(next.toISOString());
   };
 
   const reminderIsPast = useMemo(() => {
@@ -3556,12 +3609,12 @@ function CalendarView({
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("active");
   const [createDate, setCreateDate] = useState<Date | null>(null);
   const [selectedDate, setSelectedDate] = useState(() => {
-    const today = new Date();
+    const today = nowInTimeZoneDate();
     today.setHours(0, 0, 0, 0);
     return today;
   });
   const [anchorDate, setAnchorDate] = useState(() => {
-    const date = new Date();
+    const date = nowInTimeZoneDate();
     date.setDate(1);
     date.setHours(0, 0, 0, 0);
     return date;
@@ -4068,7 +4121,7 @@ function CalendarView({
                             const dayBirthdays = birthdaysByDate.get(dateKey(day)) ?? [];
                             const dayAnniversaries = anniversariesByDate.get(dateKey(day)) ?? [];
                             const dayHolidays = holidaysByDate.get(dateKey(day)) ?? [];
-                            const today = isSameDay(day, new Date());
+                            const today = isSameDay(day, nowInTimeZoneDate());
                             const selected = isSameDay(day, selectedDate);
                             const outsideMonth = day.getMonth() !== month.date.getMonth() || day.getFullYear() !== month.date.getFullYear();
                             return (
@@ -4104,7 +4157,7 @@ function CalendarView({
               const dayBirthdays = birthdaysByDate.get(dateKey(day)) ?? [];
               const dayAnniversaries = anniversariesByDate.get(dateKey(day)) ?? [];
               const dayHolidays = holidaysByDate.get(dateKey(day)) ?? [];
-              const today = isSameDay(day, new Date());
+              const today = isSameDay(day, nowInTimeZoneDate());
               const selected = isSameDay(day, selectedDate);
               return (
                 <button
@@ -5195,7 +5248,7 @@ function EventDrawer({
 }) {
   const event = useMemo(() => normalizeEventItem(incomingEvent), [incomingEvent]);
   const [title, setTitle] = useState(event.title);
-  const [deadline, setDeadline] = useState(toLocalInput(event.deadline_at));
+  const [deadline, setDeadline] = useState(event.deadline_at);
   const [location, setLocation] = useState(event.location ?? "");
   const currentTag = event.tag_id ? tagMap.get(event.tag_id) : null;
   const currentTagIsSelectable = Boolean(currentTag && !currentTag.deleted_at);
@@ -5204,7 +5257,7 @@ function EventDrawer({
   const [status, setStatus] = useState<EventItem["status"]>(event.status);
   const [priority, setPriority] = useState<EventItem["priority"]>(event.priority);
   const [reminderEnabled, setReminderEnabled] = useState(Boolean(event.reminder_enabled));
-  const [reminderAt, setReminderAt] = useState(event.reminder_at ? toLocalInput(event.reminder_at) : "");
+  const [reminderAt, setReminderAt] = useState(event.reminder_at ?? "");
   const [notes, setNotes] = useState(event.notes ?? "");
   const [noteImages, setNoteImages] = useState<string[]>(event.note_images ?? []);
   const [message, setMessage] = useState<string | null>(null);
@@ -5219,14 +5272,14 @@ function EventDrawer({
   useEffect(() => {
     const nextTag = event.tag_id ? tagMap.get(event.tag_id) : null;
     setTitle(event.title);
-    setDeadline(toLocalInput(event.deadline_at));
+    setDeadline(event.deadline_at);
     setLocation(event.location ?? "");
     setTagId(nextTag && !nextTag.deleted_at ? event.tag_id ?? "" : "");
     setTagTouched(false);
     setStatus(event.status);
     setPriority(event.priority);
     setReminderEnabled(Boolean(event.reminder_enabled));
-    setReminderAt(event.reminder_at ? toLocalInput(event.reminder_at) : "");
+    setReminderAt(event.reminder_at ?? "");
     setNotes(event.notes ?? "");
     setNoteImages(event.note_images ?? []);
     setMessage(null);
@@ -6261,13 +6314,13 @@ function buildLocalStats(events: EventItem[]): Stats {
   const now = new Date();
   const actionable = (event: EventItem) => !["done", "archived", "trashed"].includes(event.status);
   const localDayKey = (date: Date) => dateKey(date);
-  const todayKey = localDayKey(now);
+  const todayKey = zonedDayKey(now, getActiveTimeZone());
   return {
     total: events.filter((event) => event.status !== "trashed").length,
     pending: events.filter((event) => event.status === "pending" || event.status === "in_progress").length,
     done: events.filter((event) => event.status === "done" || event.status === "archived").length,
     overdue: events.filter((event) => actionable(event) && new Date(event.deadline_at).getTime() < now.getTime()).length,
-    due_today: events.filter((event) => actionable(event) && localDayKey(new Date(event.deadline_at)) === todayKey).length,
+    due_today: events.filter((event) => actionable(event) && zonedDayKey(event.deadline_at, getActiveTimeZone()) === todayKey).length,
     due_soon: events.filter((event) => {
       const remaining = new Date(event.deadline_at).getTime() - now.getTime();
       return actionable(event) && remaining >= 0 && remaining <= 3 * 24 * 60 * 60 * 1000;
@@ -6601,24 +6654,23 @@ function startWebSpeechVoiceSession(onTranscript: (text: string) => void): Voice
 
 function formatDateTime(value: string | null) {
   if (!value) return "未识别";
-  const parsed = new Date(value);
-  if (!Number.isFinite(parsed.getTime())) return "未识别";
-  return new Intl.DateTimeFormat("zh-CN", {
+  const formatted = formatInTimeZone(value, {
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
-  }).format(parsed);
+    hour12: false,
+  });
+  return formatted || "未识别";
 }
 
 function formatTime(value: string | null) {
   if (!value) return "";
-  const parsed = new Date(value);
-  if (!Number.isFinite(parsed.getTime())) return "";
-  return new Intl.DateTimeFormat("zh-CN", {
+  return formatInTimeZone(value, {
     hour: "2-digit",
     minute: "2-digit",
-  }).format(parsed);
+    hour12: false,
+  });
 }
 
 function formatDateRange(event: EventItem) {
@@ -6704,10 +6756,10 @@ function dateKey(value: Date) {
 
 function groupEventsByDeadlineDate(events: EventItem[]) {
   const groups = new Map<string, EventItem[]>();
+  const tz = getActiveTimeZone();
   for (const event of events) {
-    const deadline = new Date(event.deadline_at);
-    if (!Number.isFinite(deadline.getTime())) continue;
-    const key = dateKey(deadline);
+    const key = zonedDayKey(event.deadline_at, tz);
+    if (!key) continue;
     groups.set(key, [...(groups.get(key) ?? []), event]);
   }
   for (const group of groups.values()) {
@@ -6749,7 +6801,7 @@ async function unlockOrientation() {
 }
 
 function buildTimelineRange(events: EventItem[]) {
-  const today = new Date();
+  const today = nowInTimeZoneDate();
   today.setHours(0, 0, 0, 0);
   const start = new Date(today);
   start.setDate(today.getDate() - 30);

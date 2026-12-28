@@ -142,6 +142,7 @@ from app.services.page_assistant import (
 from app.services.rate_limit import AI_RATE_LIMITER, LOGIN_RATE_LIMITER
 from app.utils import dumps_json, ensure_aware, loads_json, remaining_seconds, urgency_for, hash_password, verify_password
 from app.config import get_settings
+from app.timezone_utils import coerce_utc, normalize_timezone_name, resolve_zone
 
 
 SessionDep = Annotated[Session, Depends(get_session)]
@@ -193,7 +194,7 @@ def _request_origin(request: Request) -> str:
 
 ALLOWED_CORS_ORIGINS = _parse_allowed_cors_origins()
 
-app = FastAPI(title="事件管家 API", version="0.0.65")
+app = FastAPI(title="事件管家 API", version="0.0.66")
 
 app.add_middleware(
     CORSMiddleware,
@@ -476,12 +477,22 @@ def me(user: CurrentUser) -> AuthUserRead:
     return AuthUserRead(id=user.id, username=user.username)
 
 
+def _user_timezone(user: User) -> str:
+    raw = (getattr(user, "timezone", "") or "").strip()
+    return normalize_timezone_name(raw, settings.app_timezone)
+
+
+def _coerce_user_datetime(value: datetime | None, user: User) -> datetime | None:
+    return coerce_utc(value, default_zone=_user_timezone(user) or settings.app_timezone)
+
+
 @app.get("/settings/preferences", response_model=UserPreferencesRead)
 def get_user_preferences(user: CurrentUser) -> UserPreferencesRead:
     return UserPreferencesRead(
         knowledge_auto_refine=bool(user.knowledge_auto_refine),
         holiday_reminder_enabled=bool(user.holiday_reminder_enabled),
         holiday_calendar_enabled=bool(user.holiday_calendar_enabled),
+        timezone=((user.timezone or "").strip()),
     )
 
 
@@ -499,6 +510,15 @@ def update_user_preferences(
         user.holiday_reminder_enabled = payload.holiday_reminder_enabled
     if payload.holiday_calendar_enabled is not None:
         user.holiday_calendar_enabled = payload.holiday_calendar_enabled
+    if payload.timezone is not None:
+        try:
+            ZoneInfo(payload.timezone.strip())
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail="无效的时区名称") from exc
+        user.timezone = normalize_timezone_name(payload.timezone)
+        for ev in session.exec(select(Event).where(Event.user_id == user.id)).all():
+            ev.timezone = user.timezone
+            session.add(ev)
     user.updated_at = utc_now()
     session.add(user)
     session.commit()
@@ -506,6 +526,7 @@ def update_user_preferences(
         knowledge_auto_refine=bool(user.knowledge_auto_refine),
         holiday_reminder_enabled=bool(user.holiday_reminder_enabled),
         holiday_calendar_enabled=bool(user.holiday_calendar_enabled),
+        timezone=((user.timezone or "").strip()),
     )
 
 
@@ -926,6 +947,7 @@ def create_page_assistant_task(
             visible_event_ids=payload.visible_event_ids,
             scope_to_visible_events=payload.scope_to_visible_events,
         )
+        task.timezone_override = _user_timezone(user) or settings.app_timezone
     except PageAssistantError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return PageAssistantTaskStateRead.model_validate(page_task_snapshot(task))
@@ -962,7 +984,8 @@ async def send_page_assistant_message(
 ) -> PageAssistantTaskStateRead:
     _enforce_ai_rate_limit(user.id)
     try:
-        PAGE_TASK_STORE.get(user.id, task_id)
+        task_obj = PAGE_TASK_STORE.get(user.id, task_id)
+        task_obj.timezone_override = normalize_timezone_name(payload.timezone, _user_timezone(user)) if payload.timezone else (_user_timezone(user) or settings.app_timezone)
     except PageAssistantTaskNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     profile = await run_in_session_thread(
@@ -1004,11 +1027,13 @@ async def send_page_assistant_message_upload(
     content: str = Form(default=""),
     model_profile_id: Optional[str] = Form(default=None),
     client_turn_id: Optional[str] = Form(default=None),
+    timezone: Optional[str] = Form(default=None),
     files: list[UploadFile] = File(default=[]),
 ) -> PageAssistantTaskStateRead:
     _enforce_ai_rate_limit(user.id)
     try:
         task = PAGE_TASK_STORE.get(user.id, task_id)
+        task.timezone_override = normalize_timezone_name(timezone, _user_timezone(user)) if timezone else (_user_timezone(user) or settings.app_timezone)
     except PageAssistantTaskNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -2153,6 +2178,7 @@ def _load_butler_turn_context(turn_id: str) -> dict[str, Any] | None:
         return {
             "turn_id": turn.id,
             "user_id": user.id,
+            "timezone_name": _user_timezone(user) or settings.app_timezone,
             "profile_snapshot": profile_snapshot,
             "model_question": str(payload.get("model_question") or user_message.content),
             "raw_user_text": str(payload.get("model_question") or ""),
@@ -2167,7 +2193,7 @@ def _load_butler_turn_context(turn_id: str) -> dict[str, Any] | None:
             "anniversaries": anniversaries,
             "holidays": holidays,
             "knowledge": knowledge_chunks,
-            "page_context": page_context,
+            "page_context": {**(page_context or {}), "timezone": _user_timezone(user)},
         }
 
 
@@ -2364,7 +2390,7 @@ async def _execute_claimed_butler_turn(turn_id: str) -> None:
             events=context["events"],
             tags=context["tags"],
             history=context["history"],
-            timezone_name=settings.app_timezone,
+            timezone_name=str(context.get("timezone_name") or settings.app_timezone),
             image_data_urls=image_data_urls,
             notes=context["notes"],
             knowledge=context["knowledge"],
@@ -2633,6 +2659,7 @@ def _enqueue_butler_message(
     if not profile:
         raise HTTPException(status_code=400, detail="没有可用的对话模型")
     page_context = dict(payload.page_context or {})
+    page_context["timezone"] = _user_timezone(user)
     if payload.active_note_id:
         page_context["active_note_id"] = payload.active_note_id
     return _enqueue_butler_turn(
@@ -3040,7 +3067,7 @@ def admin_create_user_event(
         warnings_json=dumps_json(payload.warnings),
         notes=payload.notes,
         note_images_json=dumps_json(payload.note_images),
-        timezone=payload.timezone,
+        timezone=tz_name,
     )
     session.add(event)
     session.commit()
@@ -3234,10 +3261,13 @@ def create_event(payload: EventCreate, session: SessionDep, user: CurrentUser) -
             if existing.user_id != user.id:
                 raise HTTPException(status_code=409, detail="事件 ID 已被其他账户使用")
             return _read_event_with_source(existing, session)
+    tz_name = normalize_timezone_name(payload.timezone, _user_timezone(user))
+    deadline_at_utc = _coerce_user_datetime(payload.deadline_at, user) or datetime.now(timezone.utc)
+    reminder_at_utc = _coerce_user_datetime(payload.reminder_at, user) if payload.reminder_enabled else None
     if (
         payload.reminder_enabled
-        and payload.reminder_at is not None
-        and ensure_aware(payload.reminder_at) > ensure_aware(payload.deadline_at)
+        and reminder_at_utc is not None
+        and reminder_at_utc > deadline_at_utc
     ):
         raise HTTPException(status_code=422, detail="提醒时间不能晚于截止时间")
     issued_at = datetime.now(timezone.utc)
@@ -3246,10 +3276,10 @@ def create_event(payload: EventCreate, session: SessionDep, user: CurrentUser) -
         user_id=user.id,
         title=payload.title,
         issued_at=issued_at,
-        deadline_at=payload.deadline_at,
-        start_at=payload.start_at or issued_at,
+        deadline_at=deadline_at_utc,
+        start_at=_coerce_user_datetime(payload.start_at, user) or deadline_at_utc,
         reminder_enabled=payload.reminder_enabled,
-        reminder_at=payload.reminder_at if payload.reminder_enabled else None,
+        reminder_at=reminder_at_utc if reminder_at_utc is not None else None,
         status=payload.status,
         priority=payload.priority,
         tag_id=payload.tag_id,
@@ -3262,7 +3292,7 @@ def create_event(payload: EventCreate, session: SessionDep, user: CurrentUser) -
         warnings_json=dumps_json(payload.warnings),
         notes=payload.notes,
         note_images_json=dumps_json(payload.note_images),
-        timezone=payload.timezone,
+        timezone=tz_name,
     )
     session.add(event)
     session.commit()
@@ -3325,6 +3355,13 @@ def update_event(event_id: str, payload: EventUpdate, session: SessionDep, user:
         raise HTTPException(status_code=404, detail="Event not found")
     data = payload.model_dump(exclude_unset=True)
     data.pop("issued_at", None)
+    data["timezone"] = _user_timezone(user)
+    if "deadline_at" in data and data["deadline_at"] is not None:
+        data["deadline_at"] = _coerce_user_datetime(data["deadline_at"], user)
+    if "start_at" in data and data["start_at"] is not None:
+        data["start_at"] = _coerce_user_datetime(data["start_at"], user)
+    if "reminder_at" in data and data["reminder_at"] is not None:
+        data["reminder_at"] = _coerce_user_datetime(data["reminder_at"], user)
     effective_reminder_enabled = data.get("reminder_enabled", event.reminder_enabled)
     effective_reminder_at = data.get("reminder_at", event.reminder_at)
     effective_deadline_at = data.get("deadline_at", event.deadline_at)
@@ -3397,7 +3434,7 @@ def permanently_delete_event(event_id: str, session: SessionDep, user: CurrentUs
 @app.get("/stats", response_model=StatsRead)
 def stats(session: SessionDep, user: CurrentUser) -> StatsRead:
     events = list(session.exec(select(Event).where(Event.user_id == user.id)).all())
-    return _build_stats(events)
+    return _build_stats(events, _user_timezone(user))
 
 
 @app.get("/bootstrap", response_model=BootstrapRead)
@@ -3437,7 +3474,7 @@ def bootstrap(session: SessionDep, user: CurrentUser) -> BootstrapRead:
         birthdays=[_birthday_read(item) for item in birthdays],
         anniversaries=[_anniversary_read(item) for item in anniversaries],
         holidays=[_holiday_read(item) for item in holidays],
-        stats=_build_stats(events),
+        stats=_build_stats(events, _user_timezone(user)),
     )
 
 
@@ -3540,6 +3577,7 @@ def get_sync_snapshot(session: SessionDep, user: CurrentUser) -> SyncSnapshotRea
             "knowledge_auto_refine": bool(user.knowledge_auto_refine),
             "holiday_reminder_enabled": bool(user.holiday_reminder_enabled),
             "holiday_calendar_enabled": bool(user.holiday_calendar_enabled),
+            "timezone": _user_timezone(user),
         },
     )
 
@@ -3617,6 +3655,8 @@ def put_sync_snapshot(
         user.holiday_calendar_enabled = bool(payload.preferences["holiday_calendar_enabled"])
         user.updated_at = utc_now()
         session.add(user)
+    if payload.preferences.get("timezone"):
+        user.timezone = normalize_timezone_name(str(payload.preferences.get("timezone")), _user_timezone(user))
 
     tag_items = [item for item in payload.tags if item.get("id") and item.get("name")]
     pending_tags = list(tag_items)
@@ -3691,7 +3731,7 @@ def put_sync_snapshot(
             warnings_json=dumps_json(item.get("warnings") or []),
             notes=item.get("notes"),
             note_images_json=dumps_json(_snapshot_note_images(item.get("note_images"))),
-            timezone=str(item.get("timezone") or "Asia/Shanghai"),
+            timezone=normalize_timezone_name(str(item.get("timezone") or _user_timezone(user)), _user_timezone(user)),
             created_at=_parse_snapshot_datetime(item.get("created_at")) or utc_now(),
             updated_at=_parse_snapshot_datetime(item.get("updated_at")) or utc_now(),
         ))
@@ -4759,9 +4799,9 @@ def rebuild_note_knowledge(
     return read_note(note, card)
 
 
-def _build_stats(events: list[Event]) -> StatsRead:
+def _build_stats(events: list[Event], timezone_name: str | None = None) -> StatsRead:
     now = datetime.now(timezone.utc)
-    local_zone = ZoneInfo(settings.app_timezone)
+    local_zone = resolve_zone(timezone_name or settings.app_timezone)
     local_today = now.astimezone(local_zone).date()
     overdue = 0
     due_today = 0
@@ -5139,9 +5179,10 @@ async def extract_text(payload: ExtractTextRequest, session: SessionDep, user: C
             payload.content,
             source_time,
             profile,
+            _user_timezone(user),
         )
     else:
-        drafts = rule_based_extract(payload.content, source_time)
+        drafts = rule_based_extract(payload.content, source_time, _user_timezone(user))
         raw_output, fallback_used = "", True
         warnings = ["未配置模型 API Key，已使用本地规则解析作为 fallback。"]
     created_events = await run_in_session_thread(
@@ -5241,6 +5282,7 @@ async def extract_image(
             file.content_type or "image/jpeg",
             source_time,
             profile,
+            _user_timezone(user),
         )
     else:
         method = ExtractionMethod.ocr_then_llm
@@ -5252,9 +5294,10 @@ async def extract_image(
                     ocr_text,
                     source_time,
                     profile,
+                    _user_timezone(user),
                 )
             else:
-                drafts = rule_based_extract(ocr_text, source_time)
+                drafts = rule_based_extract(ocr_text, source_time, _user_timezone(user))
                 raw_output, fallback_used = "", True
                 llm_warnings = ["未配置模型 API Key，已使用本地规则解析作为 fallback。"]
             warnings.extend(llm_warnings)

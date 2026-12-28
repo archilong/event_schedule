@@ -338,6 +338,8 @@ def migrate_sqlite() -> None:
             connection.execute(text("ALTER TABLE user ADD COLUMN holiday_reminder_enabled BOOLEAN DEFAULT 1 NOT NULL"))
         if "holiday_calendar_enabled" not in user_columns:
             connection.execute(text("ALTER TABLE user ADD COLUMN holiday_calendar_enabled BOOLEAN DEFAULT 1 NOT NULL"))
+        if "timezone" not in user_columns:
+            connection.execute(text("ALTER TABLE user ADD COLUMN timezone VARCHAR DEFAULT '' NOT NULL"))
         card_columns = {column["name"] for column in inspector.get_columns("knowledgecard")}
         if "source_hash" not in card_columns:
             connection.execute(text("ALTER TABLE knowledgecard ADD COLUMN source_hash VARCHAR DEFAULT ''"))

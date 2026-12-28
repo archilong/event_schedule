@@ -43,12 +43,14 @@ class UserPreferencesRead(BaseModel):
     knowledge_auto_refine: bool = True
     holiday_reminder_enabled: bool = True
     holiday_calendar_enabled: bool = True
+    timezone: str = ""
 
 
 class UserPreferencesUpdate(BaseModel):
     knowledge_auto_refine: Optional[bool] = None
     holiday_reminder_enabled: Optional[bool] = None
     holiday_calendar_enabled: Optional[bool] = None
+    timezone: Optional[str] = None
 
 
 class AuthResponse(BaseModel):
@@ -228,7 +230,7 @@ class EventCreate(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     notes: Optional[str] = None
     note_images: list[str] = Field(default_factory=list)
-    timezone: str = "Asia/Shanghai"
+    timezone: str | None = None
 
     @field_validator("note_images")
     @classmethod
@@ -681,6 +683,7 @@ class PageAssistantMessageCreate(BaseModel):
     content: str = Field(min_length=1, max_length=4000)
     model_profile_id: Optional[str] = None
     client_turn_id: Optional[str] = Field(default=None, max_length=80)
+    timezone: Optional[str] = None
 
 
 class ButlerGeneratedFileRead(BaseModel):

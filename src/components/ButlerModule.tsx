@@ -48,6 +48,7 @@ import type {
   Tag,
 } from "../types";
 import { resolveDefaultModel } from "../utils/appHelpers";
+import { getActiveTimeZone } from "../utils/timezone";
 import {
   areButlerConversationsEqual,
   areButlerMessagesEqual,
@@ -129,7 +130,7 @@ function formatButlerConversationTime(value: string) {
   const date = new Date(normalized);
   if (Number.isNaN(date.getTime())) return "";
   return date.toLocaleString("zh-CN", {
-    timeZone: "Asia/Shanghai",
+    timeZone: getActiveTimeZone(),
     month: "numeric",
     day: "numeric",
     hour: "2-digit",

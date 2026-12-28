@@ -20,6 +20,7 @@ from app.models import ModelProfile
 from app.services.ai_usage import post_chat_completion
 from app.services.http_client import get_http_client
 from app.services.relative_dates import shift_event_datetime
+from app.timezone_utils import DEFAULT_TIMEZONE, resolve_zone
 
 
 EVENT_BUTLER_SYSTEM_PROMPT = """你是“事件管家”，一个兼顾日程管理、事件创建与通用知识问答的中文智能助手。
@@ -28,6 +29,7 @@ EVENT_BUTLER_SYSTEM_PROMPT = """你是“事件管家”，一个兼顾日程管
 1. 根据用户当前的事件记录，给出具体、清晰、可执行的计划安排、优先级排序和下一步行动。
 2. 当用户希望创建/添加/记录待办事项、日程或提醒，或者用户发送了通知文字、图片截图、文档附件并包含待办/截止信息时，积极调用 `create_event` 工具为用户直接创建事件（若包含多条待办，可多次调用）。
    - 解析相对时间（如“明天下午6点”“本周五”“3天后”）时，必须严格以 `<event_context_json>` 中的 `context_generated_at` 和 `timezone` 为基准，输出带时区的 ISO 8601 时间（例如 `2026-12-16T18:00:00+08:00`）。
+   - 上下文中的 `context_generated_at` 和事件的 `deadline_at` 均已转换为 `timezone` 对应的本地时间（带时区偏移）。回复里向用户描述任何时间、时刻或日期时，必须直接以这些本地时间和 `timezone` 为准，严禁按 UTC 或 `+00:00` 时间直接读出，也不要自行再减/加 8 小时。
    - 如果 `context_generated_at` 处于凌晨（当地时间 00:00-05:59），用户说的“明天”通常实际指当天；创建或修改事件时应把“明天”按当天日期处理。
    - 如果用户提到“提醒我”“定个闹钟”“别忘了提醒”等诉求，将 `reminder_enabled` 设为 `true`；若用户还指定了提前或具体提醒时间则填入 `reminder_at`，未指定具体提醒时间则 `reminder_at` 留空（系统默认在截止时间提醒）。如果用户没提需要提醒，默认 `reminder_enabled` 为 `false`。
    - 如果文本或图片中缺少明确截止时间，且无法合理推断，先礼貌追问截止时间，不要随意编造日期。
@@ -99,6 +101,7 @@ class EventContext:
         """Return model-visible context without the internal user identifier."""
         return {
             "context_generated_at": self.generated_at.isoformat(),
+            "local_now_readable": self.generated_at.strftime("%Y-%m-%d %H:%M:%S"),
             "timezone": self.timezone_name,
             "summary": self.summary,
             "events": list(self.events),
@@ -237,7 +240,7 @@ def build_event_context(
         if _read_value(tag, "id") is not None and _read_value(tag, "deleted_at") is None
     }
 
-    sanitized = [_sanitize_event(event, tag_rows) for event in raw_events]
+    sanitized = [_sanitize_event(event, tag_rows, local_zone) for event in raw_events]
     sanitized.sort(key=lambda item: _event_sort_key(item, generated_at))
     selected = sanitized[:max_events]
     summary = _summarize_events(selected, generated_at)
@@ -2036,23 +2039,44 @@ def _create_deepagents_runner(
     return run
 
 
-def _sanitize_event(event: Any, tags: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+def _sanitize_event(
+    event: Any,
+    tags: Mapping[str, Mapping[str, Any]],
+    local_zone: Any = None,
+) -> dict[str, Any]:
     event_id = _safe_text(_read_value(event, "id"), 80)
     if not event_id:
         raise ValueError("事件缺少 id。")
     tag_id = _optional_text(_read_value(event, "tag_id"), 80)
+    zone = local_zone or resolve_zone(DEFAULT_TIMEZONE)
     return {
         "id": event_id,
         "title": _safe_text(_read_value(event, "title"), 240),
         "status": _enum_text(_read_value(event, "status"), "pending", 32),
         "priority": _enum_text(_read_value(event, "priority"), "normal", 32),
-        "issued_at": _datetime_text(_read_value(event, "issued_at")),
-        "start_at": _datetime_text(_read_value(event, "start_at")),
-        "deadline_at": _datetime_text(_read_value(event, "deadline_at")),
+        "issued_at": _local_datetime_text(_read_value(event, "issued_at"), zone),
+        "start_at": _local_datetime_text(_read_value(event, "start_at"), zone),
+        "deadline_at": _local_datetime_text(_read_value(event, "deadline_at"), zone),
         "tag": _tag_path(tag_id, tags),
         "location": _optional_text(_read_value(event, "location"), 160),
         "notes": _optional_text(_read_value(event, "notes"), 1_000),
     }
+
+
+def _local_datetime_text(value: Any, zone: Any) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        aware = value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+        return aware.astimezone(zone).isoformat()
+    text = _safe_text(value, 64)
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=zone)
+    return parsed.astimezone(zone).isoformat()
 
 
 def _sanitize_note(note: Any) -> dict[str, Any]:

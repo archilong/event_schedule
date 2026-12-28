@@ -14,6 +14,7 @@ import type {
   PageAssistantTurn,
 } from "../types";
 import { resolveDefaultModel } from "../utils/appHelpers";
+import { getActiveTimeZone } from "../utils/timezone";
 import type { BirthdayItem } from "../utils/birthdays";
 import type { AnniversaryItem } from "../utils/anniversaries";
 import type { HolidayItem } from "../utils/holidays";
@@ -538,12 +539,14 @@ export function FloatingAssistant({
             filesToSend,
             defaultModel?.id,
             turnId,
+          getActiveTimeZone(),
           )
         : api.sendPageAssistantMessage(
             taskId,
             displayText,
             defaultModel?.id,
             turnId,
+          getActiveTimeZone(),
           )
     );
 

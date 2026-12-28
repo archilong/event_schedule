@@ -4324,3 +4324,32 @@ body {
     display: none !important;
   }
 }
+
+.settings-timezone-row {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding-top: 10px;
+  padding-bottom: 10px;
+}
+
+.settings-timezone-row .apple-row-text {
+  min-width: 140px;
+}
+
+.settings-timezone-picker {
+  width: 100%;
+  min-width: 0;
+}
+
+.settings-timezone-picker .apple-select-trigger {
+  width: 100%;
+  justify-content: space-between;
+}
+
+.settings-timezone-footnote {
+  margin: 8px 4px 0;
+  color: var(--muted, #6b7280);
+  font-size: 12px;
+  line-height: 1.55;
+}

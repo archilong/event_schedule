@@ -42,6 +42,8 @@ import {
   resolveDefaultModel,
 } from "../utils/appHelpers";
 import { groupTags, sortTags } from "../utils/tags";
+import { AppleSelect } from "./ApplePicker";
+import { TIMEZONE_OPTIONS, formatInTimeZone, getActiveTimeZone, getPhoneTimeZone } from "../utils/timezone";
 
 export type SettingsSection =
   | null
@@ -108,6 +110,8 @@ interface SettingsModuleProps {
   stats: Stats | null;
   themeMode: ThemeMode;
   onThemeModeChange: (mode: ThemeMode) => void;
+  timezone: string;
+  onTimezoneChange: (next: string) => Promise<void> | void;
   featureItems: FeatureNavDescriptor[];
   featureVisibility: FeatureVisibility;
   onFeatureVisibilityChange: (visibility: FeatureVisibility) => void;
@@ -156,6 +160,8 @@ export function SettingsModule({
   stats,
   themeMode,
   onThemeModeChange,
+  timezone,
+  onTimezoneChange,
   featureItems,
   featureVisibility,
   onFeatureVisibilityChange,
@@ -383,7 +389,40 @@ export function SettingsModule({
                 </span>
                 <ChevronRight size={17} className="apple-chevron" />
               </button>
+
+              <div className="apple-list-row static settings-timezone-row">
+                <span className="apple-row-icon blue">
+                  <Clock3 size={16} />
+                </span>
+                <div className="apple-row-text">
+                  <span className="apple-row-title">时区</span>
+                  <small className="apple-row-sub">
+                    当前 {formatInTimeZone(new Date(), { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }, timezone)}
+                    {timezone === getPhoneTimeZone() ? "（与手机时区一致）" : `（手机：${getPhoneTimeZone()}）`}
+                  </small>
+                </div>
+                <div className="settings-timezone-picker">
+                  <AppleSelect
+                    compact
+                    value={timezone}
+                    title="选择应用时区"
+                    options={[
+                      { value: getPhoneTimeZone(), label: `跟随手机系统时区（${getPhoneTimeZone()}）` },
+                      ...TIMEZONE_OPTIONS
+                        .filter((item) => item.value !== getPhoneTimeZone())
+                        .map((item) => ({ value: item.value, label: item.label })),
+                      ...(!TIMEZONE_OPTIONS.some((item) => item.value === timezone) && timezone !== getPhoneTimeZone()
+                        ? [{ value: timezone, label: `${timezone}（当前时区）` }]
+                        : []),
+                    ]}
+                    onChange={(next) => void onTimezoneChange(next)}
+                  />
+                </div>
+              </div>
             </div>
+            <p className="settings-timezone-footnote">
+              切换时区后，事件卡片、日历日期归属、提醒时间和 AI 助手显示的时间都会按新时区重新换算，已保存事件对应的时刻不会改变。
+            </p>
           </div>
 
           {/* Group 1.5: AI 与知识库 */}
@@ -809,7 +848,7 @@ function AIUsageSubpage({
                   </span>
                 </div>
                 <small>
-                  {new Date(item.created_at).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })}
+                  {new Date(item.created_at).toLocaleString("zh-CN", { timeZone: getActiveTimeZone(), month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })}
                   {" · "}{item.model}{" · 第 "}{item.request_index}{" 轮"}
                 </small>
               </div>

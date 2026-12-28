@@ -435,5 +435,6 @@ export interface SyncSnapshot {
     knowledge_auto_refine?: boolean;
     holiday_reminder_enabled?: boolean;
     holiday_calendar_enabled?: boolean;
+    timezone?: string;
   };
 }

@@ -54,6 +54,7 @@ from app.services.notes import (
 )
 from app.services.ocr import extract_text_from_image
 from app.services.relative_dates import has_tomorrow_keyword, shift_event_datetime
+from app.timezone_utils import format_local_iso, normalize_timezone_name
 from app.solar_terms import resolve_holiday_month_day
 from app.utils import dumps_json, ensure_aware, loads_json
 
@@ -1326,7 +1327,7 @@ class PageToolbox:
         self._pending_event_warnings: list[str] = []
         self._knowledge_notes_read: set[str] = set()
         self._knowledge_searches: dict[str, dict[str, Any]] = {}
-        self._timezone = ZoneInfo(get_settings().app_timezone)
+        self._timezone = ZoneInfo(_resolve_task_timezone(session, task))
 
     def schemas(self) -> list[dict[str, Any]]:
         return [_tool_schema(name) for name in self.skill.tools]
@@ -1353,6 +1354,7 @@ class PageToolbox:
                 adjusted_value = _shift_tool_datetime_argument(
                     raw_value,
                     self.turn_question,
+                    self._timezone.key,
                 )
                 if adjusted_value != raw_value:
                     self._pending_event_warnings.append(
@@ -1726,8 +1728,8 @@ class PageToolbox:
         return {
             "id": event.id,
             "title": event.title,
-            "deadline_at": ensure_aware(event.deadline_at).isoformat(),
-            "start_at": ensure_aware(event.start_at).isoformat() if event.start_at else None,
+            "deadline_at": format_local_iso(event.deadline_at, self._timezone.key),
+            "start_at": format_local_iso(event.start_at, self._timezone.key) if event.start_at else None,
             "status": event.status.value,
             "priority": event.priority.value,
             "location": event.location or "",
@@ -1799,7 +1801,7 @@ class PageToolbox:
             priority=priority,
             location=_safe_text(args.get("location"), 200) or None,
             notes=_safe_text(args.get("notes"), 2000) or None,
-            timezone=get_settings().app_timezone,
+            timezone=self._timezone.key,
             created_at=created_at,
             updated_at=created_at,
         )
@@ -2356,19 +2358,32 @@ class PageToolbox:
         return {"status": "applied", "summary": summary, "holiday": self._holiday_payload(item)}
 
 
+def _resolve_task_timezone(session: Session, task: EphemeralPageTask, explicit: str | None = None) -> str:
+    from app.models import User
+    if explicit:
+        return normalize_timezone_name(explicit, get_settings().app_timezone)
+    override = getattr(task, "timezone_override", None)
+    if override:
+        return normalize_timezone_name(str(override), get_settings().app_timezone)
+    user = session.get(User, task.user_id)
+    raw = (getattr(user, "timezone", "") or "").strip() if user else ""
+    return normalize_timezone_name(raw, get_settings().app_timezone) if raw else get_settings().app_timezone
+
+
 def _task_context_payload(
     session: Session,
     task: EphemeralPageTask,
     skill: PageSkill,
+    timezone_name: str | None = None,
 ) -> dict[str, Any]:
-    settings = get_settings()
-    current_time = datetime.now(ZoneInfo(settings.app_timezone))
+    tz_name = _resolve_task_timezone(session, task, timezone_name)
+    current_time = datetime.now(ZoneInfo(tz_name))
     payload: dict[str, Any] = {
         "page": task.view,
         "page_label": task.page_label,
         "skill": skill.id,
         "current_time": current_time.isoformat(),
-        "timezone": settings.app_timezone,
+        "timezone": tz_name,
         "early_morning_tomorrow_means_today": current_time.hour < 6,
     }
     if skill.id == "note.editor.v1" and task.resource_id:
@@ -2404,8 +2419,8 @@ def _task_context_payload(
             {
                 "id": event.id,
                 "title": event.title,
-                "deadline_at": ensure_aware(event.deadline_at).isoformat(),
-                "start_at": ensure_aware(event.start_at).isoformat() if event.start_at else None,
+                "deadline_at": format_local_iso(event.deadline_at, tz_name),
+                "start_at": format_local_iso(event.start_at, tz_name) if event.start_at else None,
                 "status": event.status.value,
                 "priority": event.priority.value,
                 "location": event.location or "",
@@ -2689,6 +2704,7 @@ class PageAssistantRunner:
         attachments: Sequence[Mapping[str, Any]] = (),
         is_disconnected: Callable[[], Awaitable[bool]] | None = None,
         operation_id: str | None = None,
+        timezone_name: str | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         clean_question = _safe_text(question, PAGE_TASK_MAX_MESSAGE_CHARS)
         clean_attachments = _sanitize_page_attachments(attachments)
@@ -2739,6 +2755,7 @@ class PageAssistantRunner:
             session,
             task,
             skill,
+            timezone_name,
         )
         context_json = json.dumps(context, ensure_ascii=False, separators=(",", ":"))
         current_text = clean_question
@@ -2773,6 +2790,8 @@ class PageAssistantRunner:
             *task.history[:-1],
             {"role": "user", "content": current_user_content},
         ]
+        if timezone_name:
+            task.timezone_override = normalize_timezone_name(timezone_name, get_settings().app_timezone)
         toolbox = PageToolbox(
             session=session,
             task=task,
@@ -2903,10 +2922,10 @@ class PageAssistantRunner:
             yield {"type": "task.error", "message": f"页面助手执行失败：{exc}"}
 
 
-def _shift_tool_datetime_argument(value: Any, source_text: str) -> Any:
+def _shift_tool_datetime_argument(value: Any, source_text: str, timezone_name: str | None = None) -> Any:
     if not isinstance(value, str) or not value.strip():
         return value
-    timezone_name = get_settings().app_timezone
+    timezone_name = normalize_timezone_name(timezone_name, get_settings().app_timezone)
     local_zone = ZoneInfo(timezone_name)
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))

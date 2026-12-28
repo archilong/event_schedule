@@ -591,8 +591,8 @@ export const api = {
   logout: () => request<{ status: string }>("/auth/logout", { method: "POST" }),
   changePassword: (payload: { current_password: string; new_password: string }) =>
     request<{ status: string }>("/auth/password", { method: "POST", body: JSON.stringify(payload) }),
-  preferences: () => request<{ knowledge_auto_refine: boolean; holiday_reminder_enabled: boolean; holiday_calendar_enabled: boolean }>("/settings/preferences"),
-  updatePreferences: (payload: { knowledge_auto_refine?: boolean; holiday_reminder_enabled?: boolean; holiday_calendar_enabled?: boolean }) =>
+  preferences: () => request<{ knowledge_auto_refine: boolean; holiday_reminder_enabled: boolean; holiday_calendar_enabled: boolean; timezone?: string }>("/settings/preferences"),
+  updatePreferences: (payload: { knowledge_auto_refine?: boolean; holiday_reminder_enabled?: boolean; holiday_calendar_enabled?: boolean; timezone?: string }) =>
     (async () => {
       await persistMutation({ kind: "preference.update", patch: payload });
       void flushOfflineMutations();
@@ -601,6 +601,7 @@ export const api = {
         knowledge_auto_refine: current?.preferences?.knowledge_auto_refine !== false,
         holiday_reminder_enabled: current?.preferences?.holiday_reminder_enabled !== false,
         holiday_calendar_enabled: current?.preferences?.holiday_calendar_enabled !== false,
+        timezone: typeof current?.preferences?.timezone === "string" && current.preferences.timezone ? current.preferences.timezone : "",
       };
     })(),
   aiUsageSummary: (days = 30, recentLimit = 30) =>
@@ -771,6 +772,7 @@ export const api = {
     content: string,
     modelProfileId: string | undefined,
     clientTurnId?: string,
+    timezone?: string,
   ) => request<PageAssistantTask>(
     `/page-assistant/tasks/${encodeURIComponent(taskId)}/messages`,
     {
@@ -779,6 +781,7 @@ export const api = {
         content,
         model_profile_id: modelProfileId || null,
         client_turn_id: clientTurnId || null,
+        timezone: timezone || null,
       }),
       timeoutMs: 30_000,
     },
@@ -789,11 +792,13 @@ export const api = {
     files: File[],
     modelProfileId?: string,
     clientTurnId?: string,
+    timezone?: string,
   ): Promise<PageAssistantTask> => {
     const form = new FormData();
     form.append("content", content);
     if (modelProfileId) form.append("model_profile_id", modelProfileId);
     if (clientTurnId) form.append("client_turn_id", clientTurnId);
+    if (timezone) form.append("timezone", timezone);
     for (const file of files) {
       form.append("files", file);
     }

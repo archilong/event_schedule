@@ -52,6 +52,7 @@ import { API_BASE, api } from "../api";
 import { AppDialog, type AppDialogRequest } from "./AppDialog";
 import { AppleSegmentSelect } from "./ApplePicker";
 import { WheelDatePicker } from "./WheelDatePicker";
+import { getActiveTimeZone } from "../utils/timezone";
 import { BlessingCardModal, type BlessingCardTarget } from "./BlessingCardModal";
 import { getCachedLocalSyncMeta, getCachedLocalWorkspace, subscribeLocalSync } from "../offlineSync";
 import type {
@@ -291,9 +292,9 @@ function formatNoteTime(value: string) {
   if (Number.isNaN(date.getTime())) return "";
   const now = new Date();
   const sameDay = date.toDateString() === now.toDateString();
-  return date.toLocaleString("zh-CN", sameDay
+  return date.toLocaleString("zh-CN", { ...(sameDay
     ? { hour: "2-digit", minute: "2-digit" }
-    : { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+    : { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }), timeZone: getActiveTimeZone() });
 }
 
 function knowledgeStatusLabel(status: string) {

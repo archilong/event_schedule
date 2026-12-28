@@ -842,6 +842,7 @@ function comparableSnapshot(snapshot: SyncSnapshot) {
       knowledge_auto_refine: snapshot.preferences?.knowledge_auto_refine ?? true,
       holiday_reminder_enabled: snapshot.preferences?.holiday_reminder_enabled ?? true,
       holiday_calendar_enabled: snapshot.preferences?.holiday_calendar_enabled ?? true,
+      timezone: snapshot.preferences?.timezone ?? "",
     },
   });
 }
@@ -862,6 +863,7 @@ export function toSyncSnapshot(workspace: LocalWorkspace): SyncSnapshot {
       knowledge_auto_refine: workspace.preferences?.knowledge_auto_refine !== false,
       holiday_reminder_enabled: workspace.preferences?.holiday_reminder_enabled !== false,
       holiday_calendar_enabled: workspace.preferences?.holiday_calendar_enabled !== false,
+      timezone: typeof workspace.preferences?.timezone === "string" ? workspace.preferences.timezone : "",
     },
   };
 }
@@ -896,12 +898,21 @@ export function localSnapshotContentFingerprint(snapshot: SyncSnapshot, baseline
             preferenceKey,
             preferenceKey === "knowledge_auto_refine"
               ? snapshot.preferences?.knowledge_auto_refine ?? true
-              : undefined,
+              : preferenceKey === "timezone"
+                ? snapshot.preferences?.timezone ?? ""
+                : preferenceKey === "holiday_reminder_enabled"
+                  ? snapshot.preferences?.holiday_reminder_enabled ?? true
+                  : preferenceKey === "holiday_calendar_enabled"
+                    ? snapshot.preferences?.holiday_calendar_enabled ?? true
+                    : undefined,
           ]).filter(([, value]) => value !== undefined),
         );
       } else if (current.preferences) {
         projected.preferences = {
           knowledge_auto_refine: snapshot.preferences?.knowledge_auto_refine ?? true,
+          holiday_reminder_enabled: snapshot.preferences?.holiday_reminder_enabled ?? true,
+          holiday_calendar_enabled: snapshot.preferences?.holiday_calendar_enabled ?? true,
+          timezone: snapshot.preferences?.timezone ?? "",
         };
       }
       continue;
@@ -952,6 +963,7 @@ export function workspaceFromRemote(
       knowledge_auto_refine: remote.preferences?.knowledge_auto_refine !== false,
       holiday_reminder_enabled: remote.preferences?.holiday_reminder_enabled !== false,
       holiday_calendar_enabled: remote.preferences?.holiday_calendar_enabled !== false,
+      timezone: remote.preferences?.timezone || current.preferences?.timezone || "",
     },
   };
 }

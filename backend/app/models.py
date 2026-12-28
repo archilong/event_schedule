@@ -53,6 +53,7 @@ class User(SQLModel, table=True):
     id: str = Field(default_factory=new_id, primary_key=True)
     username: str = Field(index=True, unique=True)
     password_hash: str
+    timezone: str = Field(default="")
     knowledge_auto_refine: bool = Field(default=True)
     holiday_reminder_enabled: bool = Field(default=True)
     holiday_calendar_enabled: bool = Field(default=True)
