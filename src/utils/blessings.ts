@@ -200,43 +200,50 @@ export function buildLocalBlessingText(
   input: Omit<BlessingPayload, "previous_text"> & { previous_text?: string },
 ): string {
   const seed = hashSeed(`${input.kind}|${input.name}|${input.style}|${input.length}|${input.recipient}|${input.recipient_role}|${input.hobbies}|${input.memories}|${input.previous_text || ""}|${Date.now()}`);
-  const styleLine = pick(STYLE_LINES[input.style] || STYLE_LINES.warm, seed);
-  const roleSalutation = input.recipient_role
-    ? input.style === "formal" ? `尊敬的${input.recipient_role}` : `亲爱的${input.recipient_role}`
-    : input.kind === "holiday" ? "" : "亲爱的你";
-  const salutation = input.recipient.trim() || (input.kind === "birthday" ? input.name : roleSalutation);
-  const emojiPair: [string, string] = input.kind === "birthday"
-    ? ["🎂", "🎉"]
-    : input.kind === "anniversary"
-      ? ["💕", "✨"]
-      : ["✨", "🌿"];
-  const decorate = (text: string) => input.emoji ? `${emojiPair[0]} ${text} ${emojiPair[1]}` : text;
-
+  const role = input.recipient_role.trim();
+  const salutation = input.recipient.trim() || (input.kind === "birthday" ? input.name : role);
+  const tailPool = input.style === "formal"
+    ? ["祝您身体康健，工作顺心，有空多休息。", "祝您平安顺遂，日子过得舒心自在。", "感谢您一直以来的关照，祝您身体健康、诸事顺心。"]
+    : ["别太累着自己，累了就歇一歇，想吃啥就去吃。", "希望你天天睡得好、笑口常开，烦心事都绕道走。", "新的一年顺顺利利的，有啥好事别忘了跟我分享。", "日子慢慢过，平平安安就挺好，遇到好事记得多犒劳自己。"];
+  const tail = pick(tailPool, seed);
   const detailBits: string[] = [];
-  if (input.hobbies.trim()) detailBits.push(`愿你对${input.hobbies.trim()}的热爱一直滚烫`);
-  if (input.traits.trim()) detailBits.push(`愿你一直保有${input.traits.trim()}的可爱模样`);
-  if (input.memories.trim()) detailBits.push(`想起${input.memories.trim()}，心里就格外温暖`);
-  const detail = detailBits.length
-    ? `${detailBits.slice(0, input.length === "long" ? 3 : 1).join("；")}。`
-    : "";
+  if (input.memories.trim()) detailBits.push(`想起${input.memories.trim()}，到现在还觉得挺开心的。`);
+  if (input.hobbies.trim()) detailBits.push(`也祝你${input.hobbies.trim()}玩得尽兴、每次都有好心情。`);
+
+  if (input.kind === "holiday" && input.length === "short") {
+    const map: Record<string, string> = {
+      春节: "新年快乐！祝您和家人身体健康、团团圆圆！",
+      中秋节: "中秋快乐！记得吃月饼，祝您和家人平平安安、和和美美！",
+      端午节: "端午安康！记得吃粽子，最近天热注意身体。",
+      冬至: "冬至快乐！今天记得吃饺子或汤圆，天冷多穿点！",
+      教师节: "老师节日快乐！谢谢您一直以来的教导，祝您身体健康、少操心！",
+    };
+    const base = map[input.name] || `${input.name}快乐！祝你好好休息、吃好玩好！`;
+    const out = input.recipient.trim() ? `${input.recipient.trim()}，${base}` : base;
+    return input.emoji ? `${out} 😊` : out;
+  }
 
   if (input.kind === "birthday") {
-    const head = `${salutation || "亲爱的你"}，生日快乐！`;
-    const ageText = input.age ? `${input.age} 岁的你` : "新的一岁的你";
-    if (input.length === "short") return decorate(`${head}愿${ageText}平安喜乐、所求皆如愿！`);
-    if (input.length === "medium") return decorate(`${head}愿${ageText}眼里有光、心中有梦。${styleLine}，生日快乐不止今天！`);
-    return decorate(`${head}又到吹蜡烛许愿的日子啦，愿${ageText}眼里有光、心中有梦，想要的礼物都能收到。${detail}${styleLine}。愿你新岁无忧，每一岁都奔走在自己的热爱里！`);
+    const head = `${salutation || input.name}，生日快乐！`;
+    if (input.length === "short") return decorate(input, `${head}祝你新的一岁吃嘛嘛香、天天开心，少点烦恼多点惊喜！`);
+    if (input.length === "medium") return decorate(input, `${head}又长大一岁啦，今年也辛苦你了。${tail}${detailBits[0] || ""}`);
+    return decorate(input, `${head}又长大一岁啦，今年也辛苦你了。${tail}${detailBits.slice(0, 2).join("")}\n\n以后有什么想做的就大胆去试，身边有朋友给你撑腰。`);
   }
   if (input.kind === "anniversary") {
-    const head = `${salutation ? `${salutation}，` : ""}${input.name}快乐！`;
-    const timeText = input.elapsed_days ? `已经相伴走过 ${input.elapsed_days} 天的时光，` : input.years ? `携手走过第 ${input.years} 个年头，` : "一路走来的点滴都值得珍藏，";
-    if (input.length === "short") return decorate(`${head}愿岁岁常相伴、年年皆胜意！`);
-    if (input.length === "medium") return decorate(`${head}${timeText}感谢每一次陪伴与理解，愿往后依然温暖如初、并肩同行。`);
-    return decorate(`${head}${timeText}那些一起分享过的欢笑、互相撑腰的瞬间，都是最珍贵的礼物。${detail}${styleLine}。愿下一个纪念日，我们依然笑着说“幸好有你”。`);
+    const head = `${salutation && salutation !== input.name ? `${salutation}，` : ""}${input.name}快乐！`;
+    const timeText = input.elapsed_days ? `算下来已经一起走过 ${input.elapsed_days} 天了，` : "";
+    if (input.length === "short") return decorate(input, `${head}谢谢你一直在我身边，往后的日子也请多关照！`);
+    if (input.length === "medium") return decorate(input, `${head}${timeText}回头看这段时间，最开心的就是大事小事都有人分享。${detailBits[0] || ""}`);
+    return decorate(input, `${head}${timeText}谢谢你一直以来的包容和陪伴，跟你在一起的日子都很踏实。${detailBits.join("")}\n\n以后也继续一起好好吃饭、好好生活，遇到什么事都一起商量着来。`);
   }
-  const festivalCore = FESTIVAL_WISH_MAP[input.name] || `${input.name}快乐，愿美好如约而至、幸福常伴左右`;
-  const prefix = salutation ? `${salutation}，` : "";
-  if (input.length === "short") return decorate(`${prefix}${festivalCore.split("，").slice(0, 3).join("，")}！`);
-  if (input.length === "medium") return decorate(`${prefix}${festivalCore}。${styleLine}！`);
-  return decorate(`${prefix}值此${input.name}之际，把最真挚的心意送给你：${festivalCore}。${detail}${styleLine}。愿往后的日子顺遂无忧，每一个平凡日子都值得被认真对待！`);
+  const head = `${salutation ? `${salutation}，` : ""}${input.name}快乐！`;
+  if (input.length === "short") return decorate(input, `${salutation ? `${salutation}，` : ""}${input.name}快乐，祝你这几天好好放松，吃好玩好！`);
+  if (input.length === "medium") return decorate(input, `${head}${input.name}到了，也该好好歇一歇啦。${tail}${detailBits[0] || ""}`);
+  return decorate(input, `${head}${tail}${detailBits.join("")}\n\n趁着${input.name}的好日子，约上想见的人好好聚一聚。祝你天天都有好心情！`);
+}
+
+function decorate(input: { kind: BlessingKind; emoji: boolean }, text: string): string {
+  if (!input.emoji) return text;
+  const suffix = input.kind === "birthday" ? " 🎂" : input.kind === "anniversary" ? " 💕" : " 😊";
+  return `${text}${suffix}`;
 }

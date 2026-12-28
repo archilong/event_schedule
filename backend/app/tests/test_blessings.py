@@ -4,7 +4,7 @@ from sqlmodel import Session, SQLModel, create_engine
 
 from app import main
 from app.models import AuthSession, ModelProfile, User
-from app.services.blessing import build_local_blessing
+from app.services.blessing import HUMAN_BLESSING_SKILL, _build_prompt, build_local_blessing
 from app.schemas import BlessingGenerateRequest
 from app.utils import hash_password
 
@@ -107,3 +107,17 @@ def test_blessing_api_requires_auth_and_returns_template_when_no_model(tmp_path,
         assert data["char_count"] == len(data["text"])
     finally:
         main.app.dependency_overrides.pop(main.get_session, None)
+
+
+def test_prompt_includes_human_blessing_skill_and_bans_ai_cliches():
+    prompt = _build_prompt(BlessingGenerateRequest(kind="birthday", name="阿杰", recipient="阿杰"))
+    assert HUMAN_BLESSING_SKILL in prompt
+    assert "绝对黑名单" in prompt and "愿你眼里有光" in prompt
+    assert "语气" in prompt or "风格" in prompt
+
+    fallback = build_local_blessing(
+        BlessingGenerateRequest(kind="birthday", name="阿杰", length="medium", emoji=False)
+    )
+    assert "生日快乐" in fallback and "阿杰" in fallback
+    for cliche in ("眼里有光", "所求皆如愿", "所行皆坦途", "岁岁常欢愉"):
+        assert cliche not in fallback

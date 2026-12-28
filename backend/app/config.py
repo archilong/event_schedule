@@ -51,10 +51,10 @@ class Settings(BaseSettings):
     ai_tokens_per_point: int = 10_000
     ai_usage_retention_days: int = 90
     ai_quota_reservation_seconds: int = 600
-    app_update_version: str = "0.0.64"
-    app_update_version_code: int = 71
+    app_update_version: str = "0.0.65"
+    app_update_version_code: int = 72
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.64：生日、纪念日、节日新增祝福语贺卡与 3D 旋转展示动效，支持 AI 换一个、人物专属定制、6 种风格、三档字数与表情开关；记录详情与日历卡片均可一键查看和复制祝福。"
+    app_update_notes: str = "事件管家 0.0.65：祝福语生成后保存在本地缓存，再次打开直接展示缓存内容，仅点击换一个或未生成过的设置时重新生成；贺卡移除管理与分享入口，只保留复制；新增人话祝福语 Skill，减少模板套话，让祝福更像真人发微信。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

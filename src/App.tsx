@@ -2348,6 +2348,7 @@ function App() {
           )}
           {view === "calendar" && (
             <CalendarView
+              accountId={authUser?.id ?? ""}
               events={events}
               birthdays={birthdays}
               anniversaries={anniversaries}
@@ -3524,6 +3525,7 @@ function ConfirmDialog({ action, onClose }: { action: ConfirmAction; onClose: ()
 }
 
 function CalendarView({
+  accountId,
   events,
   birthdays,
   anniversaries,
@@ -3536,6 +3538,7 @@ function CalendarView({
   onOpenGantt,
   onOpenLifeRecords,
 }: {
+  accountId: string;
   events: EventItem[];
   birthdays: BirthdayItem[];
   anniversaries: AnniversaryItem[];
@@ -4350,38 +4353,9 @@ function CalendarView({
         document.body,
       )}
       <BlessingCardModal
+        accountId={accountId}
         target={calendarBlessingTarget}
         onClose={() => setCalendarBlessingTarget(null)}
-        onOpenManage={(() => {
-          const target = calendarBlessingTarget;
-          if (!target) return undefined;
-          return () => {
-            if (target.kind === "birthday") {
-              const match = (birthdaysByDate.get(dateKey(selectedDate)) ?? []).find((item) => item.birthday.name === target.name);
-              if (match) {
-                setCalendarBlessingTarget(null);
-                setSelectedBirthday(match);
-                return;
-              }
-            } else if (target.kind === "anniversary") {
-              const match = (anniversariesByDate.get(dateKey(selectedDate)) ?? []).find((item) => item.anniversary.name === target.name);
-              if (match) {
-                setCalendarBlessingTarget(null);
-                setSelectedAnniversary(match);
-                return;
-              }
-            } else {
-              const match = (holidaysByDate.get(dateKey(selectedDate)) ?? []).find((item) => item.holiday.name === target.name);
-              if (match) {
-                setCalendarBlessingTarget(null);
-                setSelectedHoliday(match);
-                return;
-              }
-            }
-            setCalendarBlessingTarget(null);
-            onOpenLifeRecords(target.kind === "birthday" ? "birthdays" : target.kind === "anniversary" ? "anniversaries" : "holidays");
-          };
-        })()}
       />
     </section>
   );

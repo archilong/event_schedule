@@ -3842,23 +3842,9 @@ export function NotesModule({
       )}
 
       <BlessingCardModal
+        accountId={accountId}
         target={blessingTarget}
         onClose={() => setBlessingTarget(null)}
-        onOpenManage={() => {
-          if (!blessingTarget) return;
-          const target = blessingTarget;
-          setBlessingTarget(null);
-          if (target.kind === "birthday") {
-            const item = birthdays.find((entry) => entry.name === target.name);
-            if (item) setBirthdayDetail(item);
-          } else if (target.kind === "anniversary") {
-            const item = anniversaries.find((entry) => entry.name === target.name);
-            if (item) setAnniversaryDetail(item);
-          } else {
-            const item = holidays.find((entry) => entry.name === target.name);
-            if (item) setHolidayDetail(item);
-          }
-        }}
       />
 
       {revisionsOpen && (
