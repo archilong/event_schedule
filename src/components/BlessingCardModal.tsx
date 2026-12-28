@@ -28,7 +28,7 @@ import {
 
 const APP_BACK_EVENT_NAME = "event-schedule-back";
 const STORAGE_KEY_PREFIX = "event_schedule_blessing_custom:";
-const BLESSING_CACHE_KEY_PREFIX = "event_schedule_blessing_cache:";
+const BLESSING_CACHE_KEY_PREFIX = "event_schedule_blessing_cache:v2:";
 
 type CachedBlessingEntry = {
   text: string;
@@ -653,7 +653,9 @@ export function BlessingCardModal({
                 <Wand2 size={26} />
               </div>
               <strong style={{ color: visual.ink }}>正在挑选心意祝福</strong>
-              <p style={{ color: visual.softInk }}>结合「{target.name}」主题与收卡人的专属信息…</p>
+              <p style={{ color: visual.softInk }}>
+                {hasCustom ? `结合「${target.name}」主题与收卡人的专属信息…` : `正在准备「${target.name}」主题通用祝福…`}
+              </p>
               <div className="blessing-back-dots" aria-hidden="true"><i /><i /><i /></div>
             </div>
           </div>

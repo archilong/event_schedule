@@ -51,10 +51,10 @@ class Settings(BaseSettings):
     ai_tokens_per_point: int = 10_000
     ai_usage_retention_days: int = 90
     ai_quota_reservation_seconds: int = 600
-    app_update_version: str = "0.0.66"
-    app_update_version_code: int = 73
+    app_update_version: str = "0.0.67"
+    app_update_version_code: int = 74
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.66：修复事件管家与事件显示存在 8 小时时区差值及编辑后时间偏移的问题；设置新增时区选择（默认跟随手机系统时区），切换后事件、日历、提醒与 AI 时间显示同步换算。"
+    app_update_notes: str = "事件管家 0.0.67：未选择人物定制时，祝福语改为通用祝福，不再带入人名、年龄或情侣等特定指向；默认时区改为东八区上海（UTC+8），可在设置中手动切换手机时区或其他时区。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

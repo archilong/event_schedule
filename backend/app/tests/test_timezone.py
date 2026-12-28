@@ -39,6 +39,9 @@ def test_user_timezone_preference_and_event_utc_storage_and_ai_local_context(tmp
     try:
         prefs = client.get("/settings/preferences").json()
         assert prefs["timezone"] == ""
+        with Session(engine) as session:
+            tz_user = session.exec(select(User).where(User.username == "tz-user")).one()
+            assert main._user_timezone(tz_user) == "Asia/Shanghai"
 
         invalid = client.patch("/settings/preferences", json={"timezone": "Invalid/Nowhere"})
         assert invalid.status_code == 422

@@ -199,6 +199,16 @@ function hashSeed(input: string): number {
 export function buildLocalBlessingText(
   input: Omit<BlessingPayload, "previous_text"> & { previous_text?: string },
 ): string {
+  const hasCustom = Boolean(
+    input.recipient.trim()
+    || input.recipient_role.trim()
+    || input.traits.trim()
+    || input.hobbies.trim()
+    || input.memories.trim(),
+  );
+  if (!hasCustom) {
+    return buildGenericLocalBlessingText(input);
+  }
   const seed = hashSeed(`${input.kind}|${input.name}|${input.style}|${input.length}|${input.recipient}|${input.recipient_role}|${input.hobbies}|${input.memories}|${input.previous_text || ""}|${Date.now()}`);
   const role = input.recipient_role.trim();
   const salutation = input.recipient.trim() || (input.kind === "birthday" ? input.name : role);
@@ -240,6 +250,54 @@ export function buildLocalBlessingText(
   if (input.length === "short") return decorate(input, `${salutation ? `${salutation}，` : ""}${input.name}快乐，祝你这几天好好放松，吃好玩好！`);
   if (input.length === "medium") return decorate(input, `${head}${input.name}到了，也该好好歇一歇啦。${tail}${detailBits[0] || ""}`);
   return decorate(input, `${head}${tail}${detailBits.join("")}\n\n趁着${input.name}的好日子，约上想见的人好好聚一聚。祝你天天都有好心情！`);
+}
+
+function buildGenericLocalBlessingText(input: Omit<BlessingPayload, "previous_text"> & { previous_text?: string }): string {
+  const seed = hashSeed(`generic|${input.kind}|${input.name}|${input.style}|${input.length}|${input.previous_text || ""}|${Date.now()}`);
+  if (input.kind === "holiday") {
+    const shortMap: Record<string, string> = {
+      春节: "新春快乐！祝你新的一年平安顺遂、团团圆圆，日子越过越红火！",
+      中秋节: "中秋快乐！愿月圆人安，团团圆圆，假期舒心自在！",
+      冬至: "冬至快乐！记得吃点热乎的饺子或汤圆，天冷了注意保暖，平安顺遂！",
+      端午节: "端午安康！愿粽香带来好运气，假期好好休息，平安顺遂！",
+    };
+    if (input.length === "short") {
+      return decorate(input, shortMap[input.name] || `${input.name}快乐！祝你平安顺遂、舒心自在，每天都有好心情！`);
+    }
+    const core = FESTIVAL_WISH_MAP[input.name] || `${input.name}快乐，愿你平安康健、心情舒畅`;
+    if (input.length === "long") {
+      return decorate(input, `${core}。\n\n节日的好意头，就是图个平安喜乐、心里踏实。愿这段日子有好的风景、好的心情，把日子过得从容又充实。`);
+    }
+    return decorate(input, `${core}。愿你在这个美好的时节里，平安康健、心情舒畅，把日子过得温暖而有滋味。`);
+  }
+  if (input.kind === "birthday") {
+    const shortPool = ["生日快乐！祝你新的一岁平安顺遂、喜乐常伴，天天都有好心情。", "生日快乐！愿新的一岁吃好睡好、少点烦恼、多点开心！"];
+    if (input.length === "short") return decorate(input, pick(shortPool, seed));
+    const basePool: Record<BlessingStyle, string[]> = {
+      warm: ["生日快乐！祝新的一岁平平安安、顺顺利利，日子有滋有味，天天都有小开心。", "生日快乐！愿你新的一岁吃得香、睡得好，烦恼少一点，开心多一点。"],
+      formal: ["生日快乐！祝您新的一岁身体健康、诸事顺遂，生活舒心自在，工作从容有序。"],
+      lively: ["生日快乐！祝你新的一岁快乐不打折、好运不断线，想吃就吃、想歇就歇！"],
+      literary: ["生日快乐！新的一岁，愿晨昏有暖意、四季有清欢，日子干净明朗，步步都有新风景。"],
+      humorous: ["生日快乐！祝你新的一岁怎么吃都不胖、熬夜也不困，工资悄悄涨、烦恼全跑光！"],
+      classic: ["生辰吉乐，顺颂时宜。愿新岁康宁常伴，诸事清安。"],
+    };
+    const base = pick(basePool[input.style] || basePool.warm, seed);
+    if (input.length === "long") {
+      return decorate(input, `${base}\n\n新的一岁不用给自己太大压力，按自己的节奏慢慢来。愿你身边常有善意与温暖，想要的都慢慢实现，每一天都过得踏实又开心。`);
+    }
+    return decorate(input, base);
+  }
+  if (input.length === "short") {
+    return decorate(input, "纪念日快乐！值得纪念的一天，愿往后的日子平安顺遂、常有欢喜。");
+  }
+  const base = pick([
+    "纪念日快乐！值得纪念的一天，值得好好庆祝。愿往后的日子平安顺心、常有欢喜，把平凡的小日子过得有滋有味。",
+    "纪念日快乐！每一个值得记住的日子，都是生活里的小确幸。祝往后的日子顺顺利利、温暖常在。",
+  ], seed);
+  if (input.length === "long") {
+    return decorate(input, `${base}\n\n值得纪念的日子，也值得把这份好心情延续下去。愿往后的时光不慌不忙、有滋有味，每一步都走得踏实，每一天都有新的期待。`);
+  }
+  return decorate(input, base);
 }
 
 function decorate(input: { kind: BlessingKind; emoji: boolean }, text: string): string {

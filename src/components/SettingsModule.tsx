@@ -407,9 +407,10 @@ export function SettingsModule({
                     value={timezone}
                     title="选择应用时区"
                     options={[
-                      { value: getPhoneTimeZone(), label: `跟随手机系统时区（${getPhoneTimeZone()}）` },
+                      { value: getPhoneTimeZone(), label: `手机当前时区（${getPhoneTimeZone()}）` },
+                      { value: "Asia/Shanghai", label: "默认：东八区上海时间（UTC+8）" },
                       ...TIMEZONE_OPTIONS
-                        .filter((item) => item.value !== getPhoneTimeZone())
+                        .filter((item) => item.value !== getPhoneTimeZone() && item.value !== "Asia/Shanghai")
                         .map((item) => ({ value: item.value, label: item.label })),
                       ...(!TIMEZONE_OPTIONS.some((item) => item.value === timezone) && timezone !== getPhoneTimeZone()
                         ? [{ value: timezone, label: `${timezone}（当前时区）` }]

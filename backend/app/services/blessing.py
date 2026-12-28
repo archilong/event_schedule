@@ -62,6 +62,24 @@ HUMAN_BLESSING_SKILL = """【人话祝福语写作 Skill —— 必须严格遵�
    - 正例（在一起纪念日·温馨）：「在一起三年啦。感觉最明显的是，现在回家看到你在，心里就特别踏实。谢谢你总包容我丢三落四的毛病，以后也继续多多关照～」
    - 正例（冬至·朋友）：「冬至快乐！今天记得吃饺子，别一个人凑合点外卖。天冷多穿点，周末出来吃火锅暖和暖和。」"""
 
+GENERIC_BLESSING_RULES = """【通用祝福模式 —— 未选择人物定制时必须严格遵守】
+这次写一条通用祝福，适合任何人收到、也可以直接转发给任何人，不针对某个特定个人或小圈子。
+
+1. 禁止特定称呼与指向：
+   - 开头不要带人名、昵称或身份称呼（不要“老王”“小林”“亲爱的XX”“妈”“老师”等），直接说“生日快乐”“纪念日快乐”“XX快乐”或“祝你/愿”。
+   - 不要写“你们”“咱俩”“咱们”“我和你”“一直在我身边”“谢谢你一直陪伴”“还记得我们那次”等指向特定双方关系的句子。
+   - 不要假设对方是恋人、伴侣、朋友、同事、师生或亲属，不要写恋爱承诺、相伴相守、感谢教导、共同回忆。
+
+2. 禁止个人化信息：
+   - 不要把主题名称当作收祝福人的名字写进正文（主题名称只用来判断生日/纪念日/节日主题）。
+   - 不要写对方年龄、第几周年、已相伴多少天，也不要提对方性格、爱好、职业或备注里的私人细节。
+
+3. 怎么写好通用祝福（自然、像人话，不要公文腔）：
+   - 生日：祝生日快乐、新的一岁顺心自在、吃好睡好、少点烦恼多点开心。可以自然用“你”，但语气对陌生人或普通朋友也成立。
+   - 纪念日：纪念日不一定只指恋爱纪念日，不要默认写成情侣情话。围绕“值得纪念的一天、把日子过得有滋有味、未来顺顺利利”来祝愿即可，通用又真诚。
+   - 节日/节气：贴合当天节令与习俗（比如冬至吃热乎的、中秋团圆赏月、春节迎新），祝节日快乐、平安舒心，适合发给任何人。
+   - 仍然遵守下面的【人话祝福语写作 Skill】里的黑名单和去 AI 腔规则，但忽略 Skill 中要求“写共同回忆、特定称呼、关系分寸”的部分。"""
+
 STYLE_TEMPLATES = {
     "warm": "愿你眼里有光、心中有暖，所有期待都开花结果",
     "formal": "恭祝顺遂安康、诸事圆满，阖家幸福、万事胜意",
@@ -119,7 +137,138 @@ def _clean_part(value: str, limit: int = 60) -> str:
     return " ".join(str(value or "").split()).strip()[:limit]
 
 
+def has_personalization(req: BlessingGenerateRequest) -> bool:
+    return any(
+        (value or "").strip()
+        for value in (
+            req.recipient,
+            req.recipient_role,
+            req.traits,
+            req.hobbies,
+            req.memories,
+        )
+    )
+
+
+GENERIC_BIRTHDAY_POOL: dict[str, list[str]] = {
+    "warm": [
+        "生日快乐！祝新的一岁平平安安、顺顺利利，日子有滋有味，天天都有小开心。",
+        "生日快乐！愿你新的一岁吃得香、睡得好，烦恼少一点，开心多一点，想做的事都有好结果。",
+        "生日快乐！又一年新开始，祝你身体健康，心情敞亮，普通的小日子也能过得热气腾腾。",
+    ],
+    "formal": [
+        "生日快乐！祝您新的一岁身体健康、诸事顺遂，生活舒心自在，工作从容有序。",
+        "谨祝您生日快乐！愿新一岁平安康健，所忙皆有收获，日常安稳舒心。",
+    ],
+    "lively": [
+        "生日快乐！祝你新的一岁快乐不打折、好运不断线，想吃就吃、想歇就歇，天天都有好心情！",
+        "生日快乐！新的一岁祝你钱包鼓鼓、烦恼退退退，每天都有好事发生！",
+    ],
+    "literary": [
+        "生日快乐！新的一岁，愿晨昏有暖意、四季有清欢，日子干净明朗，步步都有新风景。",
+        "生日快乐！愿新的一岁如春风入怀，明亮而温柔，平凡的日子也自有诗意。",
+    ],
+    "humorous": [
+        "生日快乐！祝你新的一岁怎么吃都不胖、熬夜也不困，工资悄悄涨、烦恼全跑光！",
+        "生日快乐！恭喜你离理想中的生活又近一年，愿你钱包和头发一样，都越来越丰厚！",
+    ],
+    "classic": [
+        "生辰吉乐，顺颂时宜。愿新岁康宁常伴，诸事清安。",
+        "诞日之喜，敬颂春祺。愿岁月安然，身心康健，诸事皆顺。",
+    ],
+}
+
+GENERIC_ANNIVERSARY_POOL: dict[str, list[str]] = {
+    "warm": [
+        "纪念日快乐！值得纪念的一天，值得好好庆祝。愿往后的日子平安顺心、常有欢喜，把平凡的小日子过得有滋有味。",
+        "纪念日快乐！每一个值得记住的日子，都是生活里的小确幸。祝往后的日子顺顺利利、温暖常在，越过越有盼头。",
+    ],
+    "formal": [
+        "值此纪念日，谨致诚挚祝福。愿今后诸事顺遂、稳步向前，事业与生活皆有所成、安宁顺遂。",
+        "纪念日快乐！祝今后岁月安澜、行稳致远，每一步都走得踏实而从容。",
+    ],
+    "lively": [
+        "纪念日快乐！这么特别的日子必须好好庆祝一下！祝以后的好日子一个接一个，开心常驻、惊喜不断！",
+        "纪念日快乐！又解锁了一个值得纪念的里程碑，愿接下来的每一天都有新收获、新快乐！",
+    ],
+    "literary": [
+        "纪念日快乐！把值得记住的一天折进时光里，愿往后的岁月有风有暖，每一步都走得从容明亮。",
+        "纪念日快乐！时光走过一段又一段，愿那些闪光的片段常被记起，未来的日子依然鲜活有光。",
+    ],
+    "humorous": [
+        "纪念日快乐！这么有纪念意义的一天，必须吃点好的庆祝一下！祝你接下来继续顺风顺水、心想事成！",
+        "纪念日快乐！日子越过越有奔头，愿你天天都有好心情，纪念日和普通日子一样精彩！",
+    ],
+    "classic": [
+        "佳辰纪念，顺颂时祺。愿岁岁安然，诸事顺遂，来日方长。",
+        "斯日堪记，敬颂安康。愿四时清吉，前路可期。",
+    ],
+}
+
+
+def _decorate_emoji(kind: str, text: str, emoji: bool) -> str:
+    if not emoji:
+        return text
+    suffix = " 🎂" if kind == "birthday" else " 💕" if kind == "anniversary" else " ✨"
+    return f"{text}{suffix}"
+
+
+def build_generic_local_blessing(req: BlessingGenerateRequest, seed: str = "") -> str:
+    seed_base = f"generic|{req.kind}|{req.name}|{req.style}|{req.length}|{seed}"
+    kind = req.kind
+    if kind == "holiday":
+        core = FESTIVAL_CORE.get(req.name)
+        if not core:
+            core_pool = [
+                f"{req.name}快乐！愿这个特别的日子带给你好心情，平平安安、顺顺利利。",
+                f"{req.name}到了，祝你节日快乐，忙里偷闲好好放松，日子舒心自在。",
+                f"祝你{req.name}快乐！愿好时节带来好运气，身体健康，每天都有小确幸。",
+            ]
+            core = core_pool[_variant_index(seed_base, len(core_pool))]
+        if req.length == "short":
+            short_map = {
+                "春节": "新春快乐！祝你新的一年平安顺遂、团团圆圆，日子越过越红火！",
+                "中秋节": "中秋快乐！愿月圆人安，团团圆圆，假期舒心自在！",
+                "冬至": "冬至快乐！记得吃点热乎的饺子或汤圆，天冷了注意保暖，平安顺遂！",
+                "端午节": "端午安康！愿粽香带来好运气，假期好好休息，平安顺遂！",
+            }
+            text = short_map.get(req.name, f"{req.name}快乐！祝你平安顺遂、舒心自在，每天都有好心情！")
+        elif req.length == "long":
+            text = f"{core}。\n\n节日的好意头，就是图个平安喜乐、心里踏实。愿这段日子有好的风景、好的心情，把日子过得从容又充实。"
+        else:
+            text = f"{core}。愿你在这个美好的时节里，平安康健、心情舒畅，把日子过得温暖而有滋味。"
+        return _decorate_emoji(kind, text, req.emoji)[:480]
+
+    pool = GENERIC_BIRTHDAY_POOL if kind == "birthday" else GENERIC_ANNIVERSARY_POOL
+    lines = pool.get(req.style, pool["warm"])
+    base = lines[_variant_index(seed_base, len(lines))]
+    if req.length == "short":
+        short_pool = {
+            "birthday": [
+                "生日快乐！祝你新的一岁平安顺遂、喜乐常伴，天天都有好心情。",
+                "生日快乐！愿新的一岁吃好睡好、少点烦恼、多点开心！",
+            ],
+            "anniversary": [
+                "纪念日快乐！值得纪念的一天，愿往后的日子平安顺遂、常有欢喜。",
+                "纪念日快乐！愿每一个值得记住的日子都有好光景，未来顺顺利利。",
+            ],
+        }[kind]
+        text = short_pool[_variant_index(seed_base + "s", len(short_pool))]
+    elif req.length == "long":
+        extra_pool = {
+            "birthday": "\n\n新的一岁不用给自己太大压力，按自己的节奏慢慢来。愿你身边常有善意与温暖，想要的都慢慢实现，每一天都过得踏实又开心。",
+            "anniversary": "\n\n值得纪念的日子，也值得把这份好心情延续下去。愿往后的时光不慌不忙、有滋有味，每一步都走得踏实，每一天都有新的期待。",
+        }[kind]
+        text = base + extra_pool
+    else:
+        text = base
+    return _decorate_emoji(kind, text, req.emoji)[:480]
+
+
 def build_local_blessing(req: BlessingGenerateRequest, seed: str = "") -> str:
+    if not has_personalization(req):
+        return build_generic_local_blessing(req, seed=seed)
+
     name = _clean_part(req.name, 40)
     kind = req.kind
     recipient_name = _clean_part(req.recipient, 30)
@@ -199,34 +348,36 @@ def _build_prompt(req: BlessingGenerateRequest) -> str:
         "long": "两个自然段（中间换一行），约 110～160 字，多讲点具体的事和心里话",
     }[req.length]
     style_rule = STYLE_LABELS.get(req.style, STYLE_LABELS["warm"])
+    personalized = has_personalization(req)
 
     lines = [
         f"请写一条高质量的{kind_label}文案。",
-        f"- 主题名称：{req.name}",
+        f"- 主题名称：{req.name}（仅用于判断主题类型，不要在正文中把它当作人名称呼）",
+        f"- 模式：{'人物定制模式（结合下方专属信息）' if personalized else '通用祝福模式（未选择人物定制，只写通用祝福）'}",
     ]
-    if req.date_label:
-        lines.append(f"- 日期信息：{req.date_label}")
-    if req.kind == "birthday" and req.age:
-        lines.append(f"- 对方今年：{req.age} 岁（可自然融入，不要生硬）")
-    if req.kind == "anniversary":
-        if req.years:
-            lines.append(f"- 纪念年份：第 {req.years} 年/周年")
-        if req.elapsed_days is not None and req.elapsed_days > 0:
-            lines.append(f"- 已相伴天数：{req.elapsed_days} 天")
-    if req.notes:
-        lines.append(f"- 记录中的备注线索：{req.notes[:200]}")
-    if req.recipient:
-        lines.append(f"- 收祝福的人称呼：{req.recipient}（开头请自然称呼对方）")
-    elif req.kind == "birthday":
-        lines.append(f"- 寿星名字：{req.name}（祝福写给寿星本人，开头可自然带上对方名字，如“{req.name}，生日快乐！”）")
-    if req.recipient_role:
-        lines.append(f"- 与对方的关系/对方身份：{req.recipient_role}")
-    if req.traits:
-        lines.append(f"- 对方性格特点：{req.traits}")
-    if req.hobbies:
-        lines.append(f"- 对方兴趣爱好：{req.hobbies}（至少自然融入其中一点）")
-    if req.memories:
-        lines.append(f"- 共同回忆/特别想说的事：{req.memories}（请巧妙融入，让文案有专属感，不要照搬流水账）")
+    if personalized:
+        lines.append("【本次人物定制信息】")
+        if req.kind == "birthday" and req.age:
+            lines.append(f"- 对方今年：{req.age} 岁（可自然融入，不要生硬）")
+        if req.kind == "anniversary":
+            if req.years:
+                lines.append(f"- 纪念年份：第 {req.years} 年/周年")
+            if req.elapsed_days is not None and req.elapsed_days > 0:
+                lines.append(f"- 已相伴天数：{req.elapsed_days} 天")
+        if req.notes:
+            lines.append(f"- 记录中的备注线索：{req.notes[:200]}")
+        if req.recipient:
+            lines.append(f"- 收祝福的人称呼：{req.recipient}（开头请自然称呼对方）")
+        if req.recipient_role:
+            lines.append(f"- 与对方的关系/对方身份：{req.recipient_role}")
+        if req.traits:
+            lines.append(f"- 对方性格特点：{req.traits}")
+        if req.hobbies:
+            lines.append(f"- 对方兴趣爱好：{req.hobbies}（至少自然融入其中一点）")
+        if req.memories:
+            lines.append(f"- 共同回忆/特别想说的事：{req.memories}（请巧妙融入，让文案有专属感，不要照搬流水账）")
+        if not req.recipient and req.kind == "birthday" and (req.traits or req.hobbies or req.memories):
+            lines.append("- 注意：用户没有额外填写收祝福人的称呼，如主题名称含有人名可谨慎使用；无法确定称呼时直接说“生日快乐”，不要生硬加称呼。")
     lines.extend([
         f"- 风格要求：{style_rule}",
         f"- 字数要求：{length_rule}",
@@ -234,7 +385,12 @@ def _build_prompt(req: BlessingGenerateRequest) -> str:
     ])
     if req.previous_text:
         lines.append(f"- 这是上一版文案，请务必换一个全新的切入角度和句式，不要重复上一版的句子：{req.previous_text}")
+    if not personalized:
+        lines.append(GENERIC_BLESSING_RULES)
     lines.append(HUMAN_BLESSING_SKILL)
+    if not personalized:
+        lines.append("再次确认：这是通用祝福，未选择人物定制。正文中绝不能出现具体人名称呼、恋爱或陪伴指向、共同回忆、年龄或周年天数，也不要把主题名称当人名。直接输出通用祝福正文。")
+        return "\n".join(lines)
     lines.append("最后检查一遍：读出来像不像一个真人会发出去的微信？如果像模板、像客服、像贺卡广告，就改成口语重写。直接输出祝福正文本身。")
     return "\n".join(lines)
 

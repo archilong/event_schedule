@@ -33,7 +33,7 @@ function readInitialTimeZone(): string {
   } catch {
     // Ignore storage errors.
   }
-  return getPhoneTimeZone();
+  return DEFAULT_FALLBACK_TIMEZONE;
 }
 
 export function getPhoneTimeZone(): string {
@@ -56,11 +56,11 @@ export function isValidTimeZone(value: string): boolean {
 }
 
 export function getActiveTimeZone(): string {
-  return activeTimeZone || getPhoneTimeZone();
+  return activeTimeZone || DEFAULT_FALLBACK_TIMEZONE;
 }
 
 export function setActiveTimeZone(next: string, options?: { persist?: boolean }): void {
-  const resolved = isValidTimeZone(next) ? next : getPhoneTimeZone();
+  const resolved = isValidTimeZone(next) ? next : DEFAULT_FALLBACK_TIMEZONE;
   activeTimeZone = resolved;
   if (options?.persist !== false) {
     try {

@@ -99,9 +99,9 @@ import type { EventsPageAiBridge } from "./components/EventsModule";
 import type { SettingsSection } from "./components/SettingsModule";
 import { loadSourceImageBlob } from "./sourceImageCache";
 import {
+  DEFAULT_FALLBACK_TIMEZONE,
   formatInTimeZone,
   getActiveTimeZone,
-  getPhoneTimeZone,
   getZonedParts,
   isValidTimeZone,
   nowInTimeZoneDate,
@@ -1656,23 +1656,19 @@ function App() {
         if (local?.preferences?.holiday_calendar_enabled === undefined) {
           setHolidayCalendarEnabled(preferences.holiday_calendar_enabled);
         }
-        const localTz = typeof local?.preferences?.timezone === "string" ? local.preferences.timezone : "";
         const serverTz = typeof preferences.timezone === "string" ? preferences.timezone : "";
-        const chosenTz = localTz || serverTz || getPhoneTimeZone();
+        const localTz = typeof local?.preferences?.timezone === "string" ? local.preferences.timezone : "";
+        const chosenTz = serverTz || (isValidTimeZone(localTz) ? localTz : "") || DEFAULT_FALLBACK_TIMEZONE;
         if (isValidTimeZone(chosenTz)) {
           setActiveTimeZone(chosenTz);
           setAppTimezone(chosenTz);
         }
         if (!serverTz) {
-          // Persist phone timezone to backend so AI assistants immediately use it too.
           try {
             await api.updatePreferences({ timezone: chosenTz });
           } catch {
             // Offline; local queue already persisted it.
           }
-        } else if (!localTz && isValidTimeZone(serverTz)) {
-          setActiveTimeZone(serverTz);
-          setAppTimezone(serverTz);
         }
       } catch {
         // Keep the locally stored preference when the network is unavailable.
