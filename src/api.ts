@@ -2,6 +2,7 @@ import type { AIUsageSummary, AppUpdateInfo, AuthResponse, AuthUser, ButlerChatR
 import type { BirthdayItem } from "./utils/birthdays";
 import type { AnniversaryItem } from "./utils/anniversaries";
 import type { HolidayItem } from "./utils/holidays";
+import type { BlessingPayload, BlessingResponse } from "./utils/blessings";
 import {
   applyLocalMutation,
   commitServerEventAction,
@@ -1025,6 +1026,13 @@ export const api = {
   },
 
   models: () => request<ModelProfile[]>("/models"),
+  generateBlessing: (payload: BlessingPayload & { model_profile_id?: string | null }) =>
+    request<BlessingResponse>("/blessings/generate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      timeoutMs: 35_000,
+      retries: 0,
+    }),
   updateModel: async (id: string, payload: Record<string, unknown>) => {
     const { api_key: apiKey, ...profilePatch } = payload;
     await persistMutation({

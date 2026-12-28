@@ -52,6 +52,8 @@ from app.schemas import (
     BirthdayCreate,
     BirthdayRead,
     BirthdayUpdate,
+    BlessingGenerateRequest,
+    BlessingGenerateResponse,
     ButlerAttachmentRead,
     ButlerChatResponse,
     ButlerConversationCreate,
@@ -108,6 +110,7 @@ from app.services.ai import extract_events_from_image_with_profile, extract_even
 from app.services.ai_usage import clear_ai_usage_logs, get_ai_usage_summary
 from app.services.asr import transcribe_audio
 from app.services.backup import run_backup_once, start_backup_scheduler
+from app.services.blessing import generate_blessing_text
 from app.services.documents import extract_text_from_file
 from app.services.event_butler import CreatedBirthdaySpec, CreatedEventSpec, DEFAULT_SUGGESTED_QUESTIONS, EventButlerError, EventButlerModelError, EventButlerService, EventButlerUnavailableError, GeneratedArtifact, UpdatedEventSpec
 from app.services.http_client import close_http_client
@@ -190,7 +193,7 @@ def _request_origin(request: Request) -> str:
 
 ALLOWED_CORS_ORIGINS = _parse_allowed_cors_origins()
 
-app = FastAPI(title="事件管家 API", version="0.0.63")
+app = FastAPI(title="事件管家 API", version="0.0.64")
 
 app.add_middleware(
     CORSMiddleware,
@@ -4251,6 +4254,24 @@ def list_holidays(session: SessionDep, user: CurrentUser) -> list[HolidayRead]:
         .order_by(col(Holiday.month), col(Holiday.day), col(Holiday.name))
     ).all()
     return [_holiday_read(item) for item in items]
+
+
+@app.post("/blessings/generate", response_model=BlessingGenerateResponse)
+async def generate_blessing(
+    payload: BlessingGenerateRequest,
+    session: SessionDep,
+    user: CurrentUser,
+) -> BlessingGenerateResponse:
+    _enforce_ai_rate_limit(user.id)
+    profile = await run_in_session_thread(
+        session,
+        _resolve_extraction_profile,
+        session,
+        user.id,
+        payload.model_profile_id,
+    )
+    text, source = await generate_blessing_text(profile, payload)
+    return BlessingGenerateResponse(text=text, source=source, char_count=len(text))
 
 
 @app.post("/holidays", response_model=HolidayRead)

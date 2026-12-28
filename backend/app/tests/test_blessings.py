@@ -1,0 +1,109 @@
+import asyncio
+from fastapi.testclient import TestClient
+from sqlmodel import Session, SQLModel, create_engine
+
+from app import main
+from app.models import AuthSession, ModelProfile, User
+from app.services.blessing import build_local_blessing
+from app.schemas import BlessingGenerateRequest
+from app.utils import hash_password
+
+
+def _client(tmp_path):
+    engine = create_engine(
+        f"sqlite:///{tmp_path / 'blessings.db'}",
+        connect_args={"check_same_thread": False},
+    )
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        user = User(username="blessing-user", password_hash=hash_password("test-password"))
+        session.add(user)
+        session.commit()
+        session.refresh(user)
+        session.add(AuthSession(token="blessing-token", user_id=user.id))
+        session.commit()
+
+    def override_session():
+        with Session(engine) as session:
+            yield session
+
+    main.app.dependency_overrides[main.get_session] = override_session
+    client = TestClient(main.app)
+    client.headers["Authorization"] = "Bearer blessing-token"
+    return client
+
+
+def test_local_blessing_supports_birthday_anniversary_holiday_and_styles():
+    birthday = build_local_blessing(
+        BlessingGenerateRequest(
+            kind="birthday",
+            name="小林",
+            age=25,
+            hobbies="摄影和徒步",
+            style="lively",
+            length="long",
+            emoji=True,
+        )
+    )
+    assert "生日快乐" in birthday and "摄影和徒步" in birthday and "🎂" in birthday
+
+    anniversary = build_local_blessing(
+        BlessingGenerateRequest(
+            kind="anniversary",
+            name="在一起",
+            elapsed_days=520,
+            style="classic",
+            length="medium",
+            emoji=False,
+        )
+    )
+    assert "在一起快乐" in anniversary and "520" in anniversary and "🎂" not in anniversary
+
+    holiday = build_local_blessing(
+        BlessingGenerateRequest(kind="holiday", name="冬至", style="formal", length="short", emoji=False)
+    )
+    assert "冬至" in holiday
+
+
+def test_generate_blessing_falls_back_to_template_on_model_error(monkeypatch):
+    from app.services import blessing as blessing_service
+
+    async def broken_post(*args, **kwargs):
+        raise RuntimeError("model unavailable")
+
+    monkeypatch.setattr(blessing_service, "post_chat_completion", broken_post)
+    profile = ModelProfile(
+        user_id="u1",
+        name="demo",
+        provider="deepseek",
+        base_url="https://api.deepseek.com",
+        api_key="test-key",
+        model_id="deepseek-chat",
+    )
+    text, source = asyncio.run(
+        blessing_service.generate_blessing_text(
+            profile,
+            BlessingGenerateRequest(kind="holiday", name="中秋节", recipient="王老师", recipient_role="老师"),
+        )
+    )
+    assert source == "template"
+    assert "王老师" in text and "中秋" in text
+
+
+def test_blessing_api_requires_auth_and_returns_template_when_no_model(tmp_path, monkeypatch):
+    client = _client(tmp_path)
+    try:
+        anon = TestClient(main.app)
+        assert anon.post("/blessings/generate", json={"kind": "birthday", "name": "小林"}).status_code == 401
+        monkeypatch.setattr(main, "_resolve_extraction_profile", lambda *args, **kwargs: None)
+        resp = client.post(
+            "/blessings/generate",
+            json={"kind": "anniversary", "name": "结婚纪念日", "years": 3, "style": "literary", "length": "medium", "emoji": False},
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["source"] == "template"
+        assert "结婚纪念日" in data["text"]
+        assert data["char_count"] == len(data["text"])
+    finally:
+        main.app.dependency_overrides.pop(main.get_session, None)

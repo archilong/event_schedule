@@ -52,6 +52,7 @@ import { API_BASE, api } from "../api";
 import { AppDialog, type AppDialogRequest } from "./AppDialog";
 import { AppleSegmentSelect } from "./ApplePicker";
 import { WheelDatePicker } from "./WheelDatePicker";
+import { BlessingCardModal, type BlessingCardTarget } from "./BlessingCardModal";
 import { getCachedLocalSyncMeta, getCachedLocalWorkspace, subscribeLocalSync } from "../offlineSync";
 import type {
   KnowledgeCard,
@@ -440,6 +441,7 @@ export function NotesModule({
   const [birthdayDetail, setBirthdayDetail] = useState<BirthdayItem | null>(null);
   const [anniversaryDetail, setAnniversaryDetail] = useState<AnniversaryItem | null>(null);
   const [holidayDetail, setHolidayDetail] = useState<HolidayItem | null>(null);
+  const [blessingTarget, setBlessingTarget] = useState<BlessingCardTarget | null>(null);
   const editorRef = useRef<HTMLDivElement | null>(null);
   const pendingEditorHtmlRef = useRef<string | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
@@ -1025,9 +1027,13 @@ export function NotesModule({
   };
 
   useEffect(() => {
-    if (!birthdayEditorOpen && !anniversaryEditorOpen && !holidayEditorOpen) return undefined;
+    if (blessingTarget) return undefined;
+    if (!birthdayEditorOpen && !anniversaryEditorOpen && !holidayEditorOpen && !birthdayDetail && !anniversaryDetail && !holidayDetail) return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !birthdaySaving && !anniversarySaving && !holidaySaving) {
+        if (birthdayDetail) setBirthdayDetail(null);
+        if (anniversaryDetail) setAnniversaryDetail(null);
+        if (holidayDetail) setHolidayDetail(null);
         if (birthdayEditorOpen) closeBirthdayEditor();
         if (anniversaryEditorOpen) closeAnniversaryEditor();
         if (holidayEditorOpen) closeHolidayEditor();
@@ -1036,6 +1042,10 @@ export function NotesModule({
     const onBack = (event: Event) => {
       if (editorOpen || birthdaySaving || anniversarySaving || holidaySaving) return;
       event.preventDefault();
+      event.stopImmediatePropagation();
+      if (birthdayDetail) { setBirthdayDetail(null); return; }
+      if (anniversaryDetail) { setAnniversaryDetail(null); return; }
+      if (holidayDetail) { setHolidayDetail(null); return; }
       if (birthdayEditorOpen) closeBirthdayEditor();
       if (anniversaryEditorOpen) closeAnniversaryEditor();
       if (holidayEditorOpen) closeHolidayEditor();
@@ -1046,7 +1056,7 @@ export function NotesModule({
       window.removeEventListener("keydown", onKeyDown);
       if (backEventName) window.removeEventListener(backEventName, onBack, true);
     };
-  }, [anniversaryEditorOpen, anniversarySaving, backEventName, birthdayEditorOpen, birthdaySaving, editorOpen, holidayEditorOpen, holidaySaving]);
+  }, [anniversaryDetail, anniversaryEditorOpen, anniversarySaving, backEventName, birthdayDetail, birthdayEditorOpen, birthdaySaving, blessingTarget, editorOpen, holidayDetail, holidayEditorOpen, holidaySaving]);
 
   const applyNoteToEditor = (note: NoteItem | null) => {
     setSelectedId(note?.id ?? null);
@@ -3686,6 +3696,24 @@ export function NotesModule({
               <p className="card-detail-text">{birthdayDetail.reminder_enabled ? `每年提醒 · ${birthdayDetail.reminder_time}` : "不提醒"}</p>
               {birthdayDetail.notes && <p className="card-detail-text">{birthdayDetail.notes}</p>}
             </div>
+            <div className="card-detail-blessing-wrap">
+              <button
+                type="button"
+                className="card-detail-blessing-btn birthday"
+                onClick={() => {
+                  setBlessingTarget({
+                    kind: "birthday",
+                    name: birthdayDetail.name,
+                    dateLabel: birthdayDateLabel(birthdayDetail),
+                    notes: birthdayDetail.notes,
+                    age: birthdayDetail.birth_year ? new Date().getFullYear() - birthdayDetail.birth_year : null,
+                    defaultRecipient: birthdayDetail.name,
+                  });
+                }}
+              >
+                <Sparkles size={16} /> 祝福语
+              </button>
+            </div>
             <div className="app-dialog-actions">
               <button
                 type="button"
@@ -3720,6 +3748,25 @@ export function NotesModule({
             <div className="card-detail-body">
               <p className="card-detail-text">{anniversaryDetail.reminder_enabled ? `每年提醒 · ${anniversaryDetail.reminder_time}` : "不提醒"}</p>
               {anniversaryDetail.notes && <p className="card-detail-text">{anniversaryDetail.notes}</p>}
+            </div>
+            <div className="card-detail-blessing-wrap">
+              <button
+                type="button"
+                className="card-detail-blessing-btn anniversary"
+                onClick={() => {
+                  setBlessingTarget({
+                    kind: "anniversary",
+                    name: anniversaryDetail.name,
+                    dateLabel: anniversaryDateLabel(anniversaryDetail),
+                    notes: anniversaryDetail.notes,
+                    elapsedDays: anniversaryElapsedDays(anniversaryDetail),
+                    years: anniversaryDetail.anniversary_year ? new Date().getFullYear() - anniversaryDetail.anniversary_year : null,
+                    defaultRecipient: anniversaryDetail.name,
+                  });
+                }}
+              >
+                <Sparkles size={16} /> 祝福语
+              </button>
             </div>
             <div className="app-dialog-actions">
               <button
@@ -3758,6 +3805,22 @@ export function NotesModule({
               </p>
               {holidayDetail.notes && <p className="card-detail-text">{holidayDetail.notes}</p>}
             </div>
+            <div className="card-detail-blessing-wrap">
+              <button
+                type="button"
+                className="card-detail-blessing-btn holiday"
+                onClick={() => {
+                  setBlessingTarget({
+                    kind: "holiday",
+                    name: holidayDetail.name,
+                    dateLabel: holidayDateLabelForItem(holidayDetail),
+                    notes: holidayDetail.notes,
+                  });
+                }}
+              >
+                <Sparkles size={16} /> 祝福语
+              </button>
+            </div>
             <div className="app-dialog-actions">
               <button
                 type="button"
@@ -3777,6 +3840,26 @@ export function NotesModule({
         </div>,
         document.body,
       )}
+
+      <BlessingCardModal
+        target={blessingTarget}
+        onClose={() => setBlessingTarget(null)}
+        onOpenManage={() => {
+          if (!blessingTarget) return;
+          const target = blessingTarget;
+          setBlessingTarget(null);
+          if (target.kind === "birthday") {
+            const item = birthdays.find((entry) => entry.name === target.name);
+            if (item) setBirthdayDetail(item);
+          } else if (target.kind === "anniversary") {
+            const item = anniversaries.find((entry) => entry.name === target.name);
+            if (item) setAnniversaryDetail(item);
+          } else {
+            const item = holidays.find((entry) => entry.name === target.name);
+            if (item) setHolidayDetail(item);
+          }
+        }}
+      />
 
       {revisionsOpen && (
         <div className="note-revisions-layer" onClick={() => setRevisionsOpen(false)}>

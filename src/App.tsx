@@ -70,6 +70,7 @@ import { compareTags, sortTags } from "./utils/tags";
 import { ButlerModule as ButlerModuleComponent } from "./components/ButlerModule";
 import { buildAssistantContextKey, FloatingAssistant, type AssistantContext, type AssistantOpenRequest } from "./components/FloatingAssistant";
 import { AppDialog, type AppDialogRequest } from "./components/AppDialog";
+import { BlessingCardModal, type BlessingCardTarget } from "./components/BlessingCardModal";
 import {
   birthdayDateLabel,
   birthdayOccurrencesInYear,
@@ -3565,6 +3566,7 @@ function CalendarView({
   const [selectedBirthday, setSelectedBirthday] = useState<BirthdayOccurrence | null>(null);
   const [selectedAnniversary, setSelectedAnniversary] = useState<AnniversaryOccurrence | null>(null);
   const [selectedHoliday, setSelectedHoliday] = useState<HolidayOccurrence | null>(null);
+  const [calendarBlessingTarget, setCalendarBlessingTarget] = useState<BlessingCardTarget | null>(null);
   const calendarSwipeClickRef = useRef(false);
   const [calendarTrackX, setCalendarTrackX] = useState(-100 / 3);
   const [calendarSliding, setCalendarSliding] = useState(false);
@@ -3619,15 +3621,17 @@ function CalendarView({
 
   useEffect(() => {
     const handleBack = (event: Event) => {
+      if (calendarBlessingTarget) return;
       if (!selectedBirthday && !selectedAnniversary && !selectedHoliday) return;
       event.preventDefault();
+      event.stopImmediatePropagation();
       setSelectedBirthday(null);
       setSelectedAnniversary(null);
       setSelectedHoliday(null);
     };
     window.addEventListener(appBackEventName, handleBack, true);
     return () => window.removeEventListener(appBackEventName, handleBack, true);
-  }, [selectedAnniversary, selectedBirthday, selectedHoliday]);
+  }, [calendarBlessingTarget, selectedAnniversary, selectedBirthday, selectedHoliday]);
 
   const calendarTagOptions = useMemo(() => buildTagOptions(tags, tagMap), [tags, tagMap]);
   const filtered = events.filter((event) => {
@@ -4151,12 +4155,21 @@ function CalendarView({
             <button
               className="agenda-event birthday-agenda-event"
               key={`birthday-${occurrence.birthday.id}`}
-              onClick={() => setSelectedBirthday(occurrence)}
+              onClick={() => {
+                setCalendarBlessingTarget({
+                  kind: "birthday",
+                  name: occurrence.birthday.name,
+                  dateLabel: birthdayDateLabel(occurrence.birthday),
+                  notes: occurrence.birthday.notes,
+                  age: occurrence.age,
+                  defaultRecipient: occurrence.birthday.name,
+                });
+              }}
             >
               <span className="birthday-agenda-icon"><Cake size={17} /></span>
               <div>
                 <strong>{occurrence.birthday.name} 的生日</strong>
-                <span>{birthdayDateLabel(occurrence.birthday)}{occurrence.age ? ` · ${occurrence.age} 岁` : ""}{occurrence.leapFallback ? " · 无闰月按普通月" : ""}</span>
+                <span>{birthdayDateLabel(occurrence.birthday)}{occurrence.age ? ` · ${occurrence.age} 岁` : ""}{occurrence.leapFallback ? " · 无闰月按普通月" : ""} · 点击查看祝福</span>
               </div>
             </button>
           ))}
@@ -4164,12 +4177,22 @@ function CalendarView({
             <button
               className="agenda-event anniversary-agenda-event"
               key={`anniversary-${occurrence.anniversary.id}`}
-              onClick={() => setSelectedAnniversary(occurrence)}
+              onClick={() => {
+                setCalendarBlessingTarget({
+                  kind: "anniversary",
+                  name: occurrence.anniversary.name,
+                  dateLabel: anniversaryDateLabel(occurrence.anniversary),
+                  notes: occurrence.anniversary.notes,
+                  elapsedDays: anniversaryElapsedDays(occurrence.anniversary),
+                  years: occurrence.years,
+                  defaultRecipient: occurrence.anniversary.name,
+                });
+              }}
             >
               <span className="anniversary-agenda-icon"><Heart size={17} /></span>
               <div>
                 <strong>{occurrence.anniversary.name}</strong>
-                <span>{anniversaryDateLabel(occurrence.anniversary)}{anniversaryElapsedDays(occurrence.anniversary) !== null ? ` · 已过 ${anniversaryElapsedDays(occurrence.anniversary)} 天` : ""}{occurrence.leapFallback ? " · 无闰月按普通月" : ""}</span>
+                <span>{anniversaryDateLabel(occurrence.anniversary)}{anniversaryElapsedDays(occurrence.anniversary) !== null ? ` · 已过 ${anniversaryElapsedDays(occurrence.anniversary)} 天` : ""}{occurrence.leapFallback ? " · 无闰月按普通月" : ""} · 点击查看祝福</span>
               </div>
             </button>
           ))}
@@ -4177,12 +4200,19 @@ function CalendarView({
             <button
               className="agenda-event holiday-agenda-event"
               key={`holiday-${occurrence.holiday.id}`}
-              onClick={() => setSelectedHoliday(occurrence)}
+              onClick={() => {
+                setCalendarBlessingTarget({
+                  kind: "holiday",
+                  name: occurrence.holiday.name,
+                  dateLabel: holidayOccurrenceDateLabel(occurrence),
+                  notes: occurrence.holiday.notes,
+                });
+              }}
             >
               <span className="holiday-agenda-icon"><PartyPopper size={17} /></span>
               <div>
                 <strong>{occurrence.holiday.name}</strong>
-                <span>{holidayOccurrenceDateLabel(occurrence)}{occurrence.leapFallback ? " · 无闰月按普通月" : ""}</span>
+                <span>{holidayOccurrenceDateLabel(occurrence)}{occurrence.leapFallback ? " · 无闰月按普通月" : ""} · 点击查看祝福</span>
               </div>
             </button>
           ))}
@@ -4319,6 +4349,40 @@ function CalendarView({
         </div>,
         document.body,
       )}
+      <BlessingCardModal
+        target={calendarBlessingTarget}
+        onClose={() => setCalendarBlessingTarget(null)}
+        onOpenManage={(() => {
+          const target = calendarBlessingTarget;
+          if (!target) return undefined;
+          return () => {
+            if (target.kind === "birthday") {
+              const match = (birthdaysByDate.get(dateKey(selectedDate)) ?? []).find((item) => item.birthday.name === target.name);
+              if (match) {
+                setCalendarBlessingTarget(null);
+                setSelectedBirthday(match);
+                return;
+              }
+            } else if (target.kind === "anniversary") {
+              const match = (anniversariesByDate.get(dateKey(selectedDate)) ?? []).find((item) => item.anniversary.name === target.name);
+              if (match) {
+                setCalendarBlessingTarget(null);
+                setSelectedAnniversary(match);
+                return;
+              }
+            } else {
+              const match = (holidaysByDate.get(dateKey(selectedDate)) ?? []).find((item) => item.holiday.name === target.name);
+              if (match) {
+                setCalendarBlessingTarget(null);
+                setSelectedHoliday(match);
+                return;
+              }
+            }
+            setCalendarBlessingTarget(null);
+            onOpenLifeRecords(target.kind === "birthday" ? "birthdays" : target.kind === "anniversary" ? "anniversaries" : "holidays");
+          };
+        })()}
+      />
     </section>
   );
 }
