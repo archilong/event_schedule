@@ -20,6 +20,7 @@ from app.services.relative_dates import (
     has_tomorrow_keyword,
     is_early_morning,
 )
+from app.timezone_utils import normalize_timezone_name
 
 
 SYSTEM_PROMPT = """你是一个中文事件日程抽取引擎。你的任务是从聊天通知、文档内容或语音转写中抽取需要创建日程的事件。
@@ -143,13 +144,16 @@ async def extract_events_with_profile(
     profile: ModelProfile,
     timezone_name: str | None = None,
 ) -> tuple[list[ExtractedEventDraft], str, bool, list[str]]:
+    tz_name = normalize_timezone_name(timezone_name, get_settings().app_timezone)
     if not profile.api_key:
-        drafts = rule_based_extract(content, source_time)
+        drafts = rule_based_extract(content, source_time, tz_name)
         return drafts, "", True, ["未配置模型 API Key，已使用本地规则解析作为 fallback。"]
 
+    zone = ZoneInfo(tz_name)
+    local_source_time = source_time.astimezone(zone) if source_time.tzinfo else source_time.replace(tzinfo=zone)
     user_prompt = {
-        "source_time": (source_time.astimezone(ZoneInfo(timezone_name)) if timezone_name else source_time).isoformat(),
-        "timezone": timezone_name or get_settings().app_timezone,
+        "source_time": local_source_time.isoformat(),
+        "timezone": tz_name,
         "content": content,
     }
 
@@ -161,7 +165,7 @@ async def extract_events_with_profile(
         ],
         fallback_content=content,
         source_time=source_time,
-        timezone_name=timezone_name,
+        timezone_name=tz_name,
     )
 
 
@@ -194,10 +198,13 @@ async def extract_events_from_image_with_profile(
     if not profile.supports_vision:
         return [], "", True, [f"{profile.name} 未启用原生图片识别能力。"]
 
+    tz_name = normalize_timezone_name(timezone_name, get_settings().app_timezone)
+    zone = ZoneInfo(tz_name)
+    local_source_time = source_time.astimezone(zone) if source_time.tzinfo else source_time.replace(tzinfo=zone)
     image_data = base64.b64encode(image_bytes).decode("ascii")
     instruction = {
-        "source_time": (source_time.astimezone(ZoneInfo(timezone_name)) if timezone_name else source_time).isoformat(),
-        "timezone": timezone_name or get_settings().app_timezone,
+        "source_time": local_source_time.isoformat(),
+        "timezone": tz_name,
         "instruction": "识别图片中的通知、日程和截止时间，并按系统要求抽取事件。",
     }
     messages = [
@@ -431,13 +438,19 @@ def rule_based_extract(content: str, source_time: datetime, timezone_name: str |
     ]
 
 
-def _apply_rule_deadline_corrections(drafts: list[ExtractedEventDraft], content: str, source_time: datetime, timezone_name) -> None:
+def _apply_rule_deadline_corrections(
+    drafts: list[ExtractedEventDraft],
+    content: str,
+    source_time: datetime,
+    timezone_name: str | None = None,
+) -> None:
+    tz_name = normalize_timezone_name(timezone_name, get_settings().app_timezone)
     text = " ".join(content.split())
-    rule_deadline = _find_deadline(text, source_time, timezone_name)
+    rule_deadline = _find_deadline(text, source_time, tz_name)
     has_date_hint = _has_explicit_date_hint(text)
     has_time_hint = _has_explicit_time_hint(text)
     if not rule_deadline:
-        fallback_deadline = _default_day_end(source_time, timezone_name)
+        fallback_deadline = _default_day_end(source_time, tz_name)
         for draft in drafts:
             if not draft.deadline_at:
                 draft.deadline_at = fallback_deadline
@@ -506,7 +519,7 @@ def _apply_rule_deadline_corrections(drafts: list[ExtractedEventDraft], content:
 
 
 def _find_deadline(text: str, source_time: datetime, timezone_name: str | None = None) -> datetime | None:
-    tz_name = timezone_name or get_settings().app_timezone
+    tz_name = normalize_timezone_name(timezone_name, get_settings().app_timezone)
     zone = ZoneInfo(tz_name)
     base = source_time.astimezone(zone) if source_time.tzinfo else source_time.replace(tzinfo=zone)
 
@@ -624,7 +637,7 @@ def _adjust_model_drafts_for_early_morning(
     timezone_name: str | None = None,
 ) -> None:
     """Apply the early-morning “tomorrow means today” rule to LLM output."""
-    tz_name = timezone_name or get_settings().app_timezone
+    tz_name = normalize_timezone_name(timezone_name, get_settings().app_timezone)
     if not drafts or not is_early_morning(source_time, tz_name):
         return
     if content and not has_tomorrow_keyword(content):
@@ -668,7 +681,7 @@ def _adjust_model_drafts_for_early_morning(
 
 
 def _default_day_end(source_time: datetime, timezone_name: str | None = None) -> datetime:
-    tz_name = timezone_name or get_settings().app_timezone
+    tz_name = normalize_timezone_name(timezone_name, get_settings().app_timezone)
     zone = ZoneInfo(tz_name)
     base = source_time.astimezone(zone) if source_time.tzinfo else source_time.replace(tzinfo=zone)
     return base.replace(hour=23, minute=59, second=0, microsecond=0).astimezone(timezone.utc)

@@ -92,7 +92,7 @@ def test_generate_blessing_falls_back_to_template_on_model_error(monkeypatch):
     text, source = asyncio.run(
         blessing_service.generate_blessing_text(
             profile,
-            BlessingGenerateRequest(kind="holiday", name="中秋节", recipient="王老师", recipient_role="老师"),
+            BlessingGenerateRequest(kind="holiday", name="中秋节", recipient="王老师", custom_request="正式得体"),
         )
     )
     assert source == "template"
@@ -188,3 +188,44 @@ def test_custom_request_only_without_recipient_triggers_personalized_prompt():
     assert req.recipient == ""
     prompt = _build_prompt(req)
     assert "人物定制模式" in prompt and "排比句，特别感谢班主任，提到班长小李" in prompt
+
+
+def test_local_fallback_never_leaks_debug_hint_or_awkward_phrasing():
+    # No debug hint injected into copyable text.
+    custom_req = BlessingGenerateRequest(
+        kind="holiday",
+        name="教师节",
+        recipient="王老师",
+        custom_request="感谢老师批改论文",
+        style="formal",
+        length="short",
+        emoji=False,
+    )
+    text = build_local_blessing(custom_req)
+    assert "离线兜底模板" not in text
+    assert "王老师，老师" not in text
+    assert "王老师" in text
+
+    # Non-romantic anniversary must not inject couple phrasing.
+    work_anniv = build_local_blessing(
+        BlessingGenerateRequest(
+            kind="anniversary",
+            name="入职周年",
+            years=2,
+            recipient="陈哥",
+            style="warm",
+            length="medium",
+            emoji=True,
+        )
+    )
+    assert "一直在我身边" not in work_anniv
+    assert "💕" not in work_anniv
+
+    # Switching previous_text picks a different variant when available.
+    first = build_local_blessing(
+        BlessingGenerateRequest(kind="birthday", name="阿杰", style="warm", length="short", emoji=False)
+    )
+    second = build_local_blessing(
+        BlessingGenerateRequest(kind="birthday", name="阿杰", style="warm", length="short", emoji=False, previous_text=first)
+    )
+    assert first != second

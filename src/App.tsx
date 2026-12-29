@@ -108,6 +108,7 @@ import {
   setActiveTimeZone,
   toZonedInputValue,
   zonedDayKey,
+  zonedInputToIso,
   zonedLocalDateAtMidday,
 } from "./utils/timezone";
 import type { AppUpdateInfo, AuthUser, EventItem, ModelProfile, NoteItem, Priority, Source, Stats, Tag, SyncSnapshot } from "./types";
@@ -3316,19 +3317,30 @@ function CreateEventModal({
   onCreated: (event: EventItem) => Promise<void>;
   initialDate?: Date | null;
 }) {
-  const now = new Date();
-  const initialDeadline = initialDate ? new Date(initialDate) : new Date(now);
-  if (initialDate) {
-    initialDeadline.setHours(18, 0, 0, 0);
-  } else if (now.getHours() >= 18) {
-    initialDeadline.setTime(now.getTime() + 60 * 60 * 1000);
-    initialDeadline.setMinutes(0, 0, 0);
-  } else {
-    initialDeadline.setHours(18, 0, 0, 0);
-  }
+  const activeTz = getActiveTimeZone();
+  const buildZonedDeadlineIso = (baseYear: number, baseMonth: number, baseDay: number, hour: number, minute = 0) => {
+    const pad2 = (n: number) => String(n).padStart(2, "0");
+    return zonedInputToIso(
+      `${baseYear}-${pad2(baseMonth)}-${pad2(baseDay)}T${pad2(hour)}:${pad2(minute)}`,
+      activeTz,
+    );
+  };
+  const initialDeadlineIso = (() => {
+    if (initialDate) {
+      return buildZonedDeadlineIso(initialDate.getFullYear(), initialDate.getMonth() + 1, initialDate.getDate(), 18, 0);
+    }
+    const now = new Date();
+    const parts = getZonedParts(now, activeTz);
+    if (parts.hour >= 18) {
+      const nextHour = new Date(now.getTime() + 60 * 60 * 1000);
+      const nextParts = getZonedParts(nextHour, activeTz);
+      return buildZonedDeadlineIso(nextParts.year, nextParts.month, nextParts.day, nextParts.hour, 0);
+    }
+    return buildZonedDeadlineIso(parts.year, parts.month, parts.day, 18, 0);
+  })();
 
   const [title, setTitle] = useState("");
-  const [deadlineAt, setDeadlineAt] = useState(initialDeadline.toISOString());
+  const [deadlineAt, setDeadlineAt] = useState(initialDeadlineIso);
   const [tagId, setTagId] = useState("");
   const [priority, setPriority] = useState<Priority>("normal");
   const [location, setLocation] = useState("");
@@ -3369,10 +3381,14 @@ function CreateEventModal({
   }, [onClose]);
 
   const applyQuickDeadline = (daysFromToday: number, hour = 18) => {
-    const next = new Date();
-    next.setDate(next.getDate() + daysFromToday);
-    next.setHours(hour, 0, 0, 0);
-    setDeadlineAt(next.toISOString());
+    const base = nowInTimeZoneDate(getActiveTimeZone());
+    base.setDate(base.getDate() + daysFromToday);
+    const pad2 = (n: number) => String(n).padStart(2, "0");
+    const iso = zonedInputToIso(
+      `${base.getFullYear()}-${pad2(base.getMonth() + 1)}-${pad2(base.getDate())}T${pad2(hour)}:00`,
+      getActiveTimeZone(),
+    );
+    if (iso) setDeadlineAt(iso);
   };
 
   const reminderIsPast = useMemo(() => {
@@ -4242,11 +4258,13 @@ function CalendarView({
               onClick={() => {
                 setCalendarBlessingTarget({
                   kind: "birthday",
+                  recordId: occurrence.birthday.id,
                   name: occurrence.birthday.name,
                   dateLabel: birthdayDateLabel(occurrence.birthday),
                   notes: occurrence.birthday.notes,
                   age: occurrence.age,
                   defaultRecipient: occurrence.birthday.name,
+                  onOpenDetail: () => setSelectedBirthday(occurrence),
                 });
               }}
             >
@@ -4264,12 +4282,14 @@ function CalendarView({
               onClick={() => {
                 setCalendarBlessingTarget({
                   kind: "anniversary",
+                  recordId: occurrence.anniversary.id,
                   name: occurrence.anniversary.name,
                   dateLabel: anniversaryDateLabel(occurrence.anniversary),
                   notes: occurrence.anniversary.notes,
                   elapsedDays: anniversaryElapsedDays(occurrence.anniversary),
                   years: occurrence.years,
                   defaultRecipient: occurrence.anniversary.name,
+                  onOpenDetail: () => setSelectedAnniversary(occurrence),
                 });
               }}
             >
@@ -4287,9 +4307,11 @@ function CalendarView({
               onClick={() => {
                 setCalendarBlessingTarget({
                   kind: "holiday",
+                  recordId: occurrence.holiday.id,
                   name: occurrence.holiday.name,
                   dateLabel: holidayOccurrenceDateLabel(occurrence),
                   notes: occurrence.holiday.notes,
+                  onOpenDetail: () => setSelectedHoliday(occurrence),
                 });
               }}
             >

@@ -1624,15 +1624,15 @@
 .blessing-modal-layer {
   position: fixed;
   inset: 0;
-  z-index: 4700;
+  z-index: 12800;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: calc(12px + env(safe-area-inset-top, 0px)) 14px calc(12px + env(safe-area-inset-bottom, 0px));
-  background: rgba(15, 23, 42, 0.34);
+  background: rgba(15, 23, 42, 0.38);
   backdrop-filter: blur(10px) saturate(140%);
   -webkit-backdrop-filter: blur(10px) saturate(140%);
-  animation: blessing-layer-in 220ms ease both;
+  animation: blessing-layer-in 200ms ease both;
 }
 
 @keyframes blessing-layer-in {
@@ -1663,8 +1663,72 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 12px;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.blessing-modal-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.blessing-head-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-subtle, rgba(118, 128, 147, 0.08));
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.blessing-mode-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.blessing-mode-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--surface-subtle, rgba(118, 128, 147, 0.1));
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.blessing-mode-badge.is-custom {
+  background: rgba(0, 122, 255, 0.12);
+  color: var(--accent, #007aff);
+}
+
+.blessing-mode-reset {
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--accent, #007aff);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.blessing-mode-reset:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .blessing-modal-title {
@@ -1708,18 +1772,18 @@
   position: relative;
   width: 100%;
   transform-style: preserve-3d;
-  transition: transform 980ms cubic-bezier(0.22, 0.82, 0.26, 1);
+  transition: transform 480ms cubic-bezier(0.22, 0.82, 0.26, 1);
   will-change: transform;
 }
 
 .blessing-card-3d.is-loading {
-  transition-duration: 560ms;
+  transition-duration: 420ms;
   transition-timing-function: cubic-bezier(0.32, 0.72, 0.3, 1);
 }
 
 .blessing-card-3d.is-settled {
-  transition-timing-function: cubic-bezier(0.16, 1.06, 0.3, 1);
-  transition-duration: 1120ms;
+  transition-timing-function: cubic-bezier(0.18, 0.96, 0.28, 1);
+  transition-duration: 540ms;
 }
 
 .blessing-card-face {
@@ -1773,6 +1837,30 @@
   font-weight: 800;
   letter-spacing: 0.16em;
   text-transform: uppercase;
+}
+
+.blessing-card-top-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.blessing-edit-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 8px;
+  border: 1px solid;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.72);
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.blessing-edit-chip.is-active {
+  background: rgba(255, 255, 255, 0.96);
 }
 
 .blessing-source-pill {
@@ -1853,6 +1941,59 @@
   transform: scale(1);
 }
 
+.blessing-card-editor {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px dashed;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.62);
+  font-family: "Songti SC", "STSong", "Noto Serif SC", serif;
+  font-size: 14.5px;
+  line-height: 1.72;
+  text-align: left;
+  resize: vertical;
+  outline: none;
+}
+
+.blessing-card-editor.length-short { font-size: 16px; }
+.blessing-card-editor.length-long { font-size: 13.5px; }
+
+.blessing-history-pager {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.64);
+}
+
+.blessing-history-pager button {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.blessing-history-pager button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.blessing-history-pager span {
+  min-width: 26px;
+  text-align: center;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
 .blessing-card-footer {
   font-size: 11px;
   padding-top: 4px;
@@ -1930,6 +2071,22 @@
   50% { transform: translateY(-4px); opacity: 1; }
 }
 
+.blessing-fallback-notice {
+  margin: 2px 0 6px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: rgba(245, 158, 11, 0.12);
+  color: #b45309;
+  font-size: 11.5px;
+  line-height: 1.45;
+  text-align: center;
+}
+
+:root[data-theme="deep"] .blessing-fallback-notice {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fbbf24;
+}
+
 .blessing-feedback {
   margin: 2px 0 8px;
   padding: 7px 12px;
@@ -1939,6 +2096,11 @@
   font-size: 12px;
   font-weight: 600;
   text-align: center;
+}
+
+:root[data-theme="deep"] .blessing-feedback {
+  background: rgba(34, 197, 94, 0.18);
+  color: #4ade80;
 }
 
 .blessing-controls-panel {
@@ -1957,6 +2119,10 @@
   min-height: 32px;
 }
 
+.blessing-control-compact-row {
+  gap: 8px;
+}
+
 .blessing-control-label {
   flex: 0 0 34px;
   color: var(--muted);
@@ -1966,7 +2132,36 @@
 
 .blessing-control-row > .apple-select-trigger {
   flex: 1;
+  min-width: 0;
   justify-content: space-between;
+}
+
+.blessing-emoji-pill {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--panel, #fff);
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 160ms ease, background 160ms ease, color 160ms ease;
+}
+
+.blessing-emoji-pill.is-on {
+  border-color: rgba(52, 199, 89, 0.42);
+  background: rgba(52, 199, 89, 0.12);
+  color: #15803d;
+}
+
+:root[data-theme="deep"] .blessing-emoji-pill.is-on {
+  color: #4ade80;
 }
 
 .blessing-length-segments {
@@ -2174,7 +2369,7 @@
 
 .blessing-primary-actions {
   display: grid;
-  grid-template-columns: 1.05fr 1.2fr 0.85fr;
+  grid-template-columns: 0.95fr 1fr 1.15fr;
   gap: 8px;
   margin-top: 12px;
 }
@@ -2192,7 +2387,7 @@
   font-size: 13px;
   font-weight: 700;
   cursor: pointer;
-  transition: transform 140ms ease, filter 140ms ease;
+  transition: transform 140ms ease, filter 140ms ease, background 160ms ease;
 }
 
 .blessing-action-btn:active:not(:disabled) {
@@ -2200,13 +2395,14 @@
 }
 
 .blessing-action-btn:disabled {
-  opacity: 0.65;
+  opacity: 0.6;
   cursor: default;
 }
 
 .blessing-action-btn.another {
-  background: var(--accent, #007aff);
-  color: #fff;
+  border-color: var(--line);
+  background: var(--panel, #fff);
+  color: var(--ink);
 }
 
 .blessing-action-btn.customize {
@@ -2222,9 +2418,13 @@
 }
 
 .blessing-action-btn.copy {
-  border-color: var(--line);
-  background: var(--panel, #fff);
-  color: var(--ink);
+  background: var(--accent, #007aff);
+  color: #fff;
+}
+
+.blessing-action-btn.copy.is-copied {
+  background: #34c759;
+  color: #fff;
 }
 
 .blessing-bottom-row {

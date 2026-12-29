@@ -1,7 +1,11 @@
 import {
   Check,
+  ChevronLeft,
+  ChevronRight,
   Copy,
+  Info,
   Loader2,
+  Pencil,
   RefreshCw,
   Sparkles,
   UserRound,
@@ -15,8 +19,9 @@ import { AppleSelect } from "./ApplePicker";
 import {
   BLESSING_LENGTHS,
   BLESSING_STYLES,
-  CUSTOM_REQUEST_SUGGESTIONS,
   buildLocalBlessingText,
+  getCustomRequestSuggestions,
+  getRecipientSuggestions,
   resolveBlessingVisual,
   type BlessingKind,
   type BlessingLength,
@@ -26,7 +31,7 @@ import {
 
 const APP_BACK_EVENT_NAME = "event-schedule-back";
 const STORAGE_KEY_PREFIX = "event_schedule_blessing_custom:";
-const BLESSING_CACHE_KEY_PREFIX = "event_schedule_blessing_cache:v3:";
+const BLESSING_CACHE_KEY_PREFIX = "event_schedule_blessing_cache:v4:";
 
 type CachedBlessingEntry = {
   text: string;
@@ -38,7 +43,6 @@ type StoredCustomization = Pick<BlessingPayload, "recipient" | "custom_request">
   style?: BlessingStyle;
   length?: BlessingLength;
   emoji?: boolean;
-  activeKey?: string;
 };
 
 export interface BlessingCardTarget {
@@ -51,6 +55,13 @@ export interface BlessingCardTarget {
   years?: number | null;
   elapsedDays?: number | null;
   defaultRecipient?: string;
+  onOpenDetail?: () => void;
+}
+
+function buildStorageKey(accountId: string, target: BlessingCardTarget | null): string {
+  if (!target) return "";
+  const identity = target.recordId ? `id:${target.recordId}` : `${target.name}:${target.dateLabel}`;
+  return `${accountId || "local"}:${target.kind}:${identity}`;
 }
 
 function buildBlessingParamKey(
@@ -85,7 +96,15 @@ function writeBlessingCacheEntry(storageKey: string, paramKey: string, entry: Ca
   if (!storageKey || !paramKey || !entry.text.trim()) return;
   const existing = readBlessingCache(storageKey);
   const next = { ...existing, [paramKey]: entry };
-  pruneCachedRecord(next);
+  const keys = Object.keys(next);
+  if (keys.length > 40) {
+    const keep = new Set(
+      keys.sort((a, b) => (next[b]?.updatedAt || 0) - (next[a]?.updatedAt || 0)).slice(0, 40),
+    );
+    keys.forEach((key) => {
+      if (!keep.has(key)) delete next[key];
+    });
+  }
   try {
     window.localStorage.setItem(BLESSING_CACHE_KEY_PREFIX + storageKey, JSON.stringify(next));
   } catch {
@@ -93,14 +112,6 @@ function writeBlessingCacheEntry(storageKey: string, paramKey: string, entry: Ca
   }
 }
 
-function pruneCachedRecord(map: Record<string, CachedBlessingEntry>) {
-  const keys = Object.keys(map);
-  if (keys.length <= 40) return;
-  const keep = keys.sort((a, b) => (map[b]?.updatedAt || 0) - (map[a]?.updatedAt || 0)).slice(0, 40);
-  Object.keys(map).forEach((key) => {
-    if (!keep.includes(key)) delete map[key];
-  });
-}
 function readStoredCustomization(key: string): StoredCustomization | null {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY_PREFIX + key);
@@ -155,60 +166,56 @@ export function BlessingCardModal({
   target: BlessingCardTarget | null;
   onClose: () => void;
 }) {
-  const storageKey = target ? `${accountId || "local"}:${target.kind}:${target.name}:${target.dateLabel}` : "";
+  const storageKey = buildStorageKey(accountId, target);
   const [style, setStyle] = useState<BlessingStyle>("warm");
   const [length, setLength] = useState<BlessingLength>("medium");
   const [emoji, setEmoji] = useState(true);
   const [recipient, setRecipient] = useState("");
   const [customRequest, setCustomRequest] = useState("");
+  const [appliedRecipient, setAppliedRecipient] = useState("");
+  const [appliedCustomRequest, setAppliedCustomRequest] = useState("");
   const [customOpen, setCustomOpen] = useState(false);
 
   const [text, setText] = useState("");
   const [source, setSource] = useState<"ai" | "template">("template");
+  const [editing, setEditing] = useState(false);
+  const [history, setHistory] = useState<Array<{ text: string; source: "ai" | "template" }>>([]);
+  const [historyIndex, setHistoryIndex] = useState(-1);
+
   const [angle, setAngle] = useState(0);
-  const [flipped, setFlipped] = useState(true);
-  const [busy, setBusy] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
   const [feedback, setFeedback] = useState("");
 
   const requestSeqRef = useRef(0);
   const busyRef = useRef(false);
   const timersRef = useRef<number[]>([]);
-  const latestTextRef = useRef("");
+  const copyTimerRef = useRef<number | null>(null);
   const textRef = useRef(text);
   textRef.current = text;
   const angleRef = useRef(0);
   const activeParamKeyRef = useRef("");
-
-  const rotateTo = useCallback((nextAngle: number) => {
-    angleRef.current = nextAngle;
-    setAngle(nextAngle);
-  }, []);
+  const customPanelRef = useRef<HTMLDivElement | null>(null);
+  const editTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const clearTimers = useCallback(() => {
     timersRef.current.forEach((id) => window.clearTimeout(id));
     timersRef.current = [];
   }, []);
 
-  const revealInitialCache = useCallback((entry: CachedBlessingEntry) => {
-    busyRef.current = true;
-    setBusy(true);
-    setFlipped(false);
-    angleRef.current = 0;
-    setAngle(0);
-    timersRef.current.push(window.setTimeout(() => {
-      setAngle(-180);
-    }, 120));
-    timersRef.current.push(window.setTimeout(() => {
-      setText(entry.text);
-      setSource(entry.source);
-      textRef.current = entry.text;
-      latestTextRef.current = entry.text;
-      setFlipped(true);
-      angleRef.current = -360;
-      setAngle(-360);
-      busyRef.current = false;
-      setBusy(false);
-    }, 560));
+  const pushHistory = useCallback((entry: { text: string; source: "ai" | "template" }) => {
+    const clean = entry.text.trim();
+    if (!clean) return;
+    setHistory((prev) => {
+      const existingIdx = prev.findIndex((item) => item.text.trim() === clean);
+      if (existingIdx >= 0) {
+        setHistoryIndex(existingIdx);
+        return prev;
+      }
+      const next = [...prev, { text: clean, source: entry.source }].slice(-12);
+      setHistoryIndex(next.length - 1);
+      return next;
+    });
   }, []);
 
   const runGenerate = useCallback((
@@ -216,13 +223,14 @@ export function BlessingCardModal({
     overrides: Partial<BlessingPayload>,
     options?: {
       forceNew?: boolean;
-      persistCustomization?: StoredCustomization | null;
+      persistCustomization?: StoredCustomization;
       minDelayMs?: number;
-      fastReveal?: boolean;
+      skipFlipWhenCached?: boolean;
     },
   ) => {
     const seq = ++requestSeqRef.current;
-    const basePayload: BlessingPayload = {
+    const key = buildStorageKey(accountId, base);
+    const payload: BlessingPayload = {
       kind: base.kind,
       name: base.name,
       date_label: base.dateLabel,
@@ -230,82 +238,52 @@ export function BlessingCardModal({
       age: base.age ?? null,
       years: base.years ?? null,
       elapsed_days: base.elapsedDays ?? null,
-      recipient: "",
-      custom_request: "",
-      style: "warm",
-      length: "medium",
-      emoji: true,
+      recipient: (overrides.recipient ?? "").trim(),
+      custom_request: (overrides.custom_request ?? "").trim(),
+      style: overrides.style ?? "warm",
+      length: overrides.length ?? "medium",
+      emoji: overrides.emoji ?? true,
     };
-    const payload: BlessingPayload = {
-      ...basePayload,
-      ...overrides,
-    };
-    const paramKey = buildBlessingParamKey(base, overrides);
+    const paramKey = buildBlessingParamKey(base, payload);
 
-    const persistCustomizationWithKey = (key: string) => {
-      if (options?.persistCustomization !== undefined && storageKey) {
-        if (options.persistCustomization) {
-          writeStoredCustomization(storageKey, { ...options.persistCustomization, activeKey: key });
-        } else {
-          writeStoredCustomization(storageKey, { recipient: "", custom_request: "", activeKey: key });
-        }
-      } else if (storageKey) {
-        const prev = readStoredCustomization(storageKey);
-        if (prev) writeStoredCustomization(storageKey, { ...prev, activeKey: key });
-      }
-    };
+    setAppliedRecipient(payload.recipient);
+    setAppliedCustomRequest(payload.custom_request);
+    setEditing(false);
+    setCopied(false);
 
-    const revealCached = (entry: CachedBlessingEntry) => {
-      const duration = options?.fastReveal ? 520 : 780;
-      busyRef.current = true;
-      setBusy(true);
-      setFeedback("");
-      clearTimers();
-      setFlipped(false);
-      setSource(entry.source);
-      textRef.current = entry.text;
-      latestTextRef.current = entry.text;
-      rotateTo(angleRef.current - 180);
-      timersRef.current.push(window.setTimeout(() => {
-        if (seq !== requestSeqRef.current) return;
-        setText(entry.text);
-        setFlipped(true);
-        const currentBack = angleRef.current;
-        const nextFront = (Math.floor(currentBack / 360) - 1) * 360;
-        rotateTo(nextFront);
-        busyRef.current = false;
-        setBusy(false);
-      }, duration));
-    };
+    if (options?.persistCustomization && key) {
+      writeStoredCustomization(key, options.persistCustomization);
+    }
 
     if (!options?.forceNew) {
-      const cached = readBlessingCache(storageKey)[paramKey];
+      const cached = readBlessingCache(key)[paramKey];
       if (cached && cached.text.trim()) {
-        persistCustomizationWithKey(paramKey);
-        revealCached(cached);
-        return;
-      }
-      if (activeParamKeyRef.current === paramKey && textRef.current.trim()) {
-        persistCustomizationWithKey(paramKey);
-        revealCached({
-          text: textRef.current,
-          source,
-          updatedAt: Date.now(),
-        });
+        clearTimers();
+        busyRef.current = false;
+        setBusy(false);
+        setFeedback("");
+        setText(cached.text);
+        setSource(cached.source);
+        textRef.current = cached.text;
+        activeParamKeyRef.current = paramKey;
+        pushHistory({ text: cached.text, source: cached.source });
         return;
       }
     }
 
     payload.previous_text = options?.forceNew ? textRef.current : "";
-    const minDelay = options?.minDelayMs ?? (options?.fastReveal ? 760 : 980);
+    const minDelay = options?.minDelayMs ?? 480;
     const startedAt = Date.now();
 
     busyRef.current = true;
     setBusy(true);
     setFeedback("");
     clearTimers();
-    setFlipped(false);
-    rotateTo(angleRef.current - 180);
+
+    // Flip cleanly 180deg to back face (even multiple -> odd multiple of -180).
+    const backAngle = Math.floor(angleRef.current / 360) * 360 - 180;
+    angleRef.current = backAngle;
+    setAngle(backAngle);
 
     const finish = (nextText: string, nextSource: "ai" | "template") => {
       if (seq !== requestSeqRef.current) return;
@@ -313,21 +291,20 @@ export function BlessingCardModal({
       const remaining = Math.max(0, minDelay - elapsed);
       timersRef.current.push(window.setTimeout(() => {
         if (seq !== requestSeqRef.current) return;
-        latestTextRef.current = nextText;
         textRef.current = nextText;
         setText(nextText);
         setSource(nextSource);
         activeParamKeyRef.current = paramKey;
-        persistCustomizationWithKey(paramKey);
-        writeBlessingCacheEntry(storageKey, paramKey, {
+        writeBlessingCacheEntry(key, paramKey, {
           text: nextText,
           source: nextSource,
           updatedAt: Date.now(),
         });
-        setFlipped(true);
-        const currentBack = angleRef.current;
-        const nextFront = (Math.floor(currentBack / 360) - 1) * 360;
-        rotateTo(nextFront);
+        pushHistory({ text: nextText, source: nextSource });
+        // Flip cleanly another 180deg back to front face (no 540deg over-spin!).
+        const nextFront = angleRef.current - 180;
+        angleRef.current = nextFront;
+        setAngle(nextFront);
         busyRef.current = false;
         setBusy(false);
       }, remaining));
@@ -336,76 +313,95 @@ export function BlessingCardModal({
     api.generateBlessing(payload)
       .then((res) => finish(res.text, res.source))
       .catch(() => finish(buildLocalBlessingText(payload), "template"));
-  }, [clearTimers, rotateTo, source, storageKey]);
+  }, [accountId, clearTimers, pushHistory]);
 
   useEffect(() => {
     if (!target) return undefined;
-    const key = `${accountId || "local"}:${target.kind}:${target.name}:${target.dateLabel}`;
+    const key = buildStorageKey(accountId, target);
     const stored = readStoredCustomization(key);
-    const currentParamKey = buildBlessingParamKey(target, {
-      recipient: stored?.recipient ?? "",
-      custom_request: stored?.custom_request ?? "",
-      style: stored?.style ?? "warm",
-      length: stored?.length ?? "medium",
-      emoji: stored?.emoji ?? true,
-    });
-    const targetKey = stored?.activeKey || currentParamKey;
-    const cachedEntry = targetKey ? readBlessingCache(key)[targetKey] : undefined;
-    activeParamKeyRef.current = cachedEntry ? targetKey : "";
     const nextRecipient = stored?.recipient ?? "";
     const nextCustomRequest = stored?.custom_request ?? "";
     const nextStyle = stored?.style ?? "warm";
     const nextLength = stored?.length ?? "medium";
     const nextEmoji = stored?.emoji ?? true;
 
+    const currentParamKey = buildBlessingParamKey(target, {
+      recipient: nextRecipient,
+      custom_request: nextCustomRequest,
+      style: nextStyle,
+      length: nextLength,
+      emoji: nextEmoji,
+    });
+    const cachedEntry = readBlessingCache(key)[currentParamKey];
+
     setRecipient(nextRecipient);
     setCustomRequest(nextCustomRequest);
+    setAppliedRecipient(nextRecipient);
+    setAppliedCustomRequest(nextCustomRequest);
     setStyle(nextStyle);
     setLength(nextLength);
     setEmoji(nextEmoji);
     setCustomOpen(false);
+    setEditing(false);
+    setCopied(false);
     setFeedback("");
-    setText(cachedEntry?.text || "");
-    setSource(cachedEntry?.source || "template");
-    textRef.current = cachedEntry?.text || "";
     angleRef.current = 0;
     setAngle(0);
-    setFlipped(false);
 
     if (cachedEntry && cachedEntry.text.trim()) {
-      revealInitialCache(cachedEntry);
+      // Show cached blessing immediately without an unnecessary blocking spin.
+      activeParamKeyRef.current = currentParamKey;
+      textRef.current = cachedEntry.text;
+      setText(cachedEntry.text);
+      setSource(cachedEntry.source);
+      setHistory([{ text: cachedEntry.text, source: cachedEntry.source }]);
+      setHistoryIndex(0);
+      busyRef.current = false;
+      setBusy(false);
     } else {
+      activeParamKeyRef.current = "";
+      textRef.current = "";
+      setText("");
+      setSource("template");
+      setHistory([]);
+      setHistoryIndex(-1);
       runGenerate(target, {
         recipient: nextRecipient,
         custom_request: nextCustomRequest,
         style: nextStyle,
         length: nextLength,
         emoji: nextEmoji,
-      }, { fastReveal: true, minDelayMs: 1050 });
+      }, { minDelayMs: 520 });
     }
 
     return () => {
       requestSeqRef.current += 1;
       busyRef.current = false;
       clearTimers();
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
     };
     // Re-initialize only when the target identity changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [target?.kind, target?.recordId, target?.name, target?.dateLabel]);
+  }, [accountId, target?.kind, target?.recordId, target?.name, target?.dateLabel]);
 
   useEffect(() => {
     if (!target) return undefined;
     const onBack = (event: Event) => {
       event.preventDefault();
       event.stopImmediatePropagation();
-      if (customOpen) setCustomOpen(false);
+      if (editing) setEditing(false);
+      else if (customOpen) setCustomOpen(false);
       else onClose();
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
       event.stopPropagation();
-      if (customOpen) setCustomOpen(false);
+      if (editing) setEditing(false);
+      else if (customOpen) setCustomOpen(false);
       else onClose();
     };
     window.addEventListener(APP_BACK_EVENT_NAME, onBack, true);
@@ -414,48 +410,71 @@ export function BlessingCardModal({
       window.removeEventListener(APP_BACK_EVENT_NAME, onBack, true);
       window.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [target, customOpen, onClose]);
+  }, [target, customOpen, editing, onClose]);
+
+  useEffect(() => {
+    if (customOpen && customPanelRef.current) {
+      window.setTimeout(() => {
+        customPanelRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }, 60);
+    }
+  }, [customOpen]);
+
+  useEffect(() => {
+    if (editing && editTextareaRef.current) {
+      editTextareaRef.current.focus();
+      const len = editTextareaRef.current.value.length;
+      editTextareaRef.current.setSelectionRange(len, len);
+    }
+  }, [editing]);
 
   const visual = useMemo(
     () => (target ? resolveBlessingVisual(target.kind, target.name) : null),
     [target],
   );
+  const recipientSuggestions = useMemo(
+    () => (target ? getRecipientSuggestions(target.kind, target.defaultRecipient) : []),
+    [target],
+  );
+  const requestSuggestions = useMemo(
+    () => (target ? getCustomRequestSuggestions(target.kind) : []),
+    [target],
+  );
 
   if (!target || !visual) return null;
 
-  const hasCustom = Boolean(recipient.trim() || customRequest.trim());
-  const persistSnapshot = (): StoredCustomization => ({
-    recipient: recipient.trim(),
-    custom_request: customRequest.trim(),
-    style,
-    length,
-    emoji,
+  const hasAppliedCustom = Boolean(appliedRecipient.trim() || appliedCustomRequest.trim());
+  const hasDraftCustomChanges =
+    recipient.trim() !== appliedRecipient.trim()
+    || customRequest.trim() !== appliedCustomRequest.trim();
+
+  const buildAppliedSnapshot = (
+    patch?: Partial<Pick<BlessingPayload, "style" | "length" | "emoji">>,
+  ): StoredCustomization => ({
+    recipient: appliedRecipient.trim(),
+    custom_request: appliedCustomRequest.trim(),
+    style: patch?.style ?? style,
+    length: patch?.length ?? length,
+    emoji: patch?.emoji ?? emoji,
   });
 
   const handleAnother = () => {
     if (busyRef.current) return;
-    runGenerate(target, persistSnapshot(), { forceNew: true, persistCustomization: persistSnapshot() });
+    const snapshot = buildAppliedSnapshot();
+    runGenerate(target, snapshot, { forceNew: true, persistCustomization: snapshot });
   };
 
   const handleOptionChange = (patch: Partial<Pick<BlessingPayload, "style" | "length" | "emoji">>) => {
-    const nextStyle = patch.style ?? style;
-    const nextLength = patch.length ?? length;
-    const nextEmoji = patch.emoji ?? emoji;
+    if (busyRef.current) return;
     if (patch.style !== undefined) setStyle(patch.style);
     if (patch.length !== undefined) setLength(patch.length);
     if (patch.emoji !== undefined) setEmoji(patch.emoji);
-    const snapshot: StoredCustomization = {
-      recipient: recipient.trim(),
-      custom_request: customRequest.trim(),
-      style: nextStyle,
-      length: nextLength,
-      emoji: nextEmoji,
-    };
+    const snapshot = buildAppliedSnapshot(patch);
     runGenerate(target, snapshot, { persistCustomization: snapshot });
   };
 
   const handleApplyCustom = () => {
-    setCustomOpen(false);
+    if (busyRef.current) return;
     const snapshot: StoredCustomization = {
       recipient: recipient.trim(),
       custom_request: customRequest.trim(),
@@ -463,31 +482,101 @@ export function BlessingCardModal({
       length,
       emoji,
     };
-    runGenerate(target, snapshot, { persistCustomization: snapshot });
+    setCustomOpen(false);
+    runGenerate(target, snapshot, {
+      forceNew: hasDraftCustomChanges,
+      persistCustomization: snapshot,
+    });
   };
 
   const handleClearCustom = () => {
+    if (busyRef.current) return;
     setRecipient("");
     setCustomRequest("");
     setCustomOpen(false);
-    runGenerate(target, {
+    const cleared: StoredCustomization = {
       recipient: "",
       custom_request: "",
       style,
       length,
       emoji,
+    };
+    runGenerate(target, cleared, { persistCustomization: cleared });
+  };
+
+  const handleToggleRequestChip = (chip: string) => {
+    setCustomRequest((prev) => {
+      const parts = prev
+        .split(/[；;\n]+/)
+        .map((item) => item.trim())
+        .filter(Boolean);
+      const exists = parts.includes(chip);
+      const next = exists ? parts.filter((item) => item !== chip) : [...parts, chip];
+      return next.join("；");
     });
   };
 
-  const handleCopy = async () => {
-    const value = text || latestTextRef.current;
-    if (!value) return;
-    const ok = await copyBlessingText(value);
-    setFeedback(ok ? "祝福语已复制，可以直接粘贴发送啦" : "复制受限，请长按卡片文字手动复制");
-    if (ok) {
-      timersRef.current.push(window.setTimeout(() => setFeedback(""), 2400));
+  const handleHistoryStep = (delta: -1 | 1) => {
+    const nextIdx = historyIndex + delta;
+    if (nextIdx < 0 || nextIdx >= history.length) return;
+    const entry = history[nextIdx];
+    setHistoryIndex(nextIdx);
+    setText(entry.text);
+    setSource(entry.source);
+    textRef.current = entry.text;
+    setEditing(false);
+    setCopied(false);
+    if (storageKey && activeParamKeyRef.current) {
+      writeBlessingCacheEntry(storageKey, activeParamKeyRef.current, {
+        text: entry.text,
+        source: entry.source,
+        updatedAt: Date.now(),
+      });
     }
   };
+
+  const handleEditTextChange = (nextVal: string) => {
+    setText(nextVal);
+    textRef.current = nextVal;
+    setCopied(false);
+    if (storageKey && activeParamKeyRef.current && nextVal.trim()) {
+      writeBlessingCacheEntry(storageKey, activeParamKeyRef.current, {
+        text: nextVal,
+        source,
+        updatedAt: Date.now(),
+      });
+    }
+    if (historyIndex >= 0) {
+      setHistory((prev) => prev.map((item, idx) => (idx === historyIndex ? { ...item, text: nextVal } : item)));
+    }
+  };
+
+  const handleCopy = async () => {
+    const value = (text || textRef.current).trim();
+    if (!value) return;
+    const ok = await copyBlessingText(value);
+    if (ok) {
+      setCopied(true);
+      setFeedback("已复制，直接粘贴到微信就能发啦");
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        setFeedback("");
+        copyTimerRef.current = null;
+      }, 2200);
+    } else {
+      setFeedback("复制受限，可点「微调」全选复制");
+    }
+  };
+
+  const activeChipSet = new Set(
+    customRequest
+      .split(/[；;\n]+/)
+      .map((item) => item.trim())
+      .filter(Boolean),
+  );
+  const showTemplateCustomNotice = !busy && source === "template" && Boolean(appliedCustomRequest.trim());
+  const charCount = text.trim().length;
 
   return createPortal(
     <div
@@ -510,15 +599,49 @@ export function BlessingCardModal({
               <p>{target.dateLabel}</p>
             </div>
           </div>
-          <button type="button" className="app-dialog-close" aria-label="关闭祝福语" onClick={onClose}>
-            <X size={18} />
-          </button>
+          <div className="blessing-modal-head-actions">
+            {target.onOpenDetail && (
+              <button
+                type="button"
+                className="blessing-head-link"
+                onClick={() => {
+                  const openDetail = target.onOpenDetail;
+                  onClose();
+                  openDetail?.();
+                }}
+              >
+                <Info size={14} />
+                <span>详情</span>
+              </button>
+            )}
+            <button type="button" className="app-dialog-close" aria-label="关闭祝福语" onClick={onClose}>
+              <X size={18} />
+            </button>
+          </div>
+        </div>
+
+        <div className="blessing-mode-strip">
+          <span className={`blessing-mode-badge ${hasAppliedCustom ? "is-custom" : ""}`}>
+            {hasAppliedCustom
+              ? (appliedRecipient ? `专属定制 · 给「${appliedRecipient}」` : "专属定制 · 已附加要求")
+              : "通用祝福 · 适合直接转发"}
+          </span>
+          {hasAppliedCustom && (
+            <button
+              type="button"
+              className="blessing-mode-reset"
+              disabled={busy}
+              onClick={handleClearCustom}
+            >
+              切回通用
+            </button>
+          )}
         </div>
 
         <div className="blessing-card-stage">
           <div
             className={`blessing-card-3d ${busy ? "is-loading" : "is-settled"}`}
-            style={{ transform: `rotateY(${angle}deg) rotateZ(${flipped ? 0 : -6}deg)` }}
+            style={{ transform: `rotateY(${angle}deg)` }}
             aria-busy={busy}
           >
             <div
@@ -526,19 +649,32 @@ export function BlessingCardModal({
               style={{
                 background: visual.gradient,
                 color: visual.ink,
-                boxShadow: `0 22px 48px -18px ${visual.accent}55, 0 6px 16px rgba(15, 23, 42, 0.08)`,
+                boxShadow: `0 20px 44px -18px ${visual.accent}52, 0 6px 16px rgba(15, 23, 42, 0.08)`,
               }}
             >
               <div className="blessing-card-pattern" style={{ backgroundImage: visual.pattern }} aria-hidden="true" />
               <div className="blessing-card-border" style={{ borderColor: `${visual.accent}2e` }} aria-hidden="true" />
               <div className="blessing-card-topline">
                 <span className="blessing-card-kicker" style={{ color: visual.accent }}>{visual.kicker}</span>
-                <span
-                  className={`blessing-source-pill ${source === "ai" ? "is-ai" : ""}`}
-                  style={{ color: visual.accent, borderColor: `${visual.accent}33` }}
-                >
-                  {busy && !textRef.current ? "生成中" : source === "ai" ? "AI 定制" : "主题精选"}
-                </span>
+                <div className="blessing-card-top-right">
+                  {!busy && charCount > 0 && (
+                    <button
+                      type="button"
+                      className={`blessing-edit-chip ${editing ? "is-active" : ""}`}
+                      style={{ color: visual.accent, borderColor: `${visual.accent}33` }}
+                      onClick={() => setEditing((prev) => !prev)}
+                    >
+                      {editing ? <Check size={11} /> : <Pencil size={11} />}
+                      <span>{editing ? "完成" : "微调"}</span>
+                    </button>
+                  )}
+                  <span
+                    className={`blessing-source-pill ${source === "ai" ? "is-ai" : ""}`}
+                    style={{ color: visual.accent, borderColor: `${visual.accent}33` }}
+                  >
+                    {busy && !textRef.current ? "生成中" : source === "ai" ? "AI 撰写" : "精选模板"}
+                  </span>
+                </div>
               </div>
 
               <div className="blessing-card-body">
@@ -546,21 +682,61 @@ export function BlessingCardModal({
                 <h3 style={{ color: visual.ink }}>{visual.heading}</h3>
                 {target.kind !== "holiday" && (
                   <p className="blessing-card-subtitle" style={{ color: visual.softInk }}>
-                    {target.name}{target.age ? ` · ${target.age} 岁` : ""}{target.elapsedDays ? ` · 已相伴 ${target.elapsedDays} 天` : target.years ? ` · 第 ${target.years} 周年` : ""}
+                    {target.name}
+                    {target.kind === "birthday" && target.age ? ` · ${target.age} 岁` : ""}
+                    {target.kind === "anniversary" && target.elapsedDays
+                      ? ` · 已过 ${target.elapsedDays} 天`
+                      : target.kind === "anniversary" && target.years
+                        ? ` · 第 ${target.years} 周年`
+                        : ""}
                   </p>
                 )}
                 <div className="blessing-card-divider" style={{ background: `${visual.accent}33` }} aria-hidden="true" />
-                <p
-                  className={`blessing-card-text length-${length} ${busy ? "is-switching" : "is-ready"}`}
-                  style={{ color: visual.ink }}
-                >
-                  {text}
-                </p>
+                {editing ? (
+                  <textarea
+                    ref={editTextareaRef}
+                    className={`blessing-card-editor length-${length}`}
+                    style={{ color: visual.ink, borderColor: `${visual.accent}44` }}
+                    value={text}
+                    rows={length === "long" ? 6 : length === "medium" ? 4 : 3}
+                    maxLength={480}
+                    onChange={(event) => handleEditTextChange(event.target.value)}
+                  />
+                ) : (
+                  <p
+                    className={`blessing-card-text length-${length} ${busy ? "is-switching" : "is-ready"}`}
+                    style={{ color: visual.ink }}
+                  >
+                    {text}
+                  </p>
+                )}
               </div>
 
               <div className="blessing-card-footer" style={{ color: visual.softInk }}>
-                <span>{target.dateLabel}</span>
-                <span className="blessing-card-seal" style={{ background: visual.sealBg }}>福</span>
+                <span>{charCount > 0 ? `${charCount} 字` : target.dateLabel}</span>
+                {history.length > 1 ? (
+                  <div className="blessing-history-pager">
+                    <button
+                      type="button"
+                      aria-label="上一条祝福"
+                      disabled={busy || historyIndex <= 0}
+                      onClick={() => handleHistoryStep(-1)}
+                    >
+                      <ChevronLeft size={13} />
+                    </button>
+                    <span>{historyIndex + 1}/{history.length}</span>
+                    <button
+                      type="button"
+                      aria-label="下一条祝福"
+                      disabled={busy || historyIndex >= history.length - 1}
+                      onClick={() => handleHistoryStep(1)}
+                    >
+                      <ChevronRight size={13} />
+                    </button>
+                  </div>
+                ) : (
+                  <span className="blessing-card-seal" style={{ background: visual.sealBg }}>福</span>
+                )}
               </div>
             </div>
 
@@ -569,27 +745,35 @@ export function BlessingCardModal({
               style={{
                 background: visual.gradient,
                 color: visual.ink,
-                boxShadow: `0 22px 48px -18px ${visual.accent}55, 0 6px 16px rgba(15, 23, 42, 0.08)`,
+                boxShadow: `0 20px 44px -18px ${visual.accent}52, 0 6px 16px rgba(15, 23, 42, 0.08)`,
               }}
             >
               <div className="blessing-card-pattern" style={{ backgroundImage: visual.pattern }} aria-hidden="true" />
               <div className="blessing-card-border" style={{ borderColor: `${visual.accent}2e` }} aria-hidden="true" />
               <div className="blessing-back-seal" style={{ background: visual.sealBg }}>
-                <Wand2 size={26} />
+                <Wand2 size={24} />
               </div>
-              <strong style={{ color: visual.ink }}>正在挑选心意祝福</strong>
+              <strong style={{ color: visual.ink }}>正在为你写祝福</strong>
               <p style={{ color: visual.softInk }}>
-                {hasCustom ? `结合「${target.name}」主题与收卡人的专属信息…` : `正在准备「${target.name}」主题通用祝福…`}
+                {hasAppliedCustom
+                  ? `结合「${target.name}」与你的定制要求组织文案…`
+                  : `正在准备「${target.name}」自然好发的通用祝福…`}
               </p>
               <div className="blessing-back-dots" aria-hidden="true"><i /><i /><i /></div>
             </div>
           </div>
         </div>
 
+        {showTemplateCustomNotice && (
+          <div className="blessing-fallback-notice" role="status">
+            当前未调用 AI，已生成精选模板（定制要求未自动融入，可点右上角「微调」修改）
+          </div>
+        )}
+
         {feedback && <div className="blessing-feedback" role="status">{feedback}</div>}
 
         <div className="blessing-controls-panel">
-          <div className="blessing-control-row">
+          <div className="blessing-control-row blessing-control-compact-row">
             <span className="blessing-control-label">风格</span>
             <AppleSelect
               compact
@@ -598,6 +782,14 @@ export function BlessingCardModal({
               options={BLESSING_STYLES.map((item) => ({ value: item.value, label: item.label }))}
               onChange={(value) => handleOptionChange({ style: value as BlessingStyle })}
             />
+            <button
+              type="button"
+              className={`blessing-emoji-pill ${emoji ? "is-on" : ""}`}
+              aria-pressed={emoji}
+              onClick={() => handleOptionChange({ emoji: !emoji })}
+            >
+              <span>{emoji ? "😊 表情" : "纯文字"}</span>
+            </button>
           </div>
 
           <div className="blessing-control-row blessing-length-row">
@@ -618,26 +810,13 @@ export function BlessingCardModal({
               ))}
             </div>
           </div>
-
-          <div className="blessing-control-row">
-            <span className="blessing-control-label">表情</span>
-            <button
-              type="button"
-              className={`blessing-emoji-toggle ${emoji ? "is-on" : ""}`}
-              aria-pressed={emoji}
-              onClick={() => handleOptionChange({ emoji: !emoji })}
-            >
-              <span>{emoji ? "✨ 添加表情" : "纯文字"}</span>
-              <i className="blessing-switch-track"><b /></i>
-            </button>
-          </div>
         </div>
 
         {customOpen && (
-          <div className="blessing-custom-panel">
+          <div className="blessing-custom-panel" ref={customPanelRef}>
             <div className="blessing-custom-head">
               <strong><UserRound size={15} /> 人物专属定制</strong>
-              <small>AI 会理解你的要求并写进祝福</small>
+              <small>填写后自动切为专属祝福</small>
             </div>
 
             <div className="blessing-custom-field">
@@ -648,30 +827,38 @@ export function BlessingCardModal({
                 placeholder="例如：王老师、老妈、阿杰、课题组"
                 onChange={(event) => setRecipient(event.target.value)}
               />
+              {recipientSuggestions.length > 0 && (
+                <div className="blessing-chip-cloud compact">
+                  {recipientSuggestions.map((item) => (
+                    <button
+                      key={item}
+                      type="button"
+                      className={recipient.trim() === item ? "active" : ""}
+                      onClick={() => setRecipient((prev) => (prev.trim() === item ? "" : item))}
+                    >
+                      {item}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="blessing-custom-field">
-              <span>定制需求（选填）</span>
+              <span>想写进去的内容（选填）</span>
               <textarea
                 value={customRequest}
                 maxLength={400}
                 rows={3}
-                placeholder="用大白话直接写，例如：用排比句写；特别感谢王老师上学期熬夜帮我改论文；结尾提一下也祝师母身体健康。"
+                placeholder="直接说大白话，例如：感谢王老师上学期帮我改论文；结尾顺便祝师母身体健康；用排比句写。"
                 onChange={(event) => setCustomRequest(event.target.value)}
               />
               <div className="blessing-chip-cloud compact blessing-requirement-chips">
-                {CUSTOM_REQUEST_SUGGESTIONS.map((item) => (
+                {requestSuggestions.map((item) => (
                   <button
                     key={item}
                     type="button"
-                    onClick={() => {
-                      setCustomRequest((prev) => {
-                        const trimmed = prev.trim();
-                        if (!trimmed) return item;
-                        if (trimmed.includes(item)) return trimmed;
-                        return `${trimmed.replace(/[；;。]+$/, "")}；${item}`;
-                      });
-                    }}
+                    className={activeChipSet.has(item) ? "active" : ""}
+                    onClick={() => handleToggleRequestChip(item)}
                   >
                     {item}
                   </button>
@@ -681,8 +868,8 @@ export function BlessingCardModal({
 
             <div className="blessing-custom-actions">
               <button type="button" className="app-dialog-secondary" onClick={handleClearCustom}>清空定制</button>
-              <button type="button" className="app-dialog-primary" onClick={handleApplyCustom}>
-                <Sparkles size={15} /> 生成专属祝福
+              <button type="button" className="app-dialog-primary" disabled={busy} onClick={handleApplyCustom}>
+                <Sparkles size={15} /> {recipient.trim() || customRequest.trim() ? "生成专属祝福" : "生成通用祝福"}
               </button>
             </div>
           </div>
@@ -695,20 +882,25 @@ export function BlessingCardModal({
             disabled={busy}
             onClick={handleAnother}
           >
-            {busy ? <Loader2 size={17} className="spin" /> : <RefreshCw size={17} />}
-            <span>{busy ? "生成中" : "换一个"}</span>
+            {busy ? <Loader2 size={16} className="spin" /> : <RefreshCw size={16} />}
+            <span>{busy ? "生成中" : "换一条"}</span>
           </button>
           <button
             type="button"
-            className={`blessing-action-btn customize ${customOpen || hasCustom ? "active" : ""}`}
+            className={`blessing-action-btn customize ${customOpen || hasAppliedCustom ? "active" : ""}`}
             onClick={() => setCustomOpen((prev) => !prev)}
           >
-            <UserRound size={17} />
-            <span>{customOpen ? "收起定制" : "人物定制"}</span>
+            <UserRound size={16} />
+            <span>{customOpen ? "收起定制" : hasAppliedCustom ? "已定制" : "人物定制"}</span>
           </button>
-          <button type="button" className="blessing-action-btn copy" onClick={() => void handleCopy()}>
-            <Copy size={17} />
-            <span>复制</span>
+          <button
+            type="button"
+            className={`blessing-action-btn copy ${copied ? "is-copied" : ""}`}
+            disabled={busy || !charCount}
+            onClick={() => void handleCopy()}
+          >
+            {copied ? <Check size={16} /> : <Copy size={16} />}
+            <span>{copied ? "已复制" : "复制祝福"}</span>
           </button>
         </div>
       </section>

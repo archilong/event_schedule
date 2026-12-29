@@ -51,10 +51,10 @@ class Settings(BaseSettings):
     ai_tokens_per_point: int = 10_000
     ai_usage_retention_days: int = 90
     ai_quota_reservation_seconds: int = 600
-    app_update_version: str = "0.0.69"
-    app_update_version_code: int = 76
+    app_update_version: str = "0.0.70"
+    app_update_version_code: int = 77
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.69：祝福语人物定制简化为称呼+定制需求，支持大白话指定排比句、特别感谢的事、要提到的人等，AI 自动理解并优先按定制需求生成。"
+    app_update_notes: str = "事件管家 0.0.70：全面优化祝福语交互与文案（支持微调编辑、历史回看、精准风格/长辈礼貌/非恋爱纪念日表达、修复卡片多圈翻转与层级遮挡），并修复近期时区解析、同步生日31日截断及后台创建事件异常。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

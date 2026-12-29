@@ -63,7 +63,9 @@ function formatValue(parts: DateTimeParts) {
 
 function formatDisplay(value: string) {
   if (!value) return "";
-  const localStr = toZonedInputValue(value, getActiveTimeZone());
+  const tz = getActiveTimeZone();
+  const hasZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(value.trim());
+  const localStr = toZonedInputValue(hasZone ? value : zonedInputToIso(value, tz), tz);
   const date = localStr ? parseLocalDateTime(localStr) : null;
   if (!date) return "";
   return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日 ${pad(date.getHours())}:${pad(date.getMinutes())}`;

@@ -52,7 +52,7 @@ import { API_BASE, api } from "../api";
 import { AppDialog, type AppDialogRequest } from "./AppDialog";
 import { AppleSegmentSelect } from "./ApplePicker";
 import { WheelDatePicker } from "./WheelDatePicker";
-import { getActiveTimeZone } from "../utils/timezone";
+import { getActiveTimeZone, getZonedParts, zonedDayKey } from "../utils/timezone";
 import { BlessingCardModal, type BlessingCardTarget } from "./BlessingCardModal";
 import { getCachedLocalSyncMeta, getCachedLocalWorkspace, subscribeLocalSync } from "../offlineSync";
 import type {
@@ -290,11 +290,11 @@ function formatNoteTime(value: string) {
   const normalized = /(?:Z|[+-]\d{2}:\d{2})$/i.test(value) ? value : `${value}Z`;
   const date = new Date(normalized);
   if (Number.isNaN(date.getTime())) return "";
-  const now = new Date();
-  const sameDay = date.toDateString() === now.toDateString();
+  const tz = getActiveTimeZone();
+  const sameDay = zonedDayKey(date, tz) === zonedDayKey(new Date(), tz);
   return date.toLocaleString("zh-CN", { ...(sameDay
     ? { hour: "2-digit", minute: "2-digit" }
-    : { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }), timeZone: getActiveTimeZone() });
+    : { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }), timeZone: tz });
 }
 
 function knowledgeStatusLabel(status: string) {
@@ -3704,10 +3704,11 @@ export function NotesModule({
                 onClick={() => {
                   setBlessingTarget({
                     kind: "birthday",
+                    recordId: birthdayDetail.id,
                     name: birthdayDetail.name,
                     dateLabel: birthdayDateLabel(birthdayDetail),
                     notes: birthdayDetail.notes,
-                    age: birthdayDetail.birth_year ? new Date().getFullYear() - birthdayDetail.birth_year : null,
+                    age: birthdayDetail.birth_year ? getZonedParts(new Date(), getActiveTimeZone()).year - birthdayDetail.birth_year : null,
                     defaultRecipient: birthdayDetail.name,
                   });
                 }}
@@ -3757,11 +3758,12 @@ export function NotesModule({
                 onClick={() => {
                   setBlessingTarget({
                     kind: "anniversary",
+                    recordId: anniversaryDetail.id,
                     name: anniversaryDetail.name,
                     dateLabel: anniversaryDateLabel(anniversaryDetail),
                     notes: anniversaryDetail.notes,
                     elapsedDays: anniversaryElapsedDays(anniversaryDetail),
-                    years: anniversaryDetail.anniversary_year ? new Date().getFullYear() - anniversaryDetail.anniversary_year : null,
+                    years: anniversaryDetail.anniversary_year ? getZonedParts(new Date(), getActiveTimeZone()).year - anniversaryDetail.anniversary_year : null,
                     defaultRecipient: anniversaryDetail.name,
                   });
                 }}
@@ -3813,6 +3815,7 @@ export function NotesModule({
                 onClick={() => {
                   setBlessingTarget({
                     kind: "holiday",
+                    recordId: holidayDetail.id,
                     name: holidayDetail.name,
                     dateLabel: holidayDateLabelForItem(holidayDetail),
                     notes: holidayDetail.notes,

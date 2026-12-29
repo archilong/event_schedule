@@ -194,7 +194,7 @@ def _request_origin(request: Request) -> str:
 
 ALLOWED_CORS_ORIGINS = _parse_allowed_cors_origins()
 
-app = FastAPI(title="事件管家 API", version="0.0.69")
+app = FastAPI(title="事件管家 API", version="0.0.70")
 
 app.add_middleware(
     CORSMiddleware,
@@ -3038,7 +3038,7 @@ def admin_create_user_event(
     session: SessionDep,
     admin: CurrentAdmin,
 ) -> EventRead:
-    _require_admin_user(session, user_id)
+    target_user = _require_admin_user(session, user_id)
     if payload.tag_id:
         tag = session.get(Tag, payload.tag_id)
         if not tag or tag.user_id != user_id or tag.deleted_at:
@@ -3047,14 +3047,17 @@ def admin_create_user_event(
         source = session.get(Source, payload.source_id)
         if not source or source.user_id != user_id:
             raise HTTPException(status_code=404, detail="Source not found")
+    tz_name = normalize_timezone_name(payload.timezone, _user_timezone(target_user))
+    deadline_at_utc = _coerce_user_datetime(payload.deadline_at, target_user) or datetime.now(timezone.utc)
+    reminder_at_utc = _coerce_user_datetime(payload.reminder_at, target_user) if payload.reminder_enabled else None
     event = Event(
         user_id=user_id,
         title=payload.title,
-        issued_at=payload.issued_at,
-        deadline_at=payload.deadline_at,
-        start_at=payload.start_at or payload.issued_at,
+        issued_at=_coerce_user_datetime(payload.issued_at, target_user) or datetime.now(timezone.utc),
+        deadline_at=deadline_at_utc,
+        start_at=_coerce_user_datetime(payload.start_at, target_user) or deadline_at_utc,
         reminder_enabled=payload.reminder_enabled,
-        reminder_at=payload.reminder_at if payload.reminder_enabled else None,
+        reminder_at=reminder_at_utc if payload.reminder_enabled else None,
         status=payload.status,
         priority=payload.priority,
         tag_id=payload.tag_id,
@@ -3699,7 +3702,9 @@ def put_sync_snapshot(
     clean_groups = _dedupe_snapshot_items(payload.note_groups or []) if payload.note_groups is not None else None
     clean_notes = _dedupe_snapshot_items(payload.notes)
 
-    # IDs are globally unique primary keys; remap any ID already owned by another account.
+    # IDs are globally unique primary keys; remap any ID already owned by another account
+    # and propagate remapped references across related tables.
+    entity_remaps: dict[type, dict[str, str]] = {}
     for model, items in (
         (Event, clean_events),
         (Tag, clean_tags),
@@ -3724,19 +3729,32 @@ def put_sync_snapshot(
                     new_id_value = f"{user.id[:8]}-{new_id()}"[:64]
                     remap[old_id] = new_id_value
                     item["id"] = new_id_value
-            for item in items:
-                pid = str(item.get("parent_id") or "")
-                if pid in remap:
-                    item["parent_id"] = remap[pid]
-                tag_ref = str(item.get("tag_id") or "")
-                if tag_ref in remap:
-                    item["tag_id"] = remap[tag_ref]
-                group_ref = str(item.get("group_id") or "")
-                if group_ref in remap:
-                    item["group_id"] = remap[group_ref]
-                linked_ref = str(item.get("linked_event_id") or "")
-                if linked_ref in remap:
-                    item["linked_event_id"] = remap[linked_ref]
+            entity_remaps[model] = remap
+
+    tag_remap = entity_remaps.get(Tag)
+    if tag_remap:
+        for item in clean_tags:
+            pid = str(item.get("parent_id") or "")
+            if pid in tag_remap:
+                item["parent_id"] = tag_remap[pid]
+        for item in clean_events:
+            tag_ref = str(item.get("tag_id") or "")
+            if tag_ref in tag_remap:
+                item["tag_id"] = tag_remap[tag_ref]
+
+    event_remap = entity_remaps.get(Event)
+    if event_remap:
+        for item in clean_notes:
+            linked_ref = str(item.get("linked_event_id") or "")
+            if linked_ref in event_remap:
+                item["linked_event_id"] = event_remap[linked_ref]
+
+    group_remap = entity_remaps.get(NoteGroup)
+    if group_remap:
+        for item in clean_notes:
+            group_ref = str(item.get("group_id") or "")
+            if group_ref in group_remap:
+                item["group_id"] = group_remap[group_ref]
 
     session.exec(sql_delete(KnowledgeChunk).where(KnowledgeChunk.user_id == user.id))
     session.exec(sql_delete(KnowledgeCard).where(KnowledgeCard.user_id == user.id))
@@ -3785,6 +3803,8 @@ def put_sync_snapshot(
         session.add(user)
     if payload.preferences.get("timezone"):
         user.timezone = normalize_timezone_name(str(payload.preferences.get("timezone")), _user_timezone(user))
+        user.updated_at = utc_now()
+        session.add(user)
 
     tag_items = [item for item in clean_tags if item.get("id") and item.get("name")]
     pending_tags = list(tag_items)
@@ -3868,8 +3888,13 @@ def put_sync_snapshot(
     for item in clean_birthdays:
         if not item.get("id") or not item.get("name"):
             continue
-        birth_month = min(12, max(1, int(item.get("birth_month") or 1)))
-        birth_day = min(30, max(1, int(item.get("birth_day") or 1)))
+        calendar_type = "lunar" if item.get("calendar_type") == "lunar" else "solar"
+        try:
+            birth_month = min(12, max(1, int(item.get("birth_month") or 1)))
+            max_day = 30 if calendar_type == "lunar" else (29 if birth_month == 2 else 30 if birth_month in (4, 6, 9, 11) else 31)
+            birth_day = min(max_day, max(1, int(item.get("birth_day") or 1)))
+        except (TypeError, ValueError):
+            continue
         birth_year = None
         if item.get("birth_year"):
             try:
@@ -3882,7 +3907,7 @@ def put_sync_snapshot(
             id=str(item["id"])[:64],
             user_id=user.id,
             name=str(item["name"])[:80],
-            calendar_type="lunar" if item.get("calendar_type") == "lunar" else "solar",
+            calendar_type=calendar_type,
             birth_month=birth_month,
             birth_day=birth_day,
             birth_year=birth_year,
