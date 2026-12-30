@@ -1090,6 +1090,11 @@ export function FloatingAssistant({
             </div>
 
             <div className="page-ai-composer-wrap">
+              {(activeDraft.trim() || activeAttachments.length > 0) && (
+                <div className="page-ai-points-estimate">
+                  预计消耗 {activeAttachments.length > 0 || activeDraft.length > 300 ? "约 3～6" : "约 1～3"} 积分
+                </div>
+              )}
               {activeAttachments.length > 0 && (
                 <div className="page-ai-pending-attachments">
                   {activeAttachments.map((attachment) => (

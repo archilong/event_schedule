@@ -140,8 +140,8 @@ interface SettingsModuleProps {
   renderArchiveView: () => ReactNode;
   renderTagEventCard: (event: EventItem) => ReactNode;
   renderPermissionChecklist: (compact?: boolean) => ReactNode;
-  compareEventsByDeadline: (left: EventItem, right: EventItem) => number;
-}
+  compareEventsByDeadline: (left: EventItem, right: EventItem) => number;  onOpenKnowledge?: () => void;
+};
 
 function formatDownloadBytes(bytes: number) {
   if (bytes < 1024) return `${bytes} B`;
@@ -150,6 +150,7 @@ function formatDownloadBytes(bytes: number) {
 }
 
 export function SettingsModule({
+  onOpenKnowledge,
   activeSection,
   onSectionChange,
   focusPermissionsToken,
@@ -473,6 +474,20 @@ export function SettingsModule({
           <div className="apple-group-section">
             <span className="apple-group-label">AI 与知识库</span>
             <div className="apple-group-card">
+              {onOpenKnowledge && (
+                <button
+                  type="button"
+                  className="apple-list-row"
+                  onClick={onOpenKnowledge}
+                >
+                  <span className="apple-row-icon blue">
+                    <Sparkles size={16} />
+                  </span>
+                  <span className="apple-row-title">个人知识库</span>
+                  <span className="apple-row-value">查看与分析笔记</span>
+                  <ChevronRight size={17} className="apple-chevron" />
+                </button>
+              )}
               <button
                 type="button"
                 className="apple-list-row"
@@ -920,7 +935,7 @@ function AIUsageSubpage({
           <p className="ai-usage-exhausted-note">本月积分已用完，AI 功能暂时停用，下月自动恢复。</p>
         )}
         <p className="ai-usage-rule-note">
-          页面助手、事件管家、知识库提炼及向量检索共用本额度。
+          本地记录、提醒、日历、小组件与手环联动永久免费；AI 对话、图片识别、知识库问答与祝福语按实际消耗扣积分。参考：一次普通问答约 1～3 积分，图片识别或长文分析约 2～6 积分。
         </p>
       </div>
 

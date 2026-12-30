@@ -671,7 +671,7 @@ function App() {
   const [reminderSettings, setReminderSettings] = useState<ReminderSettings>(() => readStoredReminderSettings());
   const [notesRefreshToken, setNotesRefreshToken] = useState(0);
   const [initialNoteId, setInitialNoteId] = useState<string | null>(null);
-  const [initialNotesMode, setInitialNotesMode] = useState<{ id: number; mode: "notes" | "birthdays" | "anniversaries" | "holidays" } | null>(null);
+  const [initialNotesMode, setInitialNotesMode] = useState<{ id: number; mode: "notes" | "knowledge" | "birthdays" | "anniversaries" | "holidays" } | null>(null);
   const [activeNoteContext, setActiveNoteContext] = useState<ActiveNoteContext | null>(null);
   const [assistantRequest, setAssistantRequest] = useState<AssistantOpenRequest | null>(null);
   const [eventCreateRequest, setEventCreateRequest] = useState<{ id: number } | null>(null);
@@ -2445,7 +2445,10 @@ function App() {
           {view === "gantt" && <GanttView events={events} tags={activeTags} tagMap={tagMap} onSelect={setSelectedEvent} onEventChanged={upsertEvent} onBackToCalendar={() => setView("calendar")} />}
           {view === "settings" && (
             <SettingsModule
-            activeSection={settingsSection}
+              onOpenKnowledge={() => {
+                setInitialNotesMode({ id: Date.now(), mode: "knowledge" });
+                openView("notes");
+              }}            activeSection={settingsSection}
             onSectionChange={setSettingsSection}
             focusPermissionsToken={focusPermissionsToken}
             isAndroidBuild={isAndroidBuild}

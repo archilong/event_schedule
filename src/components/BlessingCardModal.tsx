@@ -3,6 +3,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  Download,
   Info,
   Loader2,
   Pencil,
@@ -16,13 +17,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../api";
 import { AppleSelect } from "./ApplePicker";
+import { renderBlessingCardPngDataUrl, saveBlessingCardImage } from "../utils/blessingCardExport";
 import {
   BLESSING_LENGTHS,
   BLESSING_STYLES,
+  BLESSING_SKINS,
   buildLocalBlessingText,
   getCustomRequestSuggestions,
   getRecipientSuggestions,
-  resolveBlessingVisual,
+  resolveSkinVisual,
+  type BlessingSkinId,
   type BlessingKind,
   type BlessingLength,
   type BlessingPayload,
@@ -170,6 +174,8 @@ export function BlessingCardModal({
   const [style, setStyle] = useState<BlessingStyle>("warm");
   const [length, setLength] = useState<BlessingLength>("medium");
   const [emoji, setEmoji] = useState(true);
+  const [skin, setSkin] = useState<BlessingSkinId>("default");
+  const [savingImage, setSavingImage] = useState(false);
   const [recipient, setRecipient] = useState("");
   const [customRequest, setCustomRequest] = useState("");
   const [appliedRecipient, setAppliedRecipient] = useState("");
@@ -324,6 +330,14 @@ export function BlessingCardModal({
     const nextStyle = stored?.style ?? "warm";
     const nextLength = stored?.length ?? "medium";
     const nextEmoji = stored?.emoji ?? true;
+    let nextSkin: BlessingSkinId = "default";
+    try {
+      const savedSkin = window.localStorage.getItem(`${storageKey}:skin`) as BlessingSkinId | null;
+      if (savedSkin && BLESSING_SKINS.some((item) => item.value === savedSkin)) nextSkin = savedSkin;
+    } catch {
+      // Ignore localStorage access errors.
+    }
+    setSkin(nextSkin);
 
     const currentParamKey = buildBlessingParamKey(target, {
       recipient: nextRecipient,
@@ -429,8 +443,8 @@ export function BlessingCardModal({
   }, [editing]);
 
   const visual = useMemo(
-    () => (target ? resolveBlessingVisual(target.kind, target.name) : null),
-    [target],
+    () => (target ? resolveSkinVisual(target.kind, target.name, skin) : null),
+    [target, skin],
   );
   const recipientSuggestions = useMemo(
     () => (target ? getRecipientSuggestions(target.kind, target.defaultRecipient) : []),
@@ -577,6 +591,39 @@ export function BlessingCardModal({
   );
   const showTemplateCustomNotice = !busy && source === "template" && Boolean(appliedCustomRequest.trim());
   const charCount = text.trim().length;
+
+  const handleSaveImage = async () => {
+    if (!target || !visual || busy || savingImage || !charCount) return;
+    setSavingImage(true);
+    try {
+      const dataUrl = renderBlessingCardPngDataUrl({
+        kind: target.kind,
+        name: target.name,
+        dateLabel: target.dateLabel,
+        text,
+        charCount,
+        visual,
+        subtitle: target.kind !== "holiday"
+          ? `${target.name}${target.kind === "birthday" && target.age ? ` · ${target.age} 岁` : ""}${target.kind === "anniversary" && target.elapsedDays ? ` · 已过 ${target.elapsedDays} 天` : ""}`
+          : undefined,
+      });
+      const result = await saveBlessingCardImage(dataUrl, `${target.name}-祝福贺卡`);
+      setFeedback(result.mode === "album" ? `已保存到${result.location || "相册"}` : "贺卡图片已开始下载");
+    } catch (error) {
+      setFeedback(error instanceof Error ? error.message : "保存贺卡图片失败");
+    } finally {
+      setSavingImage(false);
+    }
+  };
+
+  const handleSkinChange = (next: BlessingSkinId) => {
+    setSkin(next);
+    try {
+      window.localStorage.setItem(`${storageKey}:skin`, next);
+    } catch {
+      // Best effort.
+    }
+  };
 
   return createPortal(
     <div
@@ -773,6 +820,26 @@ export function BlessingCardModal({
         {feedback && <div className="blessing-feedback" role="status">{feedback}</div>}
 
         <div className="blessing-controls-panel">
+          <div className="blessing-skin-row" role="radiogroup" aria-label="贺卡皮肤">
+            <span className="blessing-control-label">皮肤</span>
+            <div className="blessing-skin-options">
+              {BLESSING_SKINS.map((item) => (
+                <button
+                  type="button"
+                  key={item.value}
+                  role="radio"
+                  aria-checked={skin === item.value}
+                  className={`blessing-skin-swatch skin-${item.value}${skin === item.value ? " active" : ""}`}
+                  onClick={() => handleSkinChange(item.value)}
+                  title={item.label}
+                >
+                  <i />
+                  <span>{item.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
           <div className="blessing-control-row blessing-control-compact-row">
             <span className="blessing-control-label">风格</span>
             <AppleSelect
@@ -872,8 +939,21 @@ export function BlessingCardModal({
                 <Sparkles size={15} /> {recipient.trim() || customRequest.trim() ? "生成专属祝福" : "生成通用祝福"}
               </button>
             </div>
+            <p className="blessing-points-hint">调用 AI 重新生成约消耗 2～5 积分；本地模板与已缓存内容不消耗积分。</p>
           </div>
         )}
+
+        <div className="blessing-save-image-row">
+          <button
+            type="button"
+            className="blessing-save-image-btn"
+            disabled={busy || savingImage || !charCount}
+            onClick={() => void handleSaveImage()}
+          >
+            {savingImage ? <Loader2 size={15} className="spin" /> : <Download size={15} />}
+            <span>{savingImage ? "正在生成图片…" : "保存高清贺卡图片"}</span>
+          </button>
+        </div>
 
         <div className="blessing-primary-actions">
           <button

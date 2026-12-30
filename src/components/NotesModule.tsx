@@ -268,7 +268,7 @@ interface NotesModuleProps {
   backEventName?: string;
   initialNoteId?: string | null;
   initialMode?: "notes" | "knowledge" | "birthdays" | "anniversaries" | "holidays";
-  initialModeRequest?: { id: number; mode: "notes" | "birthdays" | "anniversaries" | "holidays" } | null;
+  initialModeRequest?: { id: number; mode: "notes" | "knowledge" | "birthdays" | "anniversaries" | "holidays" } | null;
   onInitialModeHandled?: (id: number) => void;
   knowledgeOnly?: boolean;
   aiBridgeRef?: MutableRefObject<NotesPageAiBridge | null>;
@@ -341,7 +341,8 @@ export function NotesModule({
   onHolidayReminderEnabledChange,
   onHolidayCalendarEnabledChange,
 }: NotesModuleProps) {
-  const [mode, setMode] = useState<"notes" | "knowledge" | "birthdays" | "anniversaries" | "holidays">(initialMode);
+  const initialModeRef = useRef(initialModeRequest?.mode ?? initialMode);
+  const [mode, setMode] = useState<"notes" | "knowledge" | "birthdays" | "anniversaries" | "holidays">(() => initialModeRequest?.mode ?? initialMode);
   const [modeDirection, setModeDirection] = useState(1);
   const [editorOpen, setEditorOpen] = useState(false);
   const editorReturnModeRef = useRef<"notes" | "knowledge">("notes");
@@ -1280,7 +1281,7 @@ export function NotesModule({
         onBirthdaysChanged?.(cached.birthdays);
         onAnniversariesChanged?.(cached.anniversaries);
         onHolidaysChanged?.(cached.holidays);
-        setMode(knowledgeOnly ? "knowledge" : initialMode);
+        if (!knowledgeOnly) setMode(initialModeRequest?.mode ?? initialModeRef.current);
         setKnowledgeOverview(cached.knowledgeOverview);
         setKnowledgeQuery(cached.knowledgeQuery);
         setKnowledgeHits(cached.knowledgeHits);
@@ -1426,6 +1427,7 @@ export function NotesModule({
   useEffect(() => {
     if (!initialModeRequest || knowledgeOnly) return;
     setEditorOpen(false);
+    setModeDirection(initialModeRequest.mode === "knowledge" ? 1 : -1);
     setMode(initialModeRequest.mode);
     onInitialModeHandled?.(initialModeRequest.id);
   }, [initialModeRequest, knowledgeOnly, onInitialModeHandled]);
@@ -1593,6 +1595,7 @@ export function NotesModule({
   useEffect(() => {
     if (!initialModeRequest || knowledgeOnly) return;
     setEditorOpen(false);
+    setModeDirection(initialModeRequest.mode === "knowledge" ? 1 : -1);
     setMode(initialModeRequest.mode);
     onInitialModeHandled?.(initialModeRequest.id);
   }, [initialModeRequest, knowledgeOnly, onInitialModeHandled]);
@@ -3001,7 +3004,7 @@ export function NotesModule({
                   分析《{note.title}》
                 </button>
               ))}
-              {(!knowledgeOverview?.topics.length && !notes.length) && (
+              {(!(knowledgeOverview?.topics?.length) && !notes.length) && (
                 <button type="button" onClick={() => askAi("请基于我的个人知识库介绍当前已收录的内容", false)}>
                   我的知识库目前有哪些内容？
                 </button>

@@ -585,6 +585,67 @@ public class EventScheduleNativePlugin extends Plugin {
     }
 
     @PluginMethod
+    public void saveBlessingCardImage(PluginCall call) {
+        String dataUrl = call.getString("dataUrl");
+        String fileName = call.getString("fileName", "blessing-" + System.currentTimeMillis() + ".png");
+        if (dataUrl == null || !dataUrl.startsWith("data:image/")) {
+            call.reject("Invalid image data");
+            return;
+        }
+        new Thread(() -> {
+            try {
+                int comma = dataUrl.indexOf(",");
+                byte[] bytes = Base64.decode(comma >= 0 ? dataUrl.substring(comma + 1) : dataUrl, Base64.DEFAULT);
+                String safeName = sanitizeFileName(fileName);
+                if (!safeName.toLowerCase(java.util.Locale.ROOT).endsWith(".png")) {
+                    safeName = safeName + ".png";
+                }
+                boolean savedToAlbum = false;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    android.content.ContentValues values = new android.content.ContentValues();
+                    values.put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, safeName);
+                    values.put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/png");
+                    values.put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/事件管家");
+                    android.net.Uri uri = getContext().getContentResolver().insert(
+                        android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        values
+                    );
+                    if (uri != null) {
+                        try (java.io.OutputStream out = getContext().getContentResolver().openOutputStream(uri)) {
+                            if (out == null) throw new java.io.IOException("Cannot open album output stream");
+                            out.write(bytes);
+                        }
+                        savedToAlbum = true;
+                    }
+                }
+                if (!savedToAlbum) {
+                    // Android 9 and below, or MediaStore insert fallback: write into public Pictures directory
+                    java.io.File pictures = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_PICTURES);
+                    java.io.File folder = new java.io.File(pictures, "EventSchedule");
+                    if (!folder.exists()) folder.mkdirs();
+                    java.io.File target = new java.io.File(folder, safeName);
+                    try (java.io.FileOutputStream out = new java.io.FileOutputStream(target)) {
+                        out.write(bytes);
+                    }
+                    android.media.MediaScannerConnection.scanFile(
+                        getContext(),
+                        new String[] { target.getAbsolutePath() },
+                        new String[] { "image/png" },
+                        null
+                    );
+                    savedToAlbum = true;
+                }
+                JSObject result = new JSObject();
+                result.put("saved", savedToAlbum);
+                result.put("location", savedToAlbum ? "相册/Pictures/事件管家" : "");
+                runOnUiThreadIfAlive(() -> call.resolve(result));
+            } catch (Exception error) {
+                runOnUiThreadIfAlive(() -> call.reject("保存图片失败：" + error.getMessage(), error));
+            }
+        }).start();
+    }
+
+    @PluginMethod
     public void downloadButlerFile(PluginCall call) {
         String sourceUrl = call.getString("url");
         String token = call.getString("token", "");
