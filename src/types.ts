@@ -115,6 +115,7 @@ export interface ButlerMessage {
   created_birthdays?: BirthdayItem[];
   created_notes?: NoteItem[];
   updated_notes?: NoteItem[];
+  knowledge_sources?: Array<{ note_id: string; note_title: string; heading_path?: string; snippet?: string }>;
   warnings?: string[];
   turn_id?: string | null;
   turn_created_at?: string | null;

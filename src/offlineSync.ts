@@ -812,6 +812,7 @@ function comparableHoliday(item: HolidayItem) {
     builtin_key: item.builtin_key ?? null,
     reminder_enabled: Boolean(item.reminder_enabled),
     reminder_time: item.reminder_time || "10:00",
+    reminder_days_before: Math.max(0, Math.min(30, Number(item.reminder_days_before) || 0)),
     show_on_calendar: Boolean(item.show_on_calendar),
     notes: item.notes || "",
     deleted: Boolean(item.deleted_at),

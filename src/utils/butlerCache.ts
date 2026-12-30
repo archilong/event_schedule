@@ -385,6 +385,7 @@ export function areButlerMessagesEqual(
       || !areCreatedEventsEqual(a.created_events, b.created_events)
       || !areCreatedEventsEqual(a.updated_events, b.updated_events)
       || !areCreatedBirthdaysEqual(a.created_birthdays, b.created_birthdays)
+      || JSON.stringify(a.knowledge_sources ?? []) !== JSON.stringify(b.knowledge_sources ?? [])
       || !areStringListsEqual(a.warnings, b.warnings)
       || (a.turn_id ?? null) !== (b.turn_id ?? null)
       || (a.turn_created_at ?? null) !== (b.turn_created_at ?? null)

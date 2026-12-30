@@ -163,6 +163,7 @@ class EventButlerReply:
     created_birthdays: tuple[CreatedBirthdaySpec, ...] = ()
     created_notes: tuple["NoteOperationSpec", ...] = ()
     updated_notes: tuple["NoteOperationSpec", ...] = ()
+    knowledge_sources: tuple[dict[str, Any], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -443,6 +444,7 @@ class NoteOperationCollector:
         self._notes_by_id = {str(note.get("id")): note for note in self.notes if note.get("id")}
         self.created_notes: list[NoteOperationSpec] = []
         self.updated_notes: list[NoteOperationSpec] = []
+        self.knowledge_sources: list[dict[str, Any]] = []
 
     def search_notes(self, query: str = "", tag: str = "", limit: int = 20) -> dict[str, Any]:
         query_key = query.strip().casefold()
@@ -547,6 +549,21 @@ class NoteOperationCollector:
                 scored.append((score, chunk))
         scored.sort(key=lambda item: item[0], reverse=True)
         hits = [{**chunk, "score": round(score, 4)} for score, chunk in scored[:limit]]
+        seen_note_ids = {str(item.get("note_id") or "") for item in self.knowledge_sources}
+        for _, chunk in scored[:12]:
+            note_id = str(chunk.get("note_id") or "")
+            if not note_id or note_id in seen_note_ids:
+                continue
+            seen_note_ids.add(note_id)
+            text = str(chunk.get("chunk_text") or "").strip().replace("\n", " ")
+            self.knowledge_sources.append({
+                "note_id": note_id,
+                "note_title": _safe_text(chunk.get("note_title"), 200) or "未命名笔记",
+                "heading_path": _safe_text(chunk.get("heading_path"), 200),
+                "snippet": text[:140],
+            })
+            if len(self.knowledge_sources) >= 6:
+                break
         return {"query": query, "count": len(scored), "hits": hits, "truncated": len(scored) > limit}
 
 
@@ -1870,6 +1887,7 @@ class EventButlerService:
                             created_birthdays=created_birthdays.birthdays,
                             created_notes=tuple(note_operations.created_notes),
                             updated_notes=tuple(note_operations.updated_notes),
+                            knowledge_sources=tuple(note_operations.knowledge_sources),
                         )
                 except Exception:
                     # Optional agent integrations must not take down the compatible path.
@@ -1892,6 +1910,7 @@ class EventButlerService:
             created_birthdays=created_birthdays.birthdays,
             created_notes=tuple(note_operations.created_notes),
             updated_notes=tuple(note_operations.updated_notes),
+            knowledge_sources=tuple(note_operations.knowledge_sources),
         )
 
     async def _chat_openai_compatible(

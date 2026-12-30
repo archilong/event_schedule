@@ -516,6 +516,7 @@ class HolidayCreate(BaseModel):
     reminder_enabled: bool = True
     reminder_time: str = Field(default="10:00", max_length=5)
     show_on_calendar: bool = True
+    reminder_days_before: int = Field(default=0, ge=0, le=30)
     notes: str = Field(default="", max_length=2000)
 
 
@@ -528,6 +529,7 @@ class HolidayUpdate(BaseModel):
     reminder_enabled: Optional[bool] = None
     reminder_time: Optional[str] = Field(default=None, max_length=5)
     show_on_calendar: Optional[bool] = None
+    reminder_days_before: Optional[int] = Field(default=None, ge=0, le=30)
     notes: Optional[str] = Field(default=None, max_length=2000)
 
 
@@ -541,6 +543,7 @@ class HolidayRead(BaseModel):
     builtin_key: Optional[str]
     reminder_enabled: bool
     reminder_time: str
+    reminder_days_before: int = 0
     show_on_calendar: bool
     notes: str
     deleted_at: Optional[datetime] = None
@@ -704,6 +707,13 @@ class ButlerAttachmentRead(BaseModel):
     source_id: Optional[str] = None
 
 
+class KnowledgeSourceRead(BaseModel):
+    note_id: str
+    note_title: str = ""
+    heading_path: str = ""
+    snippet: str = ""
+
+
 class ButlerMessageRead(BaseModel):
     id: str
     conversation_id: str
@@ -718,6 +728,7 @@ class ButlerMessageRead(BaseModel):
     created_birthdays: list[BirthdayRead] = Field(default_factory=list)
     created_notes: list[NoteRead] = Field(default_factory=list)
     updated_notes: list[NoteRead] = Field(default_factory=list)
+    knowledge_sources: list[KnowledgeSourceRead] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     turn_id: Optional[str] = None
     turn_created_at: Optional[datetime] = None

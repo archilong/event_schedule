@@ -98,3 +98,41 @@ def test_timezone_aliases_normalize_to_canonical_zone(tmp_path):
     finally:
         main.app.dependency_overrides.pop(main.get_session, None)
         client.close()
+
+
+
+def test_holiday_advance_days_roundtrip_and_knowledge_sources_collector():
+    from app.services.event_butler import NoteOperationCollector
+
+    collector = NoteOperationCollector([], [{
+        "note_id": "note-1",
+        "note_title": "论文计划",
+        "heading_path": "进度",
+        "chunk_text": "预答辩初稿需要在周五前交给导师审阅",
+    }])
+    result = collector.search_knowledge("预答辩", limit=5)
+    assert result["count"] == 1
+    assert len(collector.knowledge_sources) == 1
+    assert collector.knowledge_sources[0]["note_id"] == "note-1"
+    assert collector.knowledge_sources[0]["note_title"] == "论文计划"
+    assert "预答辩" in collector.knowledge_sources[0]["snippet"]
+    # Repeating same note does not duplicate references
+    collector.search_knowledge("预答辩", limit=5)
+    assert len(collector.knowledge_sources) == 1
+
+
+
+def test_holiday_advance_days_persisted(tmp_path):
+    client = _client(tmp_path)
+    try:
+        created = client.post(
+            "/holidays",
+            json={"name": "中秋团圆", "calendar_type": "solar", "month": 9, "day": 25, "reminder_days_before": 2},
+        )
+        assert created.status_code == 200, created.text
+        assert created.json()["reminder_days_before"] == 2
+        snap = client.get("/sync/snapshot").json()
+        assert any(item["name"] == "中秋团圆" and item["reminder_days_before"] == 2 for item in snap["holidays"])
+    finally:
+        main.app.dependency_overrides.pop(main.get_session, None)
+        client.close()

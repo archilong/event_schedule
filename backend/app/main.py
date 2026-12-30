@@ -30,6 +30,7 @@ from app.db import (
 from app.model_capabilities import normalize_model_capabilities, supports_native_vision
 from app.models import AIQuotaPeriod, AIQuotaReservation, AIUsageLog, AdminSession, AuthSession, Anniversary, Birthday, ButlerChange, ButlerConversation, ButlerGeneratedFile, ButlerMessage, ButlerTurn, Event, EventStatus, ExtractionJob, ExtractionMethod, FreeModelConfig, Holiday, KnowledgeCard, KnowledgeChunk, ModelProfile, Note, NoteAsset, NoteGroup, NoteRevision, Priority, Source, SourceType, Tag, User, new_id, utc_now
 from app.schemas import (
+    KnowledgeSourceRead,
     AIUsageClearRead,
     AIUsageSummaryRead,
     AdminFreeModelCreate,
@@ -194,7 +195,7 @@ def _request_origin(request: Request) -> str:
 
 ALLOWED_CORS_ORIGINS = _parse_allowed_cors_origins()
 
-app = FastAPI(title="事件管家 API", version="0.0.71")
+app = FastAPI(title="事件管家 API", version="0.0.72")
 
 app.add_middleware(
     CORSMiddleware,
@@ -2313,6 +2314,7 @@ def _persist_butler_turn_success(
                 "updated_notes": [
                     item.model_dump(mode="json") for item in updated_notes
                 ],
+                "knowledge_sources": [dict(item) for item in getattr(reply, "knowledge_sources", ())],
                 "turn_id": turn.id,
                 "turn_created_at": turn.created_at.isoformat(),
             }
@@ -3991,6 +3993,7 @@ def put_sync_snapshot(
                 builtin_key=str(item["builtin_key"])[:64] if item.get("builtin_key") else None,
                 reminder_enabled=bool(item.get("reminder_enabled", True)),
                 reminder_time=reminder_time,
+                reminder_days_before=_snapshot_days_before(item.get("reminder_days_before")),
                 show_on_calendar=bool(item.get("show_on_calendar", True)),
                 notes=str(item.get("notes") or "")[:2000],
                 deleted_at=_parse_snapshot_datetime(item.get("deleted_at")),
@@ -4213,6 +4216,7 @@ def _holiday_read(item: Holiday) -> HolidayRead:
         builtin_key=item.builtin_key,
         reminder_enabled=bool(item.reminder_enabled),
         reminder_time=item.reminder_time or "10:00",
+        reminder_days_before=max(0, min(30, int(item.reminder_days_before or 0))),
         show_on_calendar=bool(item.show_on_calendar),
         notes=item.notes or "",
         deleted_at=ensure_aware(item.deleted_at) if item.deleted_at else None,
@@ -4538,6 +4542,7 @@ def create_holiday(
         builtin_key=payload.builtin_key,
         reminder_enabled=payload.reminder_enabled,
         reminder_time=reminder_time,
+        reminder_days_before=payload.reminder_days_before,
         show_on_calendar=payload.show_on_calendar,
         notes=payload.notes.strip()[:2000],
     )
@@ -5656,6 +5661,13 @@ def _read_butler_message(message: ButlerMessage) -> ButlerMessageRead:
             )
         except ValueError:
             turn_created_at = None
+    knowledge_sources: list[KnowledgeSourceRead] = []
+    raw_sources = metadata.get("knowledge_sources", []) if isinstance(metadata, dict) else []
+    for raw_source in raw_sources if isinstance(raw_sources, list) else []:
+        try:
+            knowledge_sources.append(KnowledgeSourceRead.model_validate(raw_source))
+        except Exception:
+            continue
     return ButlerMessageRead(
         id=message.id,
         conversation_id=message.conversation_id,
@@ -5670,6 +5682,7 @@ def _read_butler_message(message: ButlerMessage) -> ButlerMessageRead:
         created_birthdays=created_birthdays,
         created_notes=created_notes,
         updated_notes=updated_notes,
+        knowledge_sources=knowledge_sources,
         warnings=warnings,
         turn_id=str(metadata["turn_id"]) if metadata.get("turn_id") else None,
         turn_created_at=turn_created_at,

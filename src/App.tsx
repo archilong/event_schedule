@@ -239,7 +239,7 @@ type StatusFilter = "all" | "active" | "done" | "overdue";
 type EventQuickFilter = StatusFilter;
 type EventSortMode = "urgency" | "deadline" | "remaining" | "created";
 type ReminderRuleKey = "overdueDaily" | "todayAgendaDaily";
-type ScheduledReminderKind = "eventReminder" | "birthday" | "anniversary" | "holiday" | "birthdayAdvance" | "anniversaryAdvance" | ReminderRuleKey;
+type ScheduledReminderKind = "eventReminder" | "birthday" | "anniversary" | "holiday" | "birthdayAdvance" | "anniversaryAdvance" | "holidayAdvance" | ReminderRuleKey;
 type ReminderRule = { enabled: boolean; days: number; time: string };
 type AlarmSettings = { enabled: boolean; sound: boolean; vibration: boolean };
 type ReminderSettings = Record<ReminderRuleKey, ReminderRule> & { alarm: AlarmSettings };
@@ -1106,6 +1106,15 @@ function App() {
     setEvents((current) => current.filter((event) => event.id !== eventId));
     setSelectedEvent((current) => current?.id === eventId ? null : current);
   }, []);
+
+  useEffect(() => {
+    const handleLocalTrash = (event: Event) => {
+      const id = (event as CustomEvent<{ id?: string }>).detail?.id;
+      if (id) removeEventLocally(id);
+    };
+    window.addEventListener("event-schedule-local-event-trashed", handleLocalTrash);
+    return () => window.removeEventListener("event-schedule-local-event-trashed", handleLocalTrash);
+  }, [removeEventLocally]);
 
   const trashEventLocally = useCallback((eventId: string) => {
     const target = eventsRef.current.find((event) => event.id === eventId) ?? null;
@@ -6055,7 +6064,7 @@ async function scheduleEventReminders(
       ));
       const gentlePlans = allPlans.filter((plan) => (
         plan.rule === "birthday" || plan.rule === "anniversary" || plan.rule === "holiday"
-        || plan.rule === "birthdayAdvance" || plan.rule === "anniversaryAdvance"
+        || plan.rule === "birthdayAdvance" || plan.rule === "anniversaryAdvance" || plan.rule === "holidayAdvance"
       ));
       const alarms = alarmPlans.map((plan) => ({
         id: plan.id,
@@ -6227,16 +6236,34 @@ function buildReminderPlans(
     for (const holiday of holidays) {
       if (holiday.deleted_at || !holiday.reminder_enabled) continue;
       for (const occurrence of upcomingHolidayOccurrences(holiday, 1, new Date(now))) {
-        const at = reminderDateOnDay(occurrence.date, holiday.reminder_time || "10:00");
-        if (at.getTime() <= now) continue;
-        recurringPlans.push({
-          id: reminderNotificationId(`${holiday.id}:${occurrence.dateKey}`, "holiday"),
-          title: `节日提醒：${holiday.name}`,
-          body: `今天是${holiday.name}（${holidayOccurrenceDateLabel(occurrence)}）。`,
-          at,
-          rule: "holiday",
-          eventTitles: [holiday.name],
-        });
+        const timeOfDay = holiday.reminder_time || "10:00";
+        const at = reminderDateOnDay(occurrence.date, timeOfDay);
+        if (at.getTime() > now) {
+          recurringPlans.push({
+            id: reminderNotificationId(`${holiday.id}:${occurrence.dateKey}`, "holiday"),
+            title: `节日提醒：${holiday.name}`,
+            body: `今天是${holiday.name}（${holidayOccurrenceDateLabel(occurrence)}）。`,
+            at,
+            rule: "holiday",
+            eventTitles: [holiday.name],
+          });
+        }
+        const advanceDays = Math.min(30, Math.max(0, Number(holiday.reminder_days_before) || 0));
+        if (advanceDays > 0) {
+          const advanceDate = new Date(occurrence.date);
+          advanceDate.setDate(advanceDate.getDate() - advanceDays);
+          const advanceAt = reminderDateOnDay(advanceDate, timeOfDay);
+          if (advanceAt.getTime() > now) {
+            recurringPlans.push({
+              id: reminderNotificationId(`${holiday.id}:${occurrence.dateKey}`, "holidayAdvance"),
+              title: `节日预告：${holiday.name}（${advanceDays} 天后）`,
+              body: `距离${holiday.name}还有 ${advanceDays} 天，可以提前准备祝福或安排庆祝。`,
+              at: advanceAt,
+              rule: "holidayAdvance",
+              eventTitles: [`${holiday.name}（提前准备）`],
+            });
+          }
+        }
         break;
       }
     }
@@ -6358,6 +6385,7 @@ function reminderNotificationId(eventId: string, rule: ScheduledReminderKind) {
     todayAgendaDaily: 6,
     birthdayAdvance: 7,
     anniversaryAdvance: 8,
+    holidayAdvance: 9,
   };
   let hash = 0;
   for (let index = 0; index < eventId.length; index += 1) {

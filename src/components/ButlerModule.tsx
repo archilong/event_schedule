@@ -34,6 +34,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { API_BASE, api, getApiToken } from "../api";
 import { AppDialog, type AppDialogRequest } from "./AppDialog";
+import { AppleDateTimePicker } from "./AppleDateTimePicker";
 import { cacheSourceImageFile } from "../sourceImageCache";
 import type {
   AuthUser,
@@ -291,6 +292,9 @@ export function ButlerModule({
   const [deletingFileId, setDeletingFileId] = useState<string | null>(null);
   const [previewFile, setPreviewFile] = useState<{ file: CachedButlerFile; content: string } | null>(null);
   const [dialog, setDialog] = useState<AppDialogRequest | null>(null);
+  const [editingCreatedEvent, setEditingCreatedEvent] = useState<EventItem | null>(null);
+  const [editingDeadlineDraft, setEditingDeadlineDraft] = useState("");
+  const [cardActionBusyId, setCardActionBusyId] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
 
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
@@ -1444,6 +1448,64 @@ export function ButlerModule({
     },
   ] as const;
 
+  const patchLocalMessageCreatedEvent = (eventId: string, updated: EventItem | null) => {
+    setMessages((prev) => {
+      const next = prev.map((message) => {
+        if (!message.created_events?.some((item) => item.id === eventId)) return message;
+        const nextCreated = updated
+          ? message.created_events.map((item) => item.id === eventId ? updated : item)
+          : message.created_events.filter((item) => item.id !== eventId);
+        return { ...message, created_events: nextCreated };
+      });
+      messagesRef.current = next;
+      messagesCacheRef.current[activeConversationIdRef.current || ""] = next;
+      persistLocalCache();
+      return next;
+    });
+  };
+
+  const saveCreatedEventDeadline = async () => {
+    const target = editingCreatedEvent;
+    if (!target || !editingDeadlineDraft || cardActionBusyId) return;
+    const parsed = new Date(editingDeadlineDraft);
+    if (!Number.isFinite(parsed.getTime())) {
+      setMessage("请选择有效的截止时间");
+      return;
+    }
+    setCardActionBusyId(target.id);
+    try {
+      const updated = await api.updateEventConfirmed(target.id, { deadline_at: parsed.toISOString() });
+      onEventsUpdated?.([updated]);
+      patchLocalMessageCreatedEvent(target.id, updated);
+      setEditingCreatedEvent(null);
+      setMessage("已更新截止时间");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "修改截止时间失败，请稍后重试");
+    } finally {
+      setCardActionBusyId(null);
+    }
+  };
+
+  const undoCreatedEvent = (ev: EventItem) => {
+    setDialog({
+      title: "撤销本次 AI 创建",
+      message: `确认删除刚由 AI 创建的事件「${ev.title}」吗？删除后可在事件回收站找回。`,
+      confirmLabel: "删除事件",
+      cancelLabel: "保留",
+      tone: "danger",
+      onConfirm: async () => {
+        try {
+          await api.deleteEventConfirmed(ev.id);
+          patchLocalMessageCreatedEvent(ev.id, null);
+          window.dispatchEvent(new CustomEvent("event-schedule-local-event-trashed", { detail: { id: ev.id } }));
+          setMessage("已撤销该事件");
+        } catch (error) {
+          setMessage(error instanceof Error ? error.message : "撤销失败，请稍后重试");
+        }
+      },
+    });
+  };
+
   return (
     <section
       className={isActive ? "apple-butler-shell" : "apple-butler-shell is-hidden"}
@@ -1644,32 +1706,52 @@ export function ButlerModule({
                       {item.created_events!.map((ev) => {
                         const tag = ev.tag_id ? tagMap.get(ev.tag_id) ?? null : null;
                         return (
-                          <button
-                            type="button"
-                            key={ev.id}
-                            className="apple-butler-event-card"
-                            onClick={() => onSelectEvent(ev)}
-                          >
-                            <span className="apple-butler-event-check">
-                              <CheckCircle2 size={18} />
-                            </span>
-                            <span className="apple-butler-event-info">
-                              <strong>{ev.title}</strong>
-                              <small>
-                                <span>截止 {formatDateTime(ev.deadline_at)}</span>
-                                {tag && (
-                                  <span> · {formatTagName(tag, tagMap)}</span>
-                                )}
-                                {ev.reminder_enabled && (
-                                  <span className="apple-butler-event-bell">
-                                    <Bell size={11} />
-                                    {ev.reminder_at ? formatDateTime(ev.reminder_at) : "截止提醒"}
-                                  </span>
-                                )}
-                              </small>
-                            </span>
-                            <ChevronRight size={16} className="apple-chevron" />
-                          </button>
+                          <div className="apple-butler-event-card-wrap" key={ev.id}>
+                            <button
+                              type="button"
+                              className="apple-butler-event-card"
+                              onClick={() => onSelectEvent(ev)}
+                            >
+                              <span className="apple-butler-event-check">
+                                <CheckCircle2 size={18} />
+                              </span>
+                              <span className="apple-butler-event-info">
+                                <strong>{ev.title}</strong>
+                                <small>
+                                  <span>截止 {formatDateTime(ev.deadline_at)}</span>
+                                  {tag && (
+                                    <span> · {formatTagName(tag, tagMap)}</span>
+                                  )}
+                                  {ev.reminder_enabled && (
+                                    <span className="apple-butler-event-bell">
+                                      <Bell size={11} />
+                                      {ev.reminder_at ? formatDateTime(ev.reminder_at) : "截止提醒"}
+                                    </span>
+                                  )}
+                                </small>
+                              </span>
+                              <ChevronRight size={16} className="apple-chevron" />
+                            </button>
+                            <div className="apple-butler-card-quick-actions">
+                              <button
+                                type="button"
+                                disabled={Boolean(cardActionBusyId)}
+                                onClick={() => {
+                                  setEditingCreatedEvent(ev);
+                                  setEditingDeadlineDraft(ev.deadline_at);
+                                }}
+                              >
+                                <Clock3 size={12} /> 改时间
+                              </button>
+                              <button
+                                type="button"
+                                disabled={Boolean(cardActionBusyId)}
+                                onClick={() => undoCreatedEvent(ev)}
+                              >
+                                <RotateCcw size={12} /> 撤销
+                              </button>
+                            </div>
+                          </div>
                         );
                       })}
                     </div>
@@ -1750,6 +1832,28 @@ export function ButlerModule({
                           <ChevronRight size={16} className="apple-chevron" />
                         </button>
                       ))}
+                    </div>
+                  )}
+
+                  {Boolean(item.knowledge_sources?.length) && (
+                    <div className="butler-knowledge-sources">
+                      <div className="butler-knowledge-sources-title">
+                        <Sparkles size={12} /> 参考来源（来自个人知识库）
+                      </div>
+                      <div className="butler-knowledge-sources-list">
+                        {item.knowledge_sources!.map((src) => (
+                          <button
+                            type="button"
+                            key={`${item.id}-src-${src.note_id}`}
+                            className="butler-knowledge-source-chip"
+                            onClick={() => onOpenNote?.(src.note_id)}
+                            title={src.snippet || src.note_title}
+                          >
+                            <FileText size={13} />
+                            <span>{src.note_title}</span>
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   )}
 
@@ -2151,6 +2255,53 @@ export function ButlerModule({
           </div>,
           document.body,
         )}
+      {editingCreatedEvent && createPortal(
+        <div
+          className="app-dialog-layer"
+          role="presentation"
+          onClick={() => { if (!cardActionBusyId) setEditingCreatedEvent(null); }}
+        >
+          <section
+            className="app-dialog-card"
+            role="dialog"
+            aria-modal="true"
+            aria-label="修改截止时间"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="app-dialog-icon"><Clock3 size={22} /></div>
+            <h2>修改截止时间</h2>
+            <p>「{editingCreatedEvent.title}」</p>
+            <div className="apple-reminder-picker-field" style={{ marginTop: 12 }}>
+              <AppleDateTimePicker
+                value={editingDeadlineDraft}
+                onChange={setEditingDeadlineDraft}
+                title="设置截止时间"
+              />
+            </div>
+            <div className="app-dialog-actions">
+              <button
+                type="button"
+                className="app-dialog-secondary"
+                disabled={Boolean(cardActionBusyId)}
+                onClick={() => setEditingCreatedEvent(null)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="app-dialog-primary"
+                disabled={Boolean(cardActionBusyId)}
+                onClick={() => void saveCreatedEventDeadline()}
+              >
+                {cardActionBusyId ? <Loader2 className="spin" size={15} /> : <CheckCircle2 size={15} />}
+                保存
+              </button>
+            </div>
+          </section>
+        </div>,
+        document.body,
+      )}
+
       <AppDialog request={dialog} onClose={() => setDialog(null)} />
     </section>
   );

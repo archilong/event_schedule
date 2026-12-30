@@ -4428,3 +4428,71 @@ body {
 .blessing-requirement-chips {
   margin-top: 8px;
 }
+
+.apple-butler-event-card-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.apple-butler-card-quick-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 0 2px;
+}
+.apple-butler-card-quick-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid rgba(10, 132, 255, 0.18);
+  background: rgba(10, 132, 255, 0.08);
+  color: #0a84ff;
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.18s ease, transform 0.15s ease;
+}
+.apple-butler-card-quick-actions button:active {
+  transform: scale(0.96);
+}
+.apple-butler-card-quick-actions button:disabled {
+  opacity: 0.5;
+}
+.butler-knowledge-sources {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(120, 120, 128, 0.22);
+}
+.butler-knowledge-sources-title {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-secondary, #6e6e73);
+  margin-bottom: 6px;
+}
+.butler-knowledge-sources-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.butler-knowledge-source-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  border: 1px solid rgba(120, 120, 128, 0.22);
+  background: rgba(120, 120, 128, 0.08);
+  color: inherit;
+  border-radius: 10px;
+  padding: 5px 9px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.butler-knowledge-source-chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 180px;
+}

@@ -51,10 +51,10 @@ class Settings(BaseSettings):
     ai_tokens_per_point: int = 10_000
     ai_usage_retention_days: int = 90
     ai_quota_reservation_seconds: int = 600
-    app_update_version: str = "0.0.71"
-    app_update_version_code: int = 78
+    app_update_version: str = "0.0.72"
+    app_update_version_code: int = 79
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.71：修复手机时区别名导致的误报数据不一致，冲突提示展示具体差异条目；小组件支持直接勾选完成；通知栏子项点击直达事件详情；生日和纪念日支持提前 1/3/7 天提醒；知识库增加推荐提问并优化 AI 小助手说明。"
+    app_update_notes: str = "事件管家 0.0.72：AI 创建的事件卡片支持直接修改截止时间和一键撤销；知识库问答自动附带可点击的笔记来源引用；新增 4×2 宽屏桌面小组件（支持直接勾选完成与上下滑动）；节日也支持提前 1/3/7 天准备提醒。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

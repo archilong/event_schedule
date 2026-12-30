@@ -343,6 +343,7 @@ class Holiday(SQLModel, table=True):
     builtin_key: Optional[str] = Field(default=None, index=True)
     reminder_enabled: bool = Field(default=True, index=True)
     reminder_time: str = Field(default="10:00")
+    reminder_days_before: int = Field(default=0)
     show_on_calendar: bool = Field(default=True, index=True)
     notes: str = Field(default="", sa_column=Column(Text))
     deleted_at: Optional[datetime] = Field(default=None, index=True)

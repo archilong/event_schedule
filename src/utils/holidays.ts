@@ -18,6 +18,7 @@ export interface HolidayItem {
   builtin_key: string | null;
   reminder_enabled: boolean;
   reminder_time: string;
+  reminder_days_before?: number;
   show_on_calendar: boolean;
   notes: string;
   deleted_at: string | null;

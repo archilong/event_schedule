@@ -369,6 +369,7 @@ export function NotesModule({
   const [holidayLeapMonth, setHolidayLeapMonth] = useState(false);
   const [holidayReminder, setHolidayReminder] = useState(true);
   const [holidayReminderTime, setHolidayReminderTime] = useState("10:00");
+  const [holidayAdvanceDays, setHolidayAdvanceDays] = useState(0);
   const [holidayShowOnCalendar, setHolidayShowOnCalendar] = useState(true);
   const [holidayNotes, setHolidayNotes] = useState("");
   const [holidaySaving, setHolidaySaving] = useState(false);
@@ -883,6 +884,7 @@ export function NotesModule({
     setHolidayLeapMonth(false);
     setHolidayReminder(true);
     setHolidayReminderTime("10:00");
+    setHolidayAdvanceDays(0);
     setHolidayShowOnCalendar(true);
     setHolidayNotes("");
   };
@@ -908,6 +910,7 @@ export function NotesModule({
     setHolidayLeapMonth(item.is_leap_month);
     setHolidayReminder(item.reminder_enabled);
     setHolidayReminderTime(item.reminder_time || "10:00");
+    setHolidayAdvanceDays(Math.max(0, Number(item.reminder_days_before) || 0));
     setHolidayShowOnCalendar(item.show_on_calendar);
     setHolidayNotes(item.notes);
     setHolidayEditorOpen(true);
@@ -934,6 +937,7 @@ export function NotesModule({
       builtin_key: holidayEditingId ? holidays.find((item) => item.id === holidayEditingId)?.builtin_key ?? null : null,
       reminder_enabled: holidayReminder,
       reminder_time: reminderTime,
+      reminder_days_before: holidayAdvanceDays,
       show_on_calendar: holidayShowOnCalendar,
       notes: holidayNotes.trim(),
       deleted_at: null,
@@ -3726,6 +3730,20 @@ export function NotesModule({
                   <input type="checkbox" checked={holidayShowOnCalendar} onChange={(event) => setHolidayShowOnCalendar(event.target.checked)} />
                   <span>显示在事件日历中</span>
                 </label>
+                <div className="birthday-field">
+                  <span>提前准备提醒</span>
+                  <AppleSegmentSelect<string>
+                    value={String(holidayAdvanceDays)}
+                    ariaLabel="节日提前准备提醒"
+                    options={[
+                      { value: "0", label: "不提前" },
+                      { value: "1", label: "提前1天" },
+                      { value: "3", label: "提前3天" },
+                      { value: "7", label: "提前7天" },
+                    ]}
+                    onChange={(value) => setHolidayAdvanceDays(Number(value))}
+                  />
+                </div>
                 <label className="birthday-field">
                   <span>备注（可选）</span>
                   <textarea value={holidayNotes} onChange={(event) => setHolidayNotes(event.target.value)} placeholder="节日起源、习俗或其他备注" rows={2} />

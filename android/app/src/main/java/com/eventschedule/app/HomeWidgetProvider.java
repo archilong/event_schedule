@@ -79,6 +79,12 @@ public class HomeWidgetProvider extends AppWidgetProvider {
         AppWidgetManager manager = AppWidgetManager.getInstance(context);
         ComponentName provider = new ComponentName(context, HomeWidgetProvider.class);
         int[] widgetIds = manager.getAppWidgetIds(provider);
+        updateAll(context, manager, widgetIds);
+        HomeWidgetWideProvider.updateAll(context);
+    }
+
+    static void updateAll(Context context, AppWidgetManager manager, int[] widgetIds) {
+        if (widgetIds == null) return;
         for (int widgetId : widgetIds) {
             updateWidget(context, manager, widgetId);
         }

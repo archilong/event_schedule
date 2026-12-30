@@ -340,7 +340,7 @@ def migrate_sqlite() -> None:
             connection.execute(text("ALTER TABLE user ADD COLUMN holiday_calendar_enabled BOOLEAN DEFAULT 1 NOT NULL"))
         if "timezone" not in user_columns:
             connection.execute(text("ALTER TABLE user ADD COLUMN timezone VARCHAR DEFAULT '' NOT NULL"))
-        for table_name in ("birthday", "anniversary"):
+        for table_name in ("birthday", "anniversary", "holiday"):
             if table_name not in inspector.get_table_names():
                 continue
             reminder_columns = {column["name"] for column in inspector.get_columns(table_name)}
