@@ -21,14 +21,50 @@ import java.util.TimeZone;
 public class HomeWidgetProvider extends AppWidgetProvider {
     private static final String PREFS = "event_schedule_home_widget";
     private static final String PAYLOAD_KEY = "payload";
+    private static final String PREVIOUS_PAYLOAD_KEY = "previous_payload";
+    public static final String ACTION_COMPLETE_WIDGET_EVENT = "com.eventschedule.app.WIDGET_COMPLETE_EVENT";
 
     public static boolean syncAndUpdate(Context context, JSONObject payload) {
+        writeLocalPayloadOnly(context, payload);
+        updateAll(context);
+        return true;
+    }
+
+    static void writeLocalPayloadOnly(Context context, JSONObject payload) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
             .putString(PAYLOAD_KEY, payload.toString())
             .apply();
-        updateAll(context);
-        return true;
+    }
+
+    static void saveLastSyncedPayload(Context context, JSONObject payload) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(PREVIOUS_PAYLOAD_KEY, payload.toString())
+            .apply();
+    }
+
+    static void restoreLastSyncedPayload(Context context) {
+        String previous = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(PREVIOUS_PAYLOAD_KEY, "");
+        if (previous == null || previous.isEmpty()) return;
+        try {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString(PAYLOAD_KEY, previous)
+                .apply();
+            updateAll(context);
+        } catch (Exception ignored) {
+            // Ignore malformed backup payload.
+        }
+    }
+
+    @Override
+    public void onReceive(Context context, Intent intent) {
+        super.onReceive(context, intent);
+        if (intent != null && ACTION_COMPLETE_WIDGET_EVENT.equals(intent.getAction())) {
+            // Handled by WidgetActionTrampolineActivity; kept for manifest compatibility.
+        }
     }
 
     public static void clear(Context context) {
@@ -80,12 +116,13 @@ public class HomeWidgetProvider extends AppWidgetProvider {
             7401,
             false
         );
-        PendingIntent itemTemplate = actionIntent(
-            context,
-            MainActivity.ACTION_WIDGET_OPEN_EVENTS,
-            7411,
-            true
-        );
+        Intent itemTemplateIntent = new Intent(context, WidgetActionTrampolineActivity.class)
+            .setAction("com.eventschedule.app.WIDGET_ITEM_ACTION");
+        int itemFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            itemFlags |= PendingIntent.FLAG_MUTABLE;
+        }
+        PendingIntent itemTemplate = PendingIntent.getActivity(context, 7411, itemTemplateIntent, itemFlags);
         PendingIntent createEvent = actionIntent(
             context,
             MainActivity.ACTION_WIDGET_CREATE_EVENT,

@@ -6,6 +6,7 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.net.Uri;
 import android.os.Build;
 import android.service.notification.StatusBarNotification;
 
@@ -187,7 +188,7 @@ public final class PersistentStatusNotification {
                     .setGroup(GROUP_KEY)
                     .setGroupSummary(false)
                     .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_SUMMARY)
-                    .setContentIntent(openEvents);
+                    .setContentIntent(childItemPendingIntent(context, item, index));
                 manager.notify(CHILD_NOTIFICATION_ID_BASE + index, child.build());
             }
             preferences
@@ -222,6 +223,25 @@ public final class PersistentStatusNotification {
             // Fall through and render again if the system cannot report active notifications.
         }
         return false;
+    }
+
+    private static PendingIntent childItemPendingIntent(Context context, JSONObject item, int index) {
+        String eventId = item.optString("id", "");
+        Intent intent = new Intent(context, MainActivity.class)
+            .setAction(MainActivity.ACTION_OPEN_EVENTS)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        if (!eventId.isEmpty()) {
+            intent.putExtra("widgetEventId", eventId);
+            intent.setData(Uri.parse("eventschedule://persistent-item/" + eventId));
+        } else {
+            intent.setData(Uri.parse("eventschedule://persistent-index/" + index));
+        }
+        return PendingIntent.getActivity(
+            context,
+            30_000 + index,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
     }
 
     private static PendingIntent actionIntent(Context context, String action, int requestCode) {

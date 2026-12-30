@@ -429,6 +429,7 @@ class BirthdayCreate(BaseModel):
     is_leap_month: bool = False
     reminder_enabled: bool = True
     reminder_time: str = Field(default="10:00", max_length=5)
+    reminder_days_before: int = Field(default=0, ge=0, le=30)
     notes: str = Field(default="", max_length=2000)
 
 
@@ -441,6 +442,7 @@ class BirthdayUpdate(BaseModel):
     is_leap_month: Optional[bool] = None
     reminder_enabled: Optional[bool] = None
     reminder_time: Optional[str] = Field(default=None, max_length=5)
+    reminder_days_before: Optional[int] = Field(default=None, ge=0, le=30)
     notes: Optional[str] = Field(default=None, max_length=2000)
 
 
@@ -454,6 +456,7 @@ class BirthdayRead(BaseModel):
     is_leap_month: bool
     reminder_enabled: bool
     reminder_time: str
+    reminder_days_before: int = 0
     notes: str
     created_at: datetime
     updated_at: datetime
@@ -469,6 +472,7 @@ class AnniversaryCreate(BaseModel):
     is_leap_month: bool = False
     reminder_enabled: bool = True
     reminder_time: str = Field(default="10:00", max_length=5)
+    reminder_days_before: int = Field(default=0, ge=0, le=30)
     notes: str = Field(default="", max_length=2000)
 
 
@@ -481,6 +485,7 @@ class AnniversaryUpdate(BaseModel):
     is_leap_month: Optional[bool] = None
     reminder_enabled: Optional[bool] = None
     reminder_time: Optional[str] = Field(default=None, max_length=5)
+    reminder_days_before: Optional[int] = Field(default=None, ge=0, le=30)
     notes: Optional[str] = Field(default=None, max_length=2000)
 
 
@@ -494,6 +499,7 @@ class AnniversaryRead(BaseModel):
     is_leap_month: bool
     reminder_enabled: bool
     reminder_time: str
+    reminder_days_before: int = 0
     notes: str
     created_at: datetime
     updated_at: datetime

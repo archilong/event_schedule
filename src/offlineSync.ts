@@ -12,6 +12,7 @@ import type { AnniversaryItem } from "./utils/anniversaries";
 import type { HolidayItem } from "./utils/holidays";
 import { sortTags } from "./utils/tags";
 import { parseServerDateTime } from "./utils/appHelpers";
+import { canonicalTimeZone } from "./utils/timezone";
 
 const DB_NAME = "event_schedule_offline_sync";
 const DB_VERSION = 1;
@@ -737,13 +738,13 @@ function comparableEvent(event: EventItem) {
     source_id: event.source_id ?? null,
     confidence: Math.round(Number(event.confidence ?? 0) * 100) / 100,
     extraction_method: event.extraction_method || "manual",
-    location: event.location ?? null,
-    participants: Array.isArray(event.participants) ? event.participants : [],
-    source_quote: event.source_quote ?? null,
-    warnings: Array.isArray(event.warnings) ? event.warnings : [],
-    notes: event.notes ?? null,
-    note_images: Array.isArray(event.note_images) ? event.note_images.map(comparableImageUrl).filter(Boolean) : [],
-    timezone: event.timezone || snapshotZoneFallback || "Asia/Shanghai",
+    location: event.location ? event.location : null,
+    participants: Array.isArray(event.participants) ? [...event.participants].sort() : [],
+    source_quote: event.source_quote ? event.source_quote : null,
+    warnings: Array.isArray(event.warnings) ? [...event.warnings].sort() : [],
+    notes: event.notes ? event.notes : null,
+    note_images: Array.isArray(event.note_images) ? event.note_images.map(comparableImageUrl).filter(Boolean).sort() : [],
+    timezone: canonicalTimeZone(event.timezone) || canonicalTimeZone(snapshotZoneFallback) || "Asia/Shanghai",
   };
 }
 
@@ -779,6 +780,7 @@ function comparableBirthday(item: BirthdayItem) {
     is_leap_month: Boolean(item.is_leap_month),
     reminder_enabled: Boolean(item.reminder_enabled),
     reminder_time: item.reminder_time || "10:00",
+    reminder_days_before: Math.max(0, Math.min(30, Number(item.reminder_days_before) || 0)),
     notes: item.notes || "",
   };
 }
@@ -794,6 +796,7 @@ function comparableAnniversary(item: AnniversaryItem) {
     is_leap_month: Boolean(item.is_leap_month),
     reminder_enabled: Boolean(item.reminder_enabled),
     reminder_time: item.reminder_time || "10:00",
+    reminder_days_before: Math.max(0, Math.min(30, Number(item.reminder_days_before) || 0)),
     notes: item.notes || "",
   };
 }
@@ -820,7 +823,7 @@ function comparableNote(note: NoteItem) {
     id: note.id,
     title: note.title || "未命名笔记",
     content_html: note.content_html || "",
-    tags: Array.isArray(note.tags) ? note.tags.filter((t): t is string => typeof t === "string") : [],
+    tags: Array.isArray(note.tags) ? note.tags.filter((t): t is string => typeof t === "string").sort() : [],
     group_id: note.group_id ?? null,
     linked_event_id: note.linked_event_id ?? null,
     pinned: Boolean(note.pinned),
@@ -856,7 +859,7 @@ function comparableSnapshot(snapshot: SyncSnapshot) {
       knowledge_auto_refine: snapshot.preferences?.knowledge_auto_refine ?? true,
       holiday_reminder_enabled: snapshot.preferences?.holiday_reminder_enabled ?? true,
       holiday_calendar_enabled: snapshot.preferences?.holiday_calendar_enabled ?? true,
-      timezone: snapshot.preferences?.timezone || "Asia/Shanghai",
+      timezone: canonicalTimeZone(snapshot.preferences?.timezone) || "Asia/Shanghai",
     },
   });
 }
@@ -877,8 +880,8 @@ export function toSyncSnapshot(workspace: LocalWorkspace): SyncSnapshot {
       knowledge_auto_refine: workspace.preferences?.knowledge_auto_refine !== false,
       holiday_reminder_enabled: workspace.preferences?.holiday_reminder_enabled !== false,
       holiday_calendar_enabled: workspace.preferences?.holiday_calendar_enabled !== false,
-      timezone: (typeof workspace.preferences?.timezone === "string" && workspace.preferences.timezone)
-        || (typeof window !== "undefined" ? readStoredAppTimeZone() : "")
+      timezone: canonicalTimeZone(typeof workspace.preferences?.timezone === "string" ? workspace.preferences.timezone : "")
+        || canonicalTimeZone(typeof window !== "undefined" ? readStoredAppTimeZone() : "")
         || "Asia/Shanghai",
     },
   };
@@ -1046,6 +1049,11 @@ export interface WorkspaceDiffBucket {
   remoteOnly: number;
 }
 
+export interface WorkspaceDiffExample {
+  label: string;
+  detail: string;
+}
+
 export interface WorkspaceDiffSummary {
   events: WorkspaceDiffBucket;
   tags: WorkspaceDiffBucket;
@@ -1089,7 +1097,7 @@ export function workspaceDiffSummary(workspace: LocalWorkspace, remote: SyncSnap
       remoteOnly,
     };
   };
-  return {
+  const summary: WorkspaceDiffSummary = {
     events: compareBucket(localComparable.events, remoteComparable.events),
     tags: compareBucket(localComparable.tags, remoteComparable.tags),
     birthdays: compareBucket(localComparable.birthdays, remoteComparable.birthdays),
@@ -1098,6 +1106,48 @@ export function workspaceDiffSummary(workspace: LocalWorkspace, remote: SyncSnap
     notes: compareBucket(localComparable.notes, remoteComparable.notes),
     noteGroups: compareBucket(localComparable.note_groups, remoteComparable.note_groups),
   };
+  (summary as WorkspaceDiffSummary & { examples?: WorkspaceDiffExample[] }).examples = collectWorkspaceDiffExamples(
+    localComparable as unknown as Record<string, Array<Record<string, unknown>>>,
+    remoteComparable as unknown as Record<string, Array<Record<string, unknown>>>,
+  );
+  return summary;
+}
+
+function collectWorkspaceDiffExamples(
+  left: Record<string, Array<Record<string, unknown>>>,
+  right: Record<string, Array<Record<string, unknown>>>,
+): WorkspaceDiffExample[] {
+  const buckets: Array<[string, string, Array<Record<string, unknown>>, Array<Record<string, unknown>>]> = [
+    ["事件", "title", left.events ?? [], right.events ?? []],
+    ["笔记", "title", left.notes ?? [], right.notes ?? []],
+    ["生日", "name", left.birthdays ?? [], right.birthdays ?? []],
+    ["纪念日", "name", left.anniversaries ?? [], right.anniversaries ?? []],
+    ["标签", "name", left.tags ?? [], right.tags ?? []],
+    ["笔记分组", "name", left.note_groups ?? [], right.note_groups ?? []],
+  ];
+  const result: WorkspaceDiffExample[] = [];
+  for (const [label, titleKey, localItems, remoteItems] of buckets) {
+    const localMap = new Map(localItems.map((item) => [String(item.id), item]));
+    const remoteMap = new Map(remoteItems.map((item) => [String(item.id), item]));
+    for (const [id, item] of localMap) {
+      if (result.length >= 6) return result;
+      const other = remoteMap.get(id);
+      const name = String(item[titleKey] || "未命名");
+      if (!other) {
+        result.push({ label, detail: `「${name}」仅在本地` });
+      } else if (JSON.stringify(item) !== JSON.stringify(other)) {
+        const fields = Object.keys(item).filter((key) => JSON.stringify(item[key]) !== JSON.stringify(other[key]));
+        result.push({ label, detail: `「${name}」内容不同（${fields.slice(0, 3).join("、")}）` });
+      }
+    }
+    for (const [id, item] of remoteMap) {
+      if (result.length >= 6) return result;
+      if (!localMap.has(id)) {
+        result.push({ label, detail: `「${String(item[titleKey] || "未命名")}」仅在云端` });
+      }
+    }
+  }
+  return result;
 }
 
 function pendingIdsFor(meta: LocalSyncMeta, kinds: LocalMutation["kind"][]) {

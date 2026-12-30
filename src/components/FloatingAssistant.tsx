@@ -907,8 +907,8 @@ export function FloatingAssistant({
               setOpen(true);
             }
           }}
-          aria-label="唤起页面临时任务助手"
-          title="页面临时任务助手（可拖动）"
+          aria-label="唤起 AI 小助手"
+          title="AI 小助手（可拖动）"
         >
           <ButlerAvatarOrb size={52} />
           <span className="floating-ai-orb-halo" />
@@ -926,7 +926,7 @@ export function FloatingAssistant({
           <section
             className="page-ai-sheet"
             style={{ height: sheetHeight }}
-            aria-label="页面临时任务助手"
+            aria-label="AI 小助手"
           >
             <button
               className="page-ai-drag-handle"
@@ -943,8 +943,8 @@ export function FloatingAssistant({
               <div className="page-ai-title">
                 <ButlerAvatarOrb size={28} />
                 <div>
-                  <strong>页面临时任务</strong>
-                  <span>各页面独立 · 收起后后台继续</span>
+                  <strong>AI 小助手</strong>
+                  <span>仅处理「{activeSession.label || context.label}」· 收起后继续</span>
                 </div>
               </div>
               <div className="page-ai-context" title={activeSession.label || context.label}>

@@ -38,7 +38,7 @@ import { Capacitor, registerPlugin } from "@capacitor/core";
 import type { ComponentType, CSSProperties, PointerEvent as ReactPointerEvent, TouchEvent as ReactTouchEvent, WheelEvent as ReactWheelEvent } from "react";
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { createPortal } from "react-dom";
-import { API_BASE, API_REQUEST_ACTIVITY_EVENT, api, getStoredAuthUser, hasApiToken, isAuthError, prepareSyncSnapshotForUpload, setApiToken, SYNC_FAILURE_EVENT } from "./api";
+import { API_BASE, API_REQUEST_ACTIVITY_EVENT, api, getApiToken, getStoredAuthUser, hasApiToken, isAuthError, prepareSyncSnapshotForUpload, setApiToken, SYNC_FAILURE_EVENT } from "./api";
 import { fetchRemoteSnapshot, flushOfflineMutations, mergeRemoteRecordsIntoLocal, setActiveSyncUser } from "./api";
 import {
   createEmptyWorkspace,
@@ -239,7 +239,7 @@ type StatusFilter = "all" | "active" | "done" | "overdue";
 type EventQuickFilter = StatusFilter;
 type EventSortMode = "urgency" | "deadline" | "remaining" | "created";
 type ReminderRuleKey = "overdueDaily" | "todayAgendaDaily";
-type ScheduledReminderKind = "eventReminder" | "birthday" | "anniversary" | "holiday" | ReminderRuleKey;
+type ScheduledReminderKind = "eventReminder" | "birthday" | "anniversary" | "holiday" | "birthdayAdvance" | "anniversaryAdvance" | ReminderRuleKey;
 type ReminderRule = { enabled: boolean; days: number; time: string };
 type AlarmSettings = { enabled: boolean; sound: boolean; vibration: boolean };
 type ReminderSettings = Record<ReminderRuleKey, ReminderRule> & { alarm: AlarmSettings };
@@ -458,12 +458,14 @@ type EventScheduleNativePlugin = {
     todayCount: number;
     pendingCount: number;
     overdueCount: number;
-    items: Array<{ title: string; time: string; at?: number; completed?: boolean; overdue?: boolean }>;
+    items: Array<{ id?: string; title: string; time: string; at?: number; completed?: boolean; overdue?: boolean }>;
   }) => Promise<{ shown: boolean }>;
   clearPersistentNotification: () => Promise<void>;
   syncHomeWidget: (payload: {
     pendingCount: number;
     items: Array<{ id?: string; title: string; time: string; at?: number; overdue?: boolean }>;
+    authToken?: string;
+    apiBase?: string;
   }) => Promise<{ updated: boolean }>;
   clearHomeWidget: () => Promise<void>;
   consumePendingAction: () => Promise<{ detail: string | null }>;
@@ -1767,6 +1769,7 @@ function App() {
       const includedOverdueIds = new Set(includedOverdue.map((item) => item.id));
       const statusItems = [
         ...includedOverdue.map((event) => ({
+          id: event.id,
           title: event.title,
           time: formatWidgetTime(event.deadline_at),
           at: new Date(event.deadline_at).getTime(),
@@ -1778,6 +1781,7 @@ function App() {
           .map((event) => {
             const deadlineMs = new Date(event.deadline_at).getTime();
             return {
+              id: event.id,
               title: event.title,
               time: timeFormatter.format(new Date(event.deadline_at)),
               at: deadlineMs,
@@ -1795,6 +1799,8 @@ function App() {
       void EventScheduleNative.syncHomeWidget({
         pendingCount: displayedStats.pending,
         items: widgetEvents,
+        authToken: getApiToken(),
+        apiBase: API_BASE,
       }).catch(() => undefined);
     }, 450);
     return () => window.clearTimeout(timer);
@@ -6049,6 +6055,7 @@ async function scheduleEventReminders(
       ));
       const gentlePlans = allPlans.filter((plan) => (
         plan.rule === "birthday" || plan.rule === "anniversary" || plan.rule === "holiday"
+        || plan.rule === "birthdayAdvance" || plan.rule === "anniversaryAdvance"
       ));
       const alarms = alarmPlans.map((plan) => ({
         id: plan.id,
@@ -6153,31 +6160,67 @@ function buildReminderPlans(
   for (const birthday of birthdays) {
     if (!birthday.reminder_enabled) continue;
     for (const occurrence of upcomingBirthdayOccurrences(birthday, 1, new Date(now))) {
-      const at = reminderDateOnDay(occurrence.date, birthday.reminder_time || "10:00");
-      if (at.getTime() <= now) continue;
-      recurringPlans.push({
-        id: reminderNotificationId(`${birthday.id}:${occurrence.dateKey}`, "birthday"),
-        title: `生日提醒：${birthday.name}`,
-        body: `${birthday.name} 今天生日，别忘了送上祝福。`,
-        at,
-        rule: "birthday",
-        eventTitles: [`${birthday.name} 的生日`],
-      });
+      const timeOfDay = birthday.reminder_time || "10:00";
+      const at = reminderDateOnDay(occurrence.date, timeOfDay);
+      if (at.getTime() > now) {
+        recurringPlans.push({
+          id: reminderNotificationId(`${birthday.id}:${occurrence.dateKey}`, "birthday"),
+          title: `生日提醒：${birthday.name}`,
+          body: `${birthday.name} 今天生日，别忘了送上祝福。`,
+          at,
+          rule: "birthday",
+          eventTitles: [`${birthday.name} 的生日`],
+        });
+      }
+      const advanceDays = Math.min(30, Math.max(0, Number(birthday.reminder_days_before) || 0));
+      if (advanceDays > 0) {
+        const advanceDate = new Date(occurrence.date);
+        advanceDate.setDate(advanceDate.getDate() - advanceDays);
+        const advanceAt = reminderDateOnDay(advanceDate, timeOfDay);
+        if (advanceAt.getTime() > now) {
+          recurringPlans.push({
+            id: reminderNotificationId(`${birthday.id}:${occurrence.dateKey}`, "birthdayAdvance"),
+            title: `生日预告：${birthday.name}（${advanceDays} 天后）`,
+            body: `距离${birthday.name}的生日还有 ${advanceDays} 天，可以提前准备礼物或祝福了。`,
+            at: advanceAt,
+            rule: "birthdayAdvance",
+            eventTitles: [`${birthday.name} 的生日（提前准备）`],
+          });
+        }
+      }
     }
   }
   for (const anniversary of anniversaries) {
     if (!anniversary.reminder_enabled) continue;
     for (const occurrence of upcomingAnniversaryOccurrences(anniversary, 1, new Date(now))) {
-      const at = reminderDateOnDay(occurrence.date, anniversary.reminder_time || "10:00");
-      if (at.getTime() <= now) continue;
-      recurringPlans.push({
-        id: reminderNotificationId(`${anniversary.id}:${occurrence.dateKey}`, "anniversary"),
-        title: `纪念日提醒：${anniversary.name}`,
-        body: `${anniversary.name} 今天${occurrence.years ? `是 ${occurrence.years} 周年` : "到了"}，别忘记记录。`,
-        at,
-        rule: "anniversary",
-        eventTitles: [anniversary.name],
-      });
+      const timeOfDay = anniversary.reminder_time || "10:00";
+      const at = reminderDateOnDay(occurrence.date, timeOfDay);
+      if (at.getTime() > now) {
+        recurringPlans.push({
+          id: reminderNotificationId(`${anniversary.id}:${occurrence.dateKey}`, "anniversary"),
+          title: `纪念日提醒：${anniversary.name}`,
+          body: `${anniversary.name} 今天${occurrence.years ? `是 ${occurrence.years} 周年` : "到了"}，别忘记记录。`,
+          at,
+          rule: "anniversary",
+          eventTitles: [anniversary.name],
+        });
+      }
+      const advanceDays = Math.min(30, Math.max(0, Number(anniversary.reminder_days_before) || 0));
+      if (advanceDays > 0) {
+        const advanceDate = new Date(occurrence.date);
+        advanceDate.setDate(advanceDate.getDate() - advanceDays);
+        const advanceAt = reminderDateOnDay(advanceDate, timeOfDay);
+        if (advanceAt.getTime() > now) {
+          recurringPlans.push({
+            id: reminderNotificationId(`${anniversary.id}:${occurrence.dateKey}`, "anniversaryAdvance"),
+            title: `纪念日预告：${anniversary.name}（${advanceDays} 天后）`,
+            body: `距离${anniversary.name}还有 ${advanceDays} 天，可以提前安排庆祝或准备心意。`,
+            at: advanceAt,
+            rule: "anniversaryAdvance",
+            eventTitles: [`${anniversary.name}（提前准备）`],
+          });
+        }
+      }
     }
   }
   if (holidayReminderEnabled) {
@@ -6313,6 +6356,8 @@ function reminderNotificationId(eventId: string, rule: ScheduledReminderKind) {
     holiday: 4,
     overdueDaily: 5,
     todayAgendaDaily: 6,
+    birthdayAdvance: 7,
+    anniversaryAdvance: 8,
   };
   let hash = 0;
   for (let index = 0; index < eventId.length; index += 1) {

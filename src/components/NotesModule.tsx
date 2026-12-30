@@ -384,6 +384,7 @@ export function NotesModule({
   const [birthdayLeapMonth, setBirthdayLeapMonth] = useState(false);
   const [birthdayReminder, setBirthdayReminder] = useState(true);
   const [birthdayReminderTime, setBirthdayReminderTime] = useState("10:00");
+  const [birthdayAdvanceDays, setBirthdayAdvanceDays] = useState(0);
   const [birthdayNotes, setBirthdayNotes] = useState("");
   const [birthdaySaving, setBirthdaySaving] = useState(false);
   const birthdayNameInputRef = useRef<HTMLInputElement | null>(null);
@@ -397,6 +398,7 @@ export function NotesModule({
   const [anniversaryLeapMonth, setAnniversaryLeapMonth] = useState(false);
   const [anniversaryReminder, setAnniversaryReminder] = useState(true);
   const [anniversaryReminderTime, setAnniversaryReminderTime] = useState("10:00");
+  const [anniversaryAdvanceDays, setAnniversaryAdvanceDays] = useState(0);
   const [anniversaryNotes, setAnniversaryNotes] = useState("");
   const [anniversarySaving, setAnniversarySaving] = useState(false);
   const anniversaryNameInputRef = useRef<HTMLInputElement | null>(null);
@@ -585,6 +587,7 @@ export function NotesModule({
     setBirthdayLeapMonth(false);
     setBirthdayReminder(true);
     setBirthdayReminderTime("10:00");
+    setBirthdayAdvanceDays(0);
     setBirthdayNotes("");
   };
 
@@ -610,6 +613,7 @@ export function NotesModule({
     setBirthdayLeapMonth(item.is_leap_month);
     setBirthdayReminder(item.reminder_enabled);
     setBirthdayReminderTime(item.reminder_time || "10:00");
+    setBirthdayAdvanceDays(Math.max(0, Number(item.reminder_days_before) || 0));
     setBirthdayNotes(item.notes);
     setBirthdayEditorOpen(true);
     window.setTimeout(() => birthdayNameInputRef.current?.focus(), 50);
@@ -635,6 +639,7 @@ export function NotesModule({
       is_leap_month: birthdayCalendar === "lunar" && birthdayLeapMonth,
       reminder_enabled: birthdayReminder,
       reminder_time: reminderTime,
+      reminder_days_before: birthdayAdvanceDays,
       notes: birthdayNotes.trim(),
     };
     setBirthdaySaving(true);
@@ -706,6 +711,7 @@ export function NotesModule({
     setAnniversaryLeapMonth(false);
     setAnniversaryReminder(true);
     setAnniversaryReminderTime("10:00");
+    setAnniversaryAdvanceDays(0);
     setAnniversaryNotes("");
   };
 
@@ -731,6 +737,7 @@ export function NotesModule({
     setAnniversaryLeapMonth(item.is_leap_month);
     setAnniversaryReminder(item.reminder_enabled);
     setAnniversaryReminderTime(item.reminder_time || "10:00");
+    setAnniversaryAdvanceDays(Math.max(0, Number(item.reminder_days_before) || 0));
     setAnniversaryNotes(item.notes);
     setAnniversaryEditorOpen(true);
     window.setTimeout(() => anniversaryNameInputRef.current?.focus(), 50);
@@ -756,6 +763,7 @@ export function NotesModule({
       is_leap_month: anniversaryCalendar === "lunar" && anniversaryLeapMonth,
       reminder_enabled: anniversaryReminder,
       reminder_time: reminderTime,
+      reminder_days_before: anniversaryAdvanceDays,
       notes: anniversaryNotes.trim(),
     };
     setAnniversarySaving(true);
@@ -2968,6 +2976,34 @@ export function NotesModule({
             <div><strong>{knowledgeOverview?.topic_count ?? 0}</strong><span>主题</span></div>
           </div>
 
+          {!knowledgeQuery.trim() && (
+            <div className="knowledge-starter-suggestions" aria-label="推荐提问">
+              <span>试试这样问：</span>
+              {(knowledgeOverview?.topics ?? []).slice(0, 2).map((topic) => (
+                <button
+                  type="button"
+                  key={topic.name}
+                  onClick={() => askAi(`请基于我的个人知识库，总结「${topic.name}」相关的重点和待跟进事项`, false)}
+                >
+                  {topic.name}的重点是什么？
+                </button>
+              ))}
+              {notes.slice(0, 1).map((note) => (
+                <button
+                  type="button"
+                  key={note.id}
+                  onClick={() => askAi(`请阅读并分析我的笔记《${note.title}》，提炼核心要点`, false)}
+                >
+                  分析《{note.title}》
+                </button>
+              ))}
+              {(!knowledgeOverview?.topics.length && !notes.length) && (
+                <button type="button" onClick={() => askAi("请基于我的个人知识库介绍当前已收录的内容", false)}>
+                  我的知识库目前有哪些内容？
+                </button>
+              )}
+            </div>
+          )}
           <div className="knowledge-search-row">
             <Search size={18} />
             <input
@@ -3422,6 +3458,20 @@ export function NotesModule({
                   <input type="checkbox" checked={birthdayReminder} onChange={(event) => setBirthdayReminder(event.target.checked)} />
                   <span>生日当天提醒</span>
                 </label>
+                <div className="birthday-field">
+                  <span>提前准备提醒</span>
+                  <AppleSegmentSelect<string>
+                    value={String(birthdayAdvanceDays)}
+                    ariaLabel="提前准备提醒"
+                    options={[
+                      { value: "0", label: "不提前" },
+                      { value: "1", label: "提前1天" },
+                      { value: "3", label: "提前3天" },
+                      { value: "7", label: "提前7天" },
+                    ]}
+                    onChange={(value) => setBirthdayAdvanceDays(Number(value))}
+                  />
+                </div>
                 <label className="birthday-field">
                   <span>备注（可选）</span>
                   <textarea value={birthdayNotes} onChange={(event) => setBirthdayNotes(event.target.value)} placeholder="礼物想法、喜好或其他备注" rows={2} />
@@ -3528,6 +3578,20 @@ export function NotesModule({
                   <input type="checkbox" checked={anniversaryReminder} onChange={(event) => setAnniversaryReminder(event.target.checked)} />
                   <span>纪念日当天提醒</span>
                 </label>
+                <div className="birthday-field">
+                  <span>提前准备提醒</span>
+                  <AppleSegmentSelect<string>
+                    value={String(anniversaryAdvanceDays)}
+                    ariaLabel="纪念日提前准备提醒"
+                    options={[
+                      { value: "0", label: "不提前" },
+                      { value: "1", label: "提前1天" },
+                      { value: "3", label: "提前3天" },
+                      { value: "7", label: "提前7天" },
+                    ]}
+                    onChange={(value) => setAnniversaryAdvanceDays(Number(value))}
+                  />
+                </div>
                 <label className="birthday-field">
                   <span>备注（可选）</span>
                   <textarea value={anniversaryNotes} onChange={(event) => setAnniversaryNotes(event.target.value)} placeholder="记录想说的话或其他备注" rows={2} />

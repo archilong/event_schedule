@@ -14,6 +14,7 @@ export interface BirthdayItem {
   is_leap_month: boolean;
   reminder_enabled: boolean;
   reminder_time: string;
+  reminder_days_before?: number;
   notes: string;
   created_at: string;
   updated_at: string;

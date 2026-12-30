@@ -61,6 +61,12 @@
             </intent-filter>
         </receiver>
 
+        <activity
+            android:name=".WidgetActionTrampolineActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:theme="@style/AppTheme.TransparentTrampoline" />
+
         <receiver
             android:name=".HomeWidgetProvider"
             android:exported="true"

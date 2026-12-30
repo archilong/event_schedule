@@ -194,7 +194,7 @@ def _request_origin(request: Request) -> str:
 
 ALLOWED_CORS_ORIGINS = _parse_allowed_cors_origins()
 
-app = FastAPI(title="事件管家 API", version="0.0.70")
+app = FastAPI(title="事件管家 API", version="0.0.71")
 
 app.add_middleware(
     CORSMiddleware,
@@ -3914,6 +3914,7 @@ def put_sync_snapshot(
             is_leap_month=bool(item.get("is_leap_month")),
             reminder_enabled=bool(item.get("reminder_enabled", True)),
             reminder_time=_snapshot_hhmm(item.get("reminder_time")),
+            reminder_days_before=_snapshot_days_before(item.get("reminder_days_before")),
             notes=str(item.get("notes") or "")[:2000],
             created_at=_parse_snapshot_datetime(item.get("created_at")) or utc_now(),
             updated_at=_parse_snapshot_datetime(item.get("updated_at")) or utc_now(),
@@ -3954,6 +3955,7 @@ def put_sync_snapshot(
             is_leap_month=bool(item.get("is_leap_month")) if calendar_type == "lunar" else False,
             reminder_enabled=bool(item.get("reminder_enabled", True)),
             reminder_time=reminder_time,
+            reminder_days_before=_snapshot_days_before(item.get("reminder_days_before")),
             notes=str(item.get("notes") or ""),
             created_at=_parse_snapshot_datetime(item.get("created_at")) or utc_now(),
             updated_at=_parse_snapshot_datetime(item.get("updated_at")) or utc_now(),
@@ -4156,6 +4158,13 @@ def list_notes(
     return [read_note(note, cards.get(note.id)) for note in notes]
 
 
+def _snapshot_days_before(value: Any) -> int:
+    try:
+        return max(0, min(30, int(value or 0)))
+    except (TypeError, ValueError):
+        return 0
+
+
 def _birthday_read(item: Birthday) -> BirthdayRead:
     return BirthdayRead(
         id=item.id,
@@ -4167,6 +4176,7 @@ def _birthday_read(item: Birthday) -> BirthdayRead:
         is_leap_month=bool(item.is_leap_month),
         reminder_enabled=bool(item.reminder_enabled),
         reminder_time=item.reminder_time or "10:00",
+        reminder_days_before=max(0, min(30, int(item.reminder_days_before or 0))),
         notes=item.notes or "",
         created_at=ensure_aware(item.created_at),
         updated_at=ensure_aware(item.updated_at),
@@ -4184,6 +4194,7 @@ def _anniversary_read(item: Anniversary) -> AnniversaryRead:
         is_leap_month=bool(item.is_leap_month),
         reminder_enabled=bool(item.reminder_enabled),
         reminder_time=item.reminder_time or "10:00",
+        reminder_days_before=max(0, min(30, int(item.reminder_days_before or 0))),
         notes=item.notes or "",
         created_at=ensure_aware(item.created_at),
         updated_at=ensure_aware(item.updated_at),
@@ -4309,6 +4320,7 @@ def create_birthday(
         is_leap_month=payload.is_leap_month if payload.calendar_type == "lunar" else False,
         reminder_enabled=payload.reminder_enabled,
         reminder_time=reminder_time,
+        reminder_days_before=payload.reminder_days_before,
         notes=payload.notes.strip()[:2000],
     )
     session.add(item)
@@ -4407,6 +4419,7 @@ def create_anniversary(
         is_leap_month=payload.is_leap_month if payload.calendar_type == "lunar" else False,
         reminder_enabled=payload.reminder_enabled,
         reminder_time=reminder_time,
+        reminder_days_before=payload.reminder_days_before,
         notes=payload.notes.strip()[:2000],
     )
     session.add(item)

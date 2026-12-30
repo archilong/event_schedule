@@ -6,18 +6,47 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 DEFAULT_TIMEZONE = "Asia/Shanghai"
 
+TIMEZONE_ALIASES = {
+    "Etc/GMT-8": "Asia/Shanghai",
+    "GMT-8": "Asia/Shanghai",
+    "Asia/Chongqing": "Asia/Shanghai",
+    "Asia/Chungking": "Asia/Shanghai",
+    "Asia/Harbin": "Asia/Shanghai",
+    "PRC": "Asia/Shanghai",
+    "Asia/Hongkong": "Asia/Hong_Kong",
+    "Asia/Taiwan": "Asia/Taipei",
+    "Etc/UTC": "UTC",
+    "Etc/GMT": "UTC",
+    "Etc/GMT+0": "UTC",
+    "Etc/GMT-0": "UTC",
+    "Etc/GMT0": "UTC",
+    "GMT": "UTC",
+    "GMT+0": "UTC",
+    "GMT-0": "UTC",
+    "GMT0": "UTC",
+    "Zulu": "UTC",
+    "Universal": "UTC",
+    "US/Eastern": "America/New_York",
+    "US/Central": "America/Chicago",
+    "US/Pacific": "America/Los_Angeles",
+    "Europe/Paris": "Europe/Paris",
+}
+
+
+def canonical_timezone_name(value: str | None) -> str:
+    raw = (value or "").strip()
+    return TIMEZONE_ALIASES.get(raw, raw)
+
 
 def normalize_timezone_name(value: str | None, fallback: str = DEFAULT_TIMEZONE) -> str:
-    raw = (value or "").strip()
-    if not raw:
-        raw = fallback
+    raw = canonical_timezone_name(value) or canonical_timezone_name(fallback) or DEFAULT_TIMEZONE
     try:
         ZoneInfo(raw)
         return raw
     except (ZoneInfoNotFoundError, ValueError, KeyError):
         try:
-            ZoneInfo(fallback)
-            return fallback
+            ZoneInfo(canonical_timezone_name(fallback) or DEFAULT_TIMEZONE)
+            return canonical_timezone_name(fallback) or DEFAULT_TIMEZONE
         except Exception:
             return DEFAULT_TIMEZONE
 

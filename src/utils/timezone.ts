@@ -38,12 +38,43 @@ function readInitialTimeZone(): string {
 
 export function getPhoneTimeZone(): string {
   try {
-    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const tz = canonicalTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone);
     if (tz && isValidTimeZone(tz)) return tz;
   } catch {
     // Fall through.
   }
   return DEFAULT_FALLBACK_TIMEZONE;
+}
+
+const TIMEZONE_ALIASES: Record<string, string> = {
+  "Etc/GMT-8": "Asia/Shanghai",
+  "GMT-8": "Asia/Shanghai",
+  "Asia/Chongqing": "Asia/Shanghai",
+  "Asia/Chungking": "Asia/Shanghai",
+  "Asia/Harbin": "Asia/Shanghai",
+  PRC: "Asia/Shanghai",
+  "Asia/Hongkong": "Asia/Hong_Kong",
+  "Asia/Taiwan": "Asia/Taipei",
+  "Etc/UTC": "UTC",
+  "Etc/GMT": "UTC",
+  "Etc/GMT+0": "UTC",
+  "Etc/GMT-0": "UTC",
+  "Etc/GMT0": "UTC",
+  GMT: "UTC",
+  "GMT+0": "UTC",
+  "GMT-0": "UTC",
+  GMT0: "UTC",
+  Zulu: "UTC",
+  Universal: "UTC",
+  "US/Eastern": "America/New_York",
+  "US/Central": "America/Chicago",
+  "US/Pacific": "America/Los_Angeles",
+};
+
+export function canonicalTimeZone(value: string | null | undefined): string {
+  const raw = (value || "").trim();
+  if (!raw) return "";
+  return TIMEZONE_ALIASES[raw] ?? raw;
 }
 
 export function isValidTimeZone(value: string): boolean {
@@ -60,7 +91,8 @@ export function getActiveTimeZone(): string {
 }
 
 export function setActiveTimeZone(next: string, options?: { persist?: boolean }): void {
-  const resolved = isValidTimeZone(next) ? next : DEFAULT_FALLBACK_TIMEZONE;
+  const canonical = canonicalTimeZone(next);
+  const resolved = isValidTimeZone(canonical) ? canonical : DEFAULT_FALLBACK_TIMEZONE;
   activeTimeZone = resolved;
   if (options?.persist !== false) {
     try {

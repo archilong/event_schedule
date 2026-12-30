@@ -57,10 +57,16 @@ public class HomeWidgetService extends RemoteViewsService {
             );
             views.setTextViewText(R.id.widget_event_title, item.title);
             views.setTextViewText(R.id.widget_event_time, item.time);
-            Intent fillIn = new Intent()
+            Intent rowFillIn = new Intent()
                 .putExtra("widgetEventIndex", position)
-                .putExtra("widgetEventId", item.id);
-            views.setOnClickFillInIntent(R.id.widget_event_row, fillIn);
+                .putExtra("widgetEventId", item.id)
+                .putExtra(WidgetActionTrampolineActivity.EXTRA_COMPLETE_EVENT, false);
+            views.setOnClickFillInIntent(R.id.widget_event_row, rowFillIn);
+            Intent completeFillIn = new Intent()
+                .putExtra("widgetEventId", item.id)
+                .putExtra(WidgetActionTrampolineActivity.EXTRA_EVENT_TITLE, item.title)
+                .putExtra(WidgetActionTrampolineActivity.EXTRA_COMPLETE_EVENT, true);
+            views.setOnClickFillInIntent(R.id.widget_complete_button, completeFillIn);
             return views;
         }
 
