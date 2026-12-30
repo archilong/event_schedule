@@ -51,10 +51,10 @@ class Settings(BaseSettings):
     ai_tokens_per_point: int = 10_000
     ai_usage_retention_days: int = 90
     ai_quota_reservation_seconds: int = 600
-    app_update_version: str = "0.0.74"
-    app_update_version_code: int = 81
+    app_update_version: str = "0.0.75"
+    app_update_version_code: int = 82
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.74：精简祝福贺卡在文案与复制（移除换肤、图片导出与多余标签，定制参数不再自动扣积分）；事件详情改为只读摘要加一键编辑；事件总览移除堆叠切换并收纳筛选；日历筛选收进弹层；记录保存即返回卡片列表且编辑不再自动同步；左滑与设置入口精简。"
+    app_update_notes: str = "事件管家 0.0.75：事件总览和日历筛选弹窗里的标签改为平铺胶囊直接点选（支持多选、带颜色标识），排序和状态也改为分段按钮直接切换，不再使用下拉选项框。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

@@ -3661,7 +3661,7 @@ function CalendarView({
   onOpenLifeRecords: (mode: "birthdays" | "anniversaries" | "holidays") => void;
 }) {
   const [query, setQuery] = useState("");
-  const [tagFilter, setTagFilter] = useState("");
+  const [tagFilter, setTagFilter] = useState<string[]>([]);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("active");
   const [createDate, setCreateDate] = useState<Date | null>(null);
   const [selectedDate, setSelectedDate] = useState(() => {
@@ -3677,7 +3677,7 @@ function CalendarView({
   });
   const [calendarFilterOpen, setCalendarFilterOpen] = useState(false);
   const [draftCalendarQuery, setDraftCalendarQuery] = useState("");
-  const [draftCalendarTag, setDraftCalendarTag] = useState("");
+  const [draftCalendarTag, setDraftCalendarTag] = useState<string[]>([]);
   const [draftCalendarStatus, setDraftCalendarStatus] = useState<StatusFilter>("active");
   const [calendarBlessingTarget, setCalendarBlessingTarget] = useState<BlessingCardTarget | null>(null);
   const calendarSwipeClickRef = useRef(false);
@@ -3746,7 +3746,7 @@ function CalendarView({
   const filtered = events.filter((event) => {
     const normalizedQuery = query.trim().toLowerCase();
     const matchesQuery = !normalizedQuery || event.title.toLowerCase().includes(normalizedQuery) || event.notes?.toLowerCase().includes(normalizedQuery);
-    const matchesTag = !tagFilter || event.tag_id === tagFilter;
+    const matchesTag = !tagFilter.length || (event.tag_id ? tagFilter.includes(event.tag_id) : false);
     return matchesQuery && matchesTag && matchesStatusFilter(event, statusFilter);
   });
   const calendarMonths = useMemo(
@@ -4066,7 +4066,7 @@ function CalendarView({
           <button className="icon-button" title="打开甘特图" onClick={onOpenGantt}><ChartNoAxesGantt size={19} /></button>
           <button
             type="button"
-            className={`icon-button calendar-filter-trigger${(query || tagFilter || statusFilter !== "active") ? " is-active" : ""}`}
+            className={`icon-button calendar-filter-trigger${(query || tagFilter.length > 0 || statusFilter !== "active") ? " is-active" : ""}`}
             title="筛选和搜索"
             aria-label="筛选和搜索"
             onClick={() => {
@@ -4088,18 +4088,22 @@ function CalendarView({
           </button>
         </div>
       </div>
-      {(query || tagFilter || statusFilter !== "active") && (
+      {(query || tagFilter.length > 0 || statusFilter !== "active") && (
         <div className="calendar-active-filters" aria-label="当前筛选条件">
           {query && (
             <button type="button" className="apple-tag-pill active" onClick={() => setQuery("")}>
               <span>搜索：{query}</span><span aria-hidden="true">×</span>
             </button>
           )}
-          {tagFilter && (
-            <button type="button" className="apple-tag-pill active" onClick={() => setTagFilter("")}>
-              <span>标签：{tagMap.get(tagFilter)?.name ?? "已选"}</span><span aria-hidden="true">×</span>
-            </button>
-          )}
+          {tagFilter.map((tagId) => {
+            const tag = tagMap.get(tagId);
+            return (
+              <button type="button" key={tagId} className="apple-tag-pill active" onClick={() => setTagFilter((current) => current.filter((id) => id !== tagId))}>
+                <span className="event-tag-color" style={{ background: tag?.color || "#8e8e93" }} />
+                <span>{tag ? formatTagName(tag, tagMap) : "已选"}</span><span aria-hidden="true">×</span>
+              </button>
+            );
+          })}
           {statusFilter !== "active" && (
             <button type="button" className="apple-tag-pill active" onClick={() => setStatusFilter("active")}>
               <span>状态：{{ all: "全部", done: "已完成", overdue: "已逾期" }[statusFilter]}</span><span aria-hidden="true">×</span>
@@ -4108,7 +4112,7 @@ function CalendarView({
           <button
             type="button"
             className="calendar-clear-filters"
-            onClick={() => { setQuery(""); setTagFilter(""); setStatusFilter("active"); }}
+            onClick={() => { setQuery(""); setTagFilter([]); setStatusFilter("active"); }}
           >
             清除筛选
           </button>
@@ -4377,31 +4381,61 @@ function CalendarView({
                 />
               </label>
               <div className="event-filter-field">
-                <span>标签</span>
-                <AppleSelect
-                  value={draftCalendarTag}
-                  options={buildTagPickerOptions(tags, tagMap, "全部标签")}
-                  onChange={setDraftCalendarTag}
-                  title="按标签筛选"
-                  ariaLabel="按标签筛选"
-                />
+                <div className="event-filter-label-row">
+                  <span>标签（可多选）</span>
+                  {draftCalendarTag.length > 0 && (
+                    <button type="button" className="calendar-clear-filters" onClick={() => setDraftCalendarTag([])}>清空已选 ({draftCalendarTag.length})</button>
+                  )}
+                </div>
+                {(() => {
+                  const calTagOpts = buildTagOptions(tags, tagMap);
+                  return calTagOpts.length ? (
+                    <div className="filter-chip-cloud" role="group" aria-label="标签多选">
+                      {calTagOpts.map((tag) => {
+                        const selected = draftCalendarTag.includes(tag.id);
+                        return (
+                          <button
+                            key={tag.id}
+                            type="button"
+                            aria-pressed={selected}
+                            className={`filter-tag-chip${selected ? " active" : ""}`}
+                            onClick={() => setDraftCalendarTag((current) => current.includes(tag.id) ? current.filter((id) => id !== tag.id) : [...current, tag.id])}
+                          >
+                            <i style={{ background: tag.color || "#8e8e93" }} />
+                            <span>{formatTagName(tag, tagMap)}</span>
+                            {selected && <span className="filter-chip-check" aria-hidden="true">✓</span>}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <p className="event-filter-empty-hint">还没有标签</p>
+                  );
+                })()}
               </div>
               <div className="event-filter-field">
                 <span>状态</span>
-                <AppleSelect
-                  value={draftCalendarStatus}
-                  options={filterStatusPickerOptions}
-                  onChange={(next) => setDraftCalendarStatus(next as StatusFilter)}
-                  title="按状态筛选"
-                  ariaLabel="按状态筛选"
-                />
+                <div className="filter-chip-row" role="radiogroup" aria-label="按状态筛选">
+                  {filterStatusPickerOptions.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={draftCalendarStatus === opt.value}
+                      className={`filter-chip${draftCalendarStatus === opt.value ? " active" : ""}`}
+                      onClick={() => setDraftCalendarStatus(opt.value as StatusFilter)}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
             <div className="app-dialog-actions">
               <button
                 type="button"
                 className="app-dialog-secondary"
-                onClick={() => { setDraftCalendarQuery(""); setDraftCalendarTag(""); setDraftCalendarStatus("active"); }}
+                onClick={() => { setDraftCalendarQuery(""); setDraftCalendarTag([]); setDraftCalendarStatus("active"); }}
               >
                 重置
               </button>

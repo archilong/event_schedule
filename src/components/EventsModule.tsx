@@ -20,7 +20,7 @@ import { api } from "../api";
 import { API_BASE } from "../api";
 import type { EventItem, Tag } from "../types";
 import { createPortal } from "react-dom";
-import { AppleSelect, type ApplePickerOption } from "./ApplePicker";
+import type { ApplePickerOption } from "./ApplePicker";
 import type { SettingsConfirmAction } from "./SettingsModule";
 
 function eventNoteImageUrl(value: string) {
@@ -101,11 +101,11 @@ export function EventsModule({
   statusLabel,
 }: EventsModuleProps) {
   const [query, setQuery] = useState("");
-  const [tagFilter, setTagFilter] = useState("");
+  const [tagFilter, setTagFilter] = useState<string[]>([]);
   const [quickFilter, setQuickFilter] = useState<EventQuickFilter>("active");
   const [sortMode, setSortMode] = useState<EventSortMode>("deadline");
   const [filterOpen, setFilterOpen] = useState(false);
-  const [draftTagFilter, setDraftTagFilter] = useState("");
+  const [draftTagFilter, setDraftTagFilter] = useState<string[]>([]);
   const [draftSortMode, setDraftSortMode] = useState<EventSortMode>("deadline");
   const [showCreate, setShowCreate] = useState(false);
   const [pendingEventId, setPendingEventId] = useState<string | null>(null);
@@ -125,7 +125,7 @@ export function EventsModule({
         || (event.notes?.toLowerCase().includes(normalized) ?? false)
         || (event.location?.toLowerCase().includes(normalized) ?? false)
         || tagText.includes(normalized);
-      const matchesTag = !tagFilter || event.tag_id === tagFilter;
+      const matchesTag = !tagFilter.length || (event.tag_id ? tagFilter.includes(event.tag_id) : false);
       return matchesQuery && matchesTag && event.status !== "trashed";
     });
   }, [events, formatTagName, query, tagFilter, tagMap]);
@@ -249,8 +249,11 @@ export function EventsModule({
   };
 
   const hasFilters = Boolean(query || tagFilter || quickFilter !== "all" || sortMode !== "deadline");
-  const activeTag = tagFilter ? tagMap.get(tagFilter) ?? null : null;
-  const activeFilterCount = (tagFilter ? 1 : 0) + (sortMode !== "deadline" ? 1 : 0);
+  const activeTags = tagFilter.map((id) => tagMap.get(id)).filter((tag): tag is Tag => Boolean(tag));
+  const activeFilterCount = (tagFilter.length ? 1 : 0) + (sortMode !== "deadline" ? 1 : 0);
+  const toggleDraftTag = (tagId: string) => {
+    setDraftTagFilter((current) => current.includes(tagId) ? current.filter((id) => id !== tagId) : [...current, tagId]);
+  };
 
   useEffect(() => {
     if (!filterOpen) return undefined;
@@ -304,17 +307,21 @@ export function EventsModule({
       {/* Row 2: Create Actions */}
       <div className="apple-events-controls">
         <div className="apple-events-cta-group">
-          {activeTag && (
+          {activeTags.map((tag) => (
             <button
+              key={tag.id}
               type="button"
               className="apple-tag-pill active apple-active-tag-chip"
-              onClick={() => setTagFilter("")}
-              title="清除标签筛选"
+              onClick={() => setTagFilter((current) => current.filter((id) => id !== tag.id))}
+              title="点击移除此标签筛选"
             >
-              <span className="event-tag-color" style={{ background: activeTag.color || "#8e8e93" }} />
-              <span>{formatTagName(activeTag, tagMap)}</span>
+              <span className="event-tag-color" style={{ background: tag.color || "#8e8e93" }} />
+              <span>{formatTagName(tag, tagMap)}</span>
               <span aria-hidden="true">×</span>
             </button>
+          ))}
+          {activeTags.length > 1 && (
+            <button type="button" className="calendar-clear-filters" onClick={() => setTagFilter([])}>清空</button>
           )}
         </div>
 
@@ -366,7 +373,7 @@ export function EventsModule({
                 style={{ marginTop: 10 }}
                 onClick={() => {
                   setQuery("");
-                  setTagFilter("");
+                  setTagFilter([]);
                   setQuickFilter("all");
                 }}
               >
@@ -504,30 +511,58 @@ export function EventsModule({
             <div className="event-filter-body">
               <div className="event-filter-field">
                 <span>排序方式</span>
-                <AppleSelect
-                  value={draftSortMode}
-                  options={EVENT_SORT_OPTIONS}
-                  onChange={(next) => setDraftSortMode(next as EventSortMode)}
-                  title="排序方式"
-                  ariaLabel="排序方式"
-                />
+                <div className="filter-chip-row" role="radiogroup" aria-label="排序方式">
+                  {EVENT_SORT_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={draftSortMode === opt.value}
+                      className={`filter-chip${draftSortMode === opt.value ? " active" : ""}`}
+                      onClick={() => setDraftSortMode(opt.value as EventSortMode)}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
               </div>
               <div className="event-filter-field">
-                <span>按标签筛选</span>
-                <AppleSelect
-                  value={draftTagFilter}
-                  options={[{ value: "", label: "全部标签" }, ...eventTagOptions.map((tag) => ({ value: tag.id, label: formatTagName(tag, tagMap) }))]}
-                  onChange={setDraftTagFilter}
-                  title="按标签筛选"
-                  ariaLabel="按标签筛选"
-                />
+                <div className="event-filter-label-row">
+                  <span>标签（可多选）</span>
+                  {draftTagFilter.length > 0 && (
+                    <button type="button" className="calendar-clear-filters" onClick={() => setDraftTagFilter([])}>清空已选 ({draftTagFilter.length})</button>
+                  )}
+                </div>
+                {eventTagOptions.length ? (
+                  <div className="filter-chip-cloud" role="group" aria-label="标签多选">
+                    {eventTagOptions.map((tag) => {
+                      const selected = draftTagFilter.includes(tag.id);
+                      return (
+                        <button
+                          key={tag.id}
+                          type="button"
+                          aria-pressed={selected}
+                          className={`filter-tag-chip${selected ? " active" : ""}`}
+                          style={selected && tag.color ? ({ "--tag-color": tag.color } as React.CSSProperties) : undefined}
+                          onClick={() => toggleDraftTag(tag.id)}
+                        >
+                          <i style={{ background: tag.color || "#8e8e93" }} />
+                          <span>{formatTagName(tag, tagMap)}</span>
+                          {selected && <span className="filter-chip-check" aria-hidden="true">✓</span>}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="event-filter-empty-hint">还没有标签，去设置 → 数据与分类里创建</p>
+                )}
               </div>
             </div>
             <div className="app-dialog-actions">
               <button
                 type="button"
                 className="app-dialog-secondary"
-                onClick={() => { setDraftTagFilter(""); setDraftSortMode("deadline"); }}
+                onClick={() => { setDraftTagFilter([]); setDraftSortMode("deadline"); }}
               >
                 重置
               </button>
