@@ -5475,3 +5475,430 @@ button.nav-item.active.async-button-pending::after {
   color: var(--text-secondary, #8e8e93);
   line-height: 1.4;
 }
+
+/* Compact swipe action layouts */
+.swipe-action-buttons.count-1 { width: 84px; }
+.swipe-action-buttons.count-2 { width: 146px; }
+.swipe-action-buttons.count-3 { width: 210px; }
+
+/* Compact holiday reminder bell on card */
+.holiday-bell-btn {
+  flex: 0 0 32px;
+  width: 32px;
+  height: 32px;
+  align-self: center;
+  margin-right: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: #b0b5bf;
+  cursor: pointer;
+  transition: background 160ms ease, color 160ms ease, transform 160ms ease;
+}
+.holiday-bell-btn.is-on {
+  color: #007aff;
+  background: rgba(0, 122, 255, 0.1);
+}
+.holiday-bell-btn:active { transform: scale(0.9); }
+
+/* Cleaner card detail action footer */
+.card-detail-sheet .card-detail-blessing-wrap {
+  margin: 2px 0 4px;
+}
+.card-detail-sheet .card-detail-blessing-btn {
+  min-height: 40px;
+  width: 100%;
+  border-radius: 12px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.card-detail-sheet .app-dialog-actions {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 10px;
+  margin-top: 10px;
+}
+.card-detail-sheet .app-dialog-actions > button:first-child {
+  padding: 0 16px;
+}
+.card-detail-sheet .app-dialog-actions > button:last-child {
+  flex: 1;
+}
+
+/* Note editor header simplified */
+.note-editor-header.modern-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.note-editor-header .note-editor-status {
+  flex: 1;
+  min-width: 0;
+  justify-content: flex-start;
+  font-size: 12px;
+  color: #8e8e93;
+}
+.note-editor-header .note-save-header-button {
+  min-width: 54px;
+}
+
+/* Blessing modal: text-first compact layout */
+.blessing-modal-compact .blessing-modal-head {
+  padding-bottom: 6px;
+}
+.blessing-modal-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.blessing-edit-toggle {
+  background: rgba(120, 120, 128, 0.08);
+}
+.blessing-edit-toggle.is-active {
+  color: #007aff;
+  background: rgba(0, 122, 255, 0.12);
+}
+.blessing-modal-compact .blessing-card-body {
+  padding-top: 8px;
+  padding-bottom: 14px;
+}
+.blessing-custom-prefs-grid {
+  display: grid;
+  gap: 10px;
+  padding: 10px 0 4px;
+  border-top: 1px solid rgba(120, 120, 128, 0.12);
+  margin-top: 10px;
+}
+.blessing-pref-select,
+.blessing-pref-emoji {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  color: #3c3c43;
+}
+.blessing-pref-select > span,
+.blessing-pref-emoji > span {
+  flex: 0 0 auto;
+}
+.blessing-pref-select > :last-child,
+.blessing-pref-emoji > :last-child {
+  flex: 0 1 200px;
+  min-width: 140px;
+}
+.blessing-mini-segments {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  background: rgba(120, 120, 128, 0.12);
+  border-radius: 10px;
+  padding: 2px;
+  gap: 2px;
+}
+.blessing-mini-segments button {
+  border: 0;
+  background: transparent;
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: #3c3c43;
+  cursor: pointer;
+}
+.blessing-mini-segments button.active {
+  background: #fff;
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+}
+.blessing-modal-compact .blessing-custom-actions {
+  margin-top: 10px;
+}
+.blessing-modal-compact .blessing-primary-actions {
+  margin-top: 12px;
+}
+
+/* Event overview compact filter */
+.apple-filter-trigger {
+  position: relative;
+  flex: 0 0 auto;
+}
+.apple-filter-trigger.is-active,
+.calendar-filter-trigger.is-active {
+  color: #007aff;
+  background: rgba(0, 122, 255, 0.12);
+}
+.apple-filter-dot {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #007aff;
+}
+.apple-active-tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.event-filter-sheet {
+  width: min(92vw, 380px);
+  border-radius: 24px;
+  padding: 18px;
+}
+.event-filter-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 17px;
+  font-weight: 600;
+  margin-bottom: 14px;
+}
+.event-filter-body {
+  display: grid;
+  gap: 14px;
+  margin-bottom: 16px;
+}
+.event-filter-field {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  color: #48484a;
+}
+.event-filter-input {
+  width: 100%;
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(120, 120, 128, 0.22);
+  background: rgba(120, 120, 128, 0.06);
+  font-size: 14px;
+  color: inherit;
+  box-sizing: border-box;
+}
+
+/* Event detail read-only summary */
+.event-drawer-sheet {
+  max-width: 480px;
+}
+.event-drawer-compact-header h2 {
+  word-break: break-word;
+  line-height: 1.3;
+}
+.event-drawer-meta-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+.event-summary-list {
+  border-radius: 14px;
+  background: rgba(120, 120, 128, 0.07);
+  overflow: hidden;
+}
+.event-summary-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  font-size: 14px;
+}
+.event-summary-row + .event-summary-row {
+  border-top: 1px solid rgba(120, 120, 128, 0.1);
+}
+.event-summary-row > span {
+  color: #8e8e93;
+  flex: 0 0 auto;
+}
+.event-summary-row > strong {
+  font-weight: 500;
+  color: inherit;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  text-align: right;
+}
+.event-summary-row .is-reminder-on {
+  color: #007aff;
+}
+.event-summary-notes {
+  margin-top: 14px;
+}
+.event-summary-notes > span {
+  font-size: 12px;
+  color: #8e8e93;
+}
+.event-summary-notes > p {
+  margin: 6px 0 0;
+  font-size: 14px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+.event-summary-images {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  margin-top: 8px;
+}
+.event-summary-images img {
+  width: 96px;
+  height: 96px;
+  object-fit: cover;
+  border-radius: 10px;
+  flex: 0 0 auto;
+}
+.event-ask-ai-link {
+  margin-top: 14px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  background: transparent;
+  color: #007aff;
+  font-size: 13px;
+  font-weight: 500;
+  padding: 6px 0;
+  cursor: pointer;
+}
+.event-source-collapsible {
+  margin-top: 8px;
+}
+.event-source-collapsible summary {
+  font-size: 12px;
+  color: #8e8e93;
+  cursor: pointer;
+  padding: 4px 0;
+}
+.event-readonly-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.event-readonly-footer .drawer-text-danger-btn {
+  margin-right: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  background: transparent;
+  color: #ff3b30;
+  font-size: 14px;
+  padding: 8px 4px;
+  cursor: pointer;
+}
+.event-readonly-footer .primary-button,
+.event-readonly-footer .secondary-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+/* Calendar compact header */
+.calendar-appbar.calendar-appbar-compact {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 0;
+}
+.calendar-appbar-compact .calendar-mobile-month-nav {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+.calendar-appbar-compact .calendar-mobile-month-nav h2 {
+  flex: 1;
+  min-width: 0;
+  font-size: 16px;
+  font-weight: 600;
+  margin: 0;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.calendar-appbar-compact .calendar-app-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+.calendar-active-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 0 8px;
+}
+.calendar-clear-filters {
+  border: 0;
+  background: transparent;
+  color: #007aff;
+  font-size: 12px;
+  cursor: pointer;
+}
+:root[data-theme="deep"] .blessing-pref-select,
+:root[data-theme="deep"] .blessing-pref-emoji,
+:root[data-theme="deep"] .event-filter-field {
+  color: rgba(255, 255, 255, 0.85);
+}
+:root[data-theme="deep"] .blessing-mini-segments button.active {
+  background: #3a3a3c;
+  color: #fff;
+}
+:root[data-theme="deep"] .event-summary-row > strong {
+  color: #f2f2f7;
+}
+
+.settings-hub {
+  display: grid;
+  gap: 12px;
+}
+.settings-hub-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.settings-hub-tabs button {
+  min-height: 34px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  font-size: 12px;
+  color: inherit;
+  cursor: pointer;
+}
+.settings-hub-tabs button.active {
+  background: #fff;
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+:root[data-theme="deep"] .settings-hub-tabs button.active {
+  background: #3a3a3c;
+  color: #fff;
+}
+
+.blessing-modal-compact .blessing-primary-actions {
+  position: sticky;
+  bottom: calc(-14px - env(safe-area-inset-bottom, 0px));
+  z-index: 5;
+  margin: 10px -16px -14px;
+  padding: 10px 16px calc(12px + env(safe-area-inset-bottom, 0px));
+  background: var(--panel, #fff);
+  border-top: 1px solid var(--line);
+  border-radius: 0 0 26px 26px;
+  box-shadow: 0 -8px 20px rgba(15, 23, 42, 0.06);
+}
+.blessing-modal-compact .blessing-custom-panel {
+  max-height: 46dvh;
+  overflow-y: auto;
+}

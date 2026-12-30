@@ -2,12 +2,9 @@ import {
   Bell,
   BellOff,
   Check,
-  ChevronLeft,
-  ChevronRight,
   Clock3,
   Image as ImageIcon,
-  Layers,
-  LayoutGrid,
+  SlidersHorizontal,
   ListChecks,
   Loader2,
   MapPin,
@@ -17,16 +14,12 @@ import {
   Sparkles,
   Trash2,
 } from "lucide-react";
-import type { MutableRefObject, PointerEvent as ReactPointerEvent, ReactNode } from "react";
+import type { MutableRefObject, ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { API_BASE } from "../api";
 import type { EventItem, Tag } from "../types";
-import {
-  readStoredEventDisplayMode,
-  writeStoredEventDisplayMode,
-  type EventDisplayMode,
-} from "../utils/appHelpers";
+import { createPortal } from "react-dom";
 import { AppleSelect, type ApplePickerOption } from "./ApplePicker";
 import type { SettingsConfirmAction } from "./SettingsModule";
 
@@ -79,8 +72,6 @@ interface EventsModuleProps {
   statusLabel: Record<string, string>;
 }
 
-const SWIPE_THRESHOLD_PX = 56;
-const SWIPE_VELOCITY_THRESHOLD = 0.35;
 
 export function EventsModule({
   events,
@@ -113,25 +104,13 @@ export function EventsModule({
   const [tagFilter, setTagFilter] = useState("");
   const [quickFilter, setQuickFilter] = useState<EventQuickFilter>("active");
   const [sortMode, setSortMode] = useState<EventSortMode>("deadline");
-  const [displayMode, setDisplayMode] = useState<EventDisplayMode>(() => readStoredEventDisplayMode());
-  const [activeStackIndex, setActiveStackIndex] = useState(0);
-  const [dragX, setDragX] = useState(0);
-  const [isDragging, setIsDragging] = useState(false);
-  const [flyDirection, setFlyDirection] = useState<"left" | "right" | null>(null);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [draftTagFilter, setDraftTagFilter] = useState("");
+  const [draftSortMode, setDraftSortMode] = useState<EventSortMode>("deadline");
   const [showCreate, setShowCreate] = useState(false);
   const [pendingEventId, setPendingEventId] = useState<string | null>(null);
   const [pendingActionKind, setPendingActionKind] = useState<"complete" | "delete" | null>(null);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
-
-  const dragStateRef = useRef<{
-    pointerId: number;
-    startX: number;
-    startY: number;
-    startTime: number;
-    axis: "pending" | "horizontal" | "vertical";
-  } | null>(null);
-  const suppressClickRef = useRef(false);
-  const flyTimerRef = useRef<number | null>(null);
 
   const eventTagOptions = useMemo(() => buildTagOptions(tags, tagMap), [buildTagOptions, tags, tagMap]);
 
@@ -201,124 +180,6 @@ export function EventsModule({
     { id: "overdue", label: "已逾期" },
   ];
 
-  // Keep active index valid when list changes
-  useEffect(() => {
-    if (!visibleEvents.length) {
-      setActiveStackIndex(0);
-      return;
-    }
-    setActiveStackIndex((current) => Math.min(current, visibleEvents.length - 1));
-  }, [visibleEvents.length]);
-
-  useEffect(() => {
-    return () => {
-      if (flyTimerRef.current !== null) {
-        window.clearTimeout(flyTimerRef.current);
-      }
-    };
-  }, []);
-
-  const switchDisplayMode = (mode: EventDisplayMode) => {
-    setDisplayMode(mode);
-    writeStoredEventDisplayMode(mode);
-    setDragX(0);
-    setIsDragging(false);
-    setFlyDirection(null);
-  };
-
-  const commitCardStep = (direction: "left" | "right") => {
-    if (visibleEvents.length <= 1) {
-      setDragX(0);
-      setIsDragging(false);
-      return;
-    }
-    if (flyTimerRef.current !== null) {
-      window.clearTimeout(flyTimerRef.current);
-    }
-    setIsDragging(false);
-    setFlyDirection(direction);
-    flyTimerRef.current = window.setTimeout(() => {
-      setActiveStackIndex((current) => {
-        const delta = direction === "left" ? 1 : -1;
-        return (current + delta + visibleEvents.length) % visibleEvents.length;
-      });
-      setFlyDirection(null);
-      setDragX(0);
-      flyTimerRef.current = null;
-    }, 210);
-  };
-
-  const handleCardPointerDown = (e: ReactPointerEvent<HTMLElement>) => {
-    if (visibleEvents.length <= 1 || flyDirection) return;
-    const target = e.target as HTMLElement | null;
-    if (target?.closest("button, a, input, select, textarea")) return;
-    suppressClickRef.current = false;
-    dragStateRef.current = {
-      pointerId: e.pointerId,
-      startX: e.clientX,
-      startY: e.clientY,
-      startTime: Date.now(),
-      axis: "pending",
-    };
-  };
-
-  const handleCardPointerMove = (e: ReactPointerEvent<HTMLElement>) => {
-    const state = dragStateRef.current;
-    if (!state || state.pointerId !== e.pointerId) return;
-    const dx = e.clientX - state.startX;
-    const dy = e.clientY - state.startY;
-
-    if (state.axis === "pending") {
-      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
-      if (Math.abs(dx) >= Math.abs(dy) * 1.1) {
-        state.axis = "horizontal";
-        suppressClickRef.current = true;
-        setIsDragging(true);
-        try {
-          e.currentTarget.setPointerCapture(e.pointerId);
-        } catch {
-          // Ignore capture errors on synthetic events
-        }
-      } else {
-        state.axis = "vertical";
-        return;
-      }
-    }
-
-    if (state.axis === "horizontal") {
-      setDragX(dx);
-    }
-  };
-
-  const finishCardDrag = (e: ReactPointerEvent<HTMLElement>) => {
-    const state = dragStateRef.current;
-    if (!state || state.pointerId !== e.pointerId) return;
-    dragStateRef.current = null;
-    if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
-      try {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      } catch {
-        // Ignore release errors
-      }
-    }
-
-    if (state.axis !== "horizontal") {
-      setIsDragging(false);
-      setDragX(0);
-      return;
-    }
-
-    const dx = e.clientX - state.startX;
-    const elapsed = Math.max(1, Date.now() - state.startTime);
-    const velocity = Math.abs(dx) / elapsed;
-    if (Math.abs(dx) >= SWIPE_THRESHOLD_PX || (Math.abs(dx) >= 28 && velocity >= SWIPE_VELOCITY_THRESHOLD)) {
-      commitCardStep(dx < 0 ? "left" : "right");
-    } else {
-      setIsDragging(false);
-      setDragX(0);
-    }
-  };
-
   const markDone = async (event: EventItem) => {
     if (pendingEventId) return;
     const completed = event.status === "done" || event.status === "archived";
@@ -387,30 +248,20 @@ export function EventsModule({
     return "截止时提醒";
   };
 
-  const hasFilters = Boolean(query || tagFilter || quickFilter !== "all");
-  const safeActiveIndex = visibleEvents.length
-    ? Math.min(activeStackIndex, visibleEvents.length - 1)
-    : 0;
+  const hasFilters = Boolean(query || tagFilter || quickFilter !== "all" || sortMode !== "deadline");
+  const activeTag = tagFilter ? tagMap.get(tagFilter) ?? null : null;
+  const activeFilterCount = (tagFilter ? 1 : 0) + (sortMode !== "deadline" ? 1 : 0);
 
-  // Build ordered layers for portrait card deck (front + up to 2 peeking cards behind)
-  const deckLayers = useMemo(() => {
-    const count = visibleEvents.length;
-    if (count === 0) return [];
-    const maxVisible = Math.min(count, 3);
-    const items: Array<{ event: EventItem; layer: number; index: number }> = [];
-    for (let layer = maxVisible - 1; layer >= 0; layer -= 1) {
-      const idx = (safeActiveIndex + layer) % count;
-      items.push({ event: visibleEvents[idx], layer, index: idx });
-    }
-    return items;
-  }, [safeActiveIndex, visibleEvents]);
-  const dotWindowStart = Math.max(
-    0,
-    Math.min(safeActiveIndex - 5, Math.max(0, visibleEvents.length - 12)),
-  );
-  const visibleDotEvents = visibleEvents.slice(dotWindowStart, dotWindowStart + 12);
-
-  const dragProgress = flyDirection ? 1 : Math.min(1, Math.abs(dragX) / 140);
+  useEffect(() => {
+    if (!filterOpen) return undefined;
+    const onBack = (event: Event) => {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      setFilterOpen(false);
+    };
+    window.addEventListener("event-schedule-back", onBack, true);
+    return () => window.removeEventListener("event-schedule-back", onBack, true);
+  }, [filterOpen]);
 
   return (
     <section className="apple-events-panel">
@@ -434,40 +285,37 @@ export function EventsModule({
             </button>
           )}
         </div>
-        <AppleSelect
-          value={sortMode}
-          options={EVENT_SORT_OPTIONS}
-          onChange={(next) => setSortMode(next as EventSortMode)}
-          title="排序方式"
-          ariaLabel="排序方式"
-          compact
-          className="apple-sort-picker"
-        />
+        <button
+          type="button"
+          className={`apple-icon-btn apple-filter-trigger${activeFilterCount ? " is-active" : ""}`}
+          aria-label="筛选和排序"
+          title="筛选和排序"
+          onClick={() => {
+            setDraftTagFilter(tagFilter);
+            setDraftSortMode(sortMode);
+            setFilterOpen(true);
+          }}
+        >
+          <SlidersHorizontal size={17} />
+          {activeFilterCount > 0 && <i className="apple-filter-dot" />}
+        </button>
       </div>
 
-      {/* Row 2: Display Mode Toggle (平铺 / 堆叠) + Create Actions */}
+      {/* Row 2: Create Actions */}
       <div className="apple-events-controls">
-        <div className="apple-segmented display-mode-switch" role="radiogroup" aria-label="事件卡片展示方式">
-          <button
-            type="button"
-            role="radio"
-            aria-checked={displayMode === "flat"}
-            className={displayMode === "flat" ? "active" : ""}
-            onClick={() => switchDisplayMode("flat")}
-          >
-            <LayoutGrid size={14} />
-            <span>平铺</span>
-          </button>
-          <button
-            type="button"
-            role="radio"
-            aria-checked={displayMode === "stack"}
-            className={displayMode === "stack" ? "active" : ""}
-            onClick={() => switchDisplayMode("stack")}
-          >
-            <Layers size={14} />
-            <span>堆叠</span>
-          </button>
+        <div className="apple-events-cta-group">
+          {activeTag && (
+            <button
+              type="button"
+              className="apple-tag-pill active apple-active-tag-chip"
+              onClick={() => setTagFilter("")}
+              title="清除标签筛选"
+            >
+              <span className="event-tag-color" style={{ background: activeTag.color || "#8e8e93" }} />
+              <span>{formatTagName(activeTag, tagMap)}</span>
+              <span aria-hidden="true">×</span>
+            </button>
+          )}
         </div>
 
         <div className="apple-events-cta-group">
@@ -503,36 +351,9 @@ export function EventsModule({
         ))}
       </div>
 
-      {/* Row 4: Single Tag Pill Strip */}
-      {eventTagOptions.length > 0 && (
-        <div className="apple-tag-strip" aria-label="按标签筛选">
-          <button
-            type="button"
-            className={!tagFilter ? "apple-tag-pill active" : "apple-tag-pill"}
-            onClick={() => setTagFilter("")}
-          >
-            <span className="event-tag-color all" />
-            <span>全部标签</span>
-          </button>
-          {eventTagOptions.map((tag) => (
-            <button
-              type="button"
-              key={tag.id}
-              className={tagFilter === tag.id ? "apple-tag-pill active" : "apple-tag-pill"}
-              onClick={() => setTagFilter(tagFilter === tag.id ? "" : tag.id)}
-              title={formatTagName(tag, tagMap)}
-            >
-              <span className="event-tag-color" style={{ background: tag.color || "#8e8e93" }} />
-              <span>{tag.parent_id ? formatTagName(tag, tagMap) : tag.name}</span>
-            </button>
-          ))}
-        </div>
-      )}
-
       {actionMessage && <p className="apple-field-error">{actionMessage}</p>}
 
-      {/* Event Content: Flat Mode vs Portrait Horizontal Swipe Stack Mode */}
-      <div className={displayMode === "stack" ? "apple-events-body is-deck-mode" : "apple-events-body"}>
+      <div className="apple-events-body">
         {!visibleEvents.length ? (
           <div className="empty-state apple-empty">
             <ListChecks size={34} />
@@ -554,7 +375,7 @@ export function EventsModule({
               </button>
             )}
           </div>
-        ) : displayMode === "flat" ? (
+        ) : (
           <div className="apple-flat-event-grid">
             {visibleEvents.map((event) => {
               const tag = event.tag_id ? tagMap.get(event.tag_id) ?? null : null;
@@ -664,279 +485,64 @@ export function EventsModule({
               );
             })}
           </div>
-        ) : (
-          <div
-            className="apple-portrait-deck"
-            tabIndex={0}
-            aria-label="竖向堆叠事件卡片，左右滑动切换"
-            onKeyDown={(e) => {
-              if (e.key === "ArrowLeft") {
-                e.preventDefault();
-                commitCardStep("right");
-              } else if (e.key === "ArrowRight") {
-                e.preventDefault();
-                commitCardStep("left");
-              }
-            }}
-          >
-            <div className="apple-stack-bar">
-              <span className="apple-stack-counter">
-                {safeActiveIndex + 1} / {visibleEvents.length} · 左右滑动切换卡片
-              </span>
-              {visibleEvents.length > 1 && (
-                <div className="apple-stack-steppers">
-                  <button
-                    type="button"
-                    className="apple-icon-btn"
-                    title="上一张"
-                    aria-label="上一张"
-                    onClick={() => commitCardStep("right")}
-                  >
-                    <ChevronLeft size={16} />
-                  </button>
-                  <button
-                    type="button"
-                    className="apple-icon-btn"
-                    title="下一张"
-                    aria-label="下一张"
-                    onClick={() => commitCardStep("left")}
-                  >
-                    <ChevronRight size={16} />
-                  </button>
-                </div>
-              )}
-            </div>
-
-            <div className="apple-portrait-stage">
-              {deckLayers.map(({ event, layer }) => {
-                const tag = event.tag_id ? tagMap.get(event.tag_id) ?? null : null;
-                const busy = pendingEventId === event.id;
-                const { completed, action, overdue } = optimisticDisplay(event, busy);
-                const accentColor = overdue ? "#ff3b30" : tag?.color ?? "#007aff";
-                const isFront = layer === 0;
-                const reminderLabel = formatReminderBadge(event);
-
-                let cardStyle: React.CSSProperties;
-                if (isFront) {
-                  const tx =
-                    flyDirection === "left"
-                      ? -360
-                      : flyDirection === "right"
-                        ? 360
-                        : dragX;
-                  const rot =
-                    flyDirection === "left"
-                      ? -11
-                      : flyDirection === "right"
-                        ? 11
-                        : Math.max(-10, Math.min(10, dragX * 0.038));
-                  const ty = Math.min(14, Math.abs(dragX) * 0.04);
-                  cardStyle = {
-                    "--stack-accent": accentColor,
-                    zIndex: 3,
-                    transform: `translate3d(${tx}px, ${ty}px, 0) rotate(${rot}deg)`,
-                    opacity: flyDirection ? 0 : 1,
-                    transition: isDragging
-                      ? "none"
-                      : "transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease",
-                  } as React.CSSProperties;
-                } else {
-                  const baseOffsetX = layer * 14;
-                  const baseOffsetY = layer * 8;
-                  const baseScale = 1 - layer * 0.055;
-                  const nextOffsetX = (layer - 1) * 14;
-                  const nextOffsetY = (layer - 1) * 8;
-                  const nextScale = 1 - (layer - 1) * 0.055;
-                  const currentX = baseOffsetX + (nextOffsetX - baseOffsetX) * dragProgress;
-                  const currentY = baseOffsetY + (nextOffsetY - baseOffsetY) * dragProgress;
-                  const currentScale = baseScale + (nextScale - baseScale) * dragProgress;
-                  const baseOpacity = layer === 1 ? 0.92 : 0.76;
-                  const currentOpacity = Math.min(1, baseOpacity + dragProgress * 0.14);
-                  cardStyle = {
-                    "--stack-accent": accentColor,
-                    zIndex: Math.max(1, 3 - layer),
-                    transform: `translate3d(${currentX}px, ${currentY}px, 0) scale(${currentScale})`,
-                    opacity: currentOpacity,
-                    transition: isDragging
-                      ? "none"
-                      : "transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease",
-                  } as React.CSSProperties;
-                }
-
-                return (
-                  <article
-                    key={event.id}
-                    className={[
-                      "apple-portrait-card",
-                      isFront ? "is-front" : "is-behind",
-                      isFront && isDragging ? "is-dragging" : "",
-                      overdue ? "is-overdue" : "",
-                      completed ? "is-done" : "",
-                    ]
-                      .filter(Boolean)
-                      .join(" ")}
-                    style={cardStyle}
-                    onPointerDown={isFront ? handleCardPointerDown : undefined}
-                    onPointerMove={isFront ? handleCardPointerMove : undefined}
-                    onPointerUp={isFront ? finishCardDrag : undefined}
-                    onPointerCancel={isFront ? finishCardDrag : undefined}
-                    onClick={() => {
-                      if (!isFront) {
-                        commitCardStep("left");
-                        return;
-                      }
-                      if (suppressClickRef.current) {
-                        suppressClickRef.current = false;
-                        return;
-                      }
-                      onSelect(event);
-                    }}
-                  >
-                    <div className="apple-portrait-band" />
-
-                    <div className="apple-portrait-top">
-                      <span className="apple-portrait-tag">
-                        <span className="apple-stack-tag-dot" style={{ background: accentColor }} />
-                        <span>{tag ? formatTagName(tag, tagMap) : "未分类"}</span>
-                      </span>
-                      {event.priority !== "normal" && (
-                        <span className={`apple-mini-pill priority-${event.priority}`}>
-                          {priorityLabel[event.priority]}
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="apple-portrait-hero">
-                      <span
-                        className={
-                          overdue
-                            ? "apple-portrait-countdown danger"
-                            : completed
-                              ? "apple-portrait-countdown ok"
-                              : "apple-portrait-countdown"
-                        }
-                      >
-                        {formatRemaining(event)}
-                      </span>
-                      <h3 className="apple-portrait-title">
-                        {event.source_type === "image" && (
-                          <span className="apple-img-tag" title="图片事件">
-                            <ImageIcon size={12} />
-                          </span>
-                        )}
-                        {event.title}
-                      </h3>
-                    </div>
-
-                    <div className="apple-portrait-meta">
-                      <div className="apple-portrait-meta-row">
-                        <span className="apple-portrait-meta-label">截止时间</span>
-                        <strong>{formatDateTime(event.deadline_at)}</strong>
-                      </div>
-                      <div className="apple-portrait-meta-row">
-                        <span className="apple-portrait-meta-label">提醒设置</span>
-                        <strong className={event.reminder_enabled ? "is-reminder-on" : "is-reminder-off"}>
-                          {event.reminder_enabled ? <Bell size={13} /> : <BellOff size={13} />}
-                          <span>{reminderLabel ?? "未开启提醒"}</span>
-                        </strong>
-                      </div>
-                      <div className="apple-portrait-meta-row">
-                        <span className="apple-portrait-meta-label">当前状态</span>
-                        <strong>{statusLabel[event.status]}</strong>
-                      </div>
-                      {event.location && (
-                        <div className="apple-portrait-meta-row">
-                          <span className="apple-portrait-meta-label">地点</span>
-                          <strong>{event.location}</strong>
-                        </div>
-                      )}
-                      {event.notes && (
-                        <div className="apple-portrait-note">
-                          <span>备注</span>
-                          <p>{event.notes}</p>
-                        </div>
-                      )}
-                      {event.note_images?.[0] && (
-                        <img
-                          className="apple-portrait-note-thumb"
-                          src={eventNoteImageUrl(event.note_images[0])}
-                          alt=""
-                        />
-                      )}
-                    </div>
-
-                    <div
-                      className="apple-portrait-actions"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <button
-                        type="button"
-                        className={`apple-card-action-btn ${completed ? (action === "complete" ? "optimistic-checked" : "subtle") : "primary"}`}
-                        disabled={busy}
-                        onClick={() => void markDone(event)}
-                      >
-                        {action === "complete" ? (
-                          <Check size={15} strokeWidth={2.8} />
-                        ) : completed ? (
-                          <RotateCcw size={15} />
-                        ) : (
-                          <Check size={15} />
-                        )}
-                        <span>{completed ? "已完成" : "标记完成"}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="apple-card-action-btn subtle"
-                        onClick={() => onSelect(event)}
-                      >
-                        <span>详情</span>
-                        <ChevronRight size={15} />
-                      </button>
-                      <button
-                        type="button"
-                        className="apple-card-action-btn danger-ghost"
-                        title="移入回收站"
-                        disabled={busy}
-                        onClick={() => moveToTrash(event)}
-                      >
-                        {action === "delete" ? <Loader2 className="spin" size={15} /> : <Trash2 size={15} />}
-                      </button>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-
-            {visibleEvents.length > 1 && (
-              <div className="apple-portrait-dots" role="tablist" aria-label="卡片进度">
-                {visibleDotEvents.map((event, offset) => {
-                  const idx = dotWindowStart + offset;
-                  return (
-                    <button
-                      key={event.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={idx === safeActiveIndex}
-                      aria-label={`切换到第 ${idx + 1} 张卡片`}
-                      className={idx === safeActiveIndex ? "apple-portrait-dot active" : "apple-portrait-dot"}
-                      onClick={() => {
-                        setDragX(0);
-                        setFlyDirection(null);
-                        setActiveStackIndex(idx);
-                      }}
-                    />
-                  );
-                })}
-                {visibleEvents.length > 12 && (
-                  <span className="apple-portrait-dot-more">
-                    {dotWindowStart + 1}-{dotWindowStart + visibleDotEvents.length}/{visibleEvents.length}
-                  </span>
-                )}
-              </div>
-            )}
-          </div>
         )}
       </div>
+
+      {filterOpen && createPortal(
+        <div className="app-dialog-layer" role="presentation" onClick={() => setFilterOpen(false)}>
+          <section
+            className="app-dialog-card event-filter-sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-label="筛选和排序"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="event-filter-head">
+              <strong>筛选和排序</strong>
+              <button type="button" className="app-dialog-close" aria-label="关闭" onClick={() => setFilterOpen(false)}>×</button>
+            </div>
+            <div className="event-filter-body">
+              <div className="event-filter-field">
+                <span>排序方式</span>
+                <AppleSelect
+                  value={draftSortMode}
+                  options={EVENT_SORT_OPTIONS}
+                  onChange={(next) => setDraftSortMode(next as EventSortMode)}
+                  title="排序方式"
+                  ariaLabel="排序方式"
+                />
+              </div>
+              <div className="event-filter-field">
+                <span>按标签筛选</span>
+                <AppleSelect
+                  value={draftTagFilter}
+                  options={[{ value: "", label: "全部标签" }, ...eventTagOptions.map((tag) => ({ value: tag.id, label: formatTagName(tag, tagMap) }))]}
+                  onChange={setDraftTagFilter}
+                  title="按标签筛选"
+                  ariaLabel="按标签筛选"
+                />
+              </div>
+            </div>
+            <div className="app-dialog-actions">
+              <button
+                type="button"
+                className="app-dialog-secondary"
+                onClick={() => { setDraftTagFilter(""); setDraftSortMode("deadline"); }}
+              >
+                重置
+              </button>
+              <button
+                type="button"
+                className="app-dialog-primary"
+                onClick={() => { setTagFilter(draftTagFilter); setSortMode(draftSortMode); setFilterOpen(false); }}
+              >
+                应用
+              </button>
+            </div>
+          </section>
+        </div>,
+        document.body,
+      )}
 
       {showCreate &&
         renderCreateModal({

@@ -54,7 +54,9 @@ export type SettingsSection =
   | "archive"
   | "reminders"
   | "updates"
-  | "aiUsage";
+  | "aiUsage"
+  | "dataHub"
+  | "aiHub";
 
 export type ThemeMode = "light" | "deep";
 export type PrimaryViewId = "butler" | "notes" | "events" | "calendar";
@@ -334,12 +336,23 @@ export function SettingsModule({
         return "关于与更新";
       case "aiUsage":
         return "AI 用量与积分";
+      case "dataHub":
+        return "数据与分类";
+      case "aiHub":
+        return "AI 服务";
       default:
         return "设置";
     }
   })();
 
   const backLabel = activeSection === "tags" && selectedTagParent ? "标签管理" : "设置";
+
+  const [dataHubTab, setDataHubTab] = useState<"tags" | "images" | "archive">("tags");
+  const [aiHubTab, setAiHubTab] = useState<"models" | "usage">("models");
+
+  useEffect(() => {
+    if (activeSection !== "dataHub") setDataHubTab("tags");
+  }, [activeSection]);
 
   const handleHeaderBack = () => {
     if (activeSection === "tags" && selectedTagParent) {
@@ -491,28 +504,15 @@ export function SettingsModule({
               <button
                 type="button"
                 className="apple-list-row"
-                onClick={() => onSectionChange("models")}
+                onClick={() => onSectionChange("aiHub")}
               >
                 <span className="apple-row-icon purple">
                   <BrainCircuit size={16} />
                 </span>
-                <span className="apple-row-title">AI 模型配置</span>
+                <span className="apple-row-title">AI 服务</span>
                 <span className="apple-row-value">
-                  {defaultModel?.name ?? "未配置"}
+                  {defaultModel?.name ?? "未配置"} · 模型与积分
                 </span>
-                <ChevronRight size={17} className="apple-chevron" />
-              </button>
-
-              <button
-                type="button"
-                className="apple-list-row"
-                onClick={() => onSectionChange("aiUsage")}
-              >
-                <span className="apple-row-icon purple">
-                  <Sparkles size={16} />
-                </span>
-                <span className="apple-row-title">AI 用量与积分</span>
-                <span className="apple-row-value">查看用量明细</span>
                 <ChevronRight size={17} className="apple-chevron" />
               </button>
 
@@ -543,41 +543,13 @@ export function SettingsModule({
               <button
                 type="button"
                 className="apple-list-row"
-                onClick={() => onSectionChange("tags")}
+                onClick={() => onSectionChange("dataHub")}
               >
                 <span className="apple-row-icon orange">
                   <TagIcon size={16} />
                 </span>
-                <span className="apple-row-title">标签管理</span>
-                <span className="apple-row-value">{tags.length} 个</span>
-                <ChevronRight size={17} className="apple-chevron" />
-              </button>
-
-              <button
-                type="button"
-                className="apple-list-row"
-                onClick={() => onSectionChange("images")}
-              >
-                <span className="apple-row-icon teal">
-                  <ImageIcon size={16} />
-                </span>
-                <span className="apple-row-title">图片事件</span>
-                <span className="apple-row-value">{imageEvents.length} 条</span>
-                <ChevronRight size={17} className="apple-chevron" />
-              </button>
-
-              <button
-                type="button"
-                className="apple-list-row"
-                onClick={() => onSectionChange("archive")}
-              >
-                <span className="apple-row-icon green">
-                  <Check size={16} />
-                </span>
-                <span className="apple-row-title">已完成与回收站</span>
-                <span className="apple-row-value">
-                  {doneCount} 完成 · {trashedCount} 回收
-                </span>
+                <span className="apple-row-title">数据与分类</span>
+                <span className="apple-row-value">标签 · 图片事件 · 回收站</span>
                 <ChevronRight size={17} className="apple-chevron" />
               </button>
             </div>
@@ -718,6 +690,53 @@ export function SettingsModule({
             {activeSection === "aiUsage" && (
               <AIUsageSubpage requestConfirm={requestConfirm} />
             )}
+            {activeSection === "dataHub" && (
+              <div className="settings-hub">
+                <div className="apple-segmented settings-hub-tabs" role="tablist" aria-label="数据分类">
+                  <button type="button" role="tab" aria-selected={dataHubTab === "tags"} className={dataHubTab === "tags" ? "active" : ""} onClick={() => setDataHubTab("tags")}>
+                    标签 ({tags.length})
+                  </button>
+                  <button type="button" role="tab" aria-selected={dataHubTab === "images"} className={dataHubTab === "images" ? "active" : ""} onClick={() => setDataHubTab("images")}>
+                    图片 ({imageEvents.length})
+                  </button>
+                  <button type="button" role="tab" aria-selected={dataHubTab === "archive"} className={dataHubTab === "archive" ? "active" : ""} onClick={() => setDataHubTab("archive")}>
+                    回收站与完成
+                  </button>
+                </div>
+                {dataHubTab === "tags" && (
+                  <AppleTagsSubpage
+                    tags={tags}
+                    events={events}
+                    tagMap={tagMap}
+                    selectedParentId={selectedTagParentId}
+                    onSelectParentId={setSelectedTagParentId}
+                    refresh={refresh}
+                    requestConfirm={requestConfirm}
+                    renderTagEventCard={renderTagEventCard}
+                    compareEventsByDeadline={compareEventsByDeadline}
+                    appBackEventName={appBackEventName}
+                  />
+                )}
+                {dataHubTab === "images" && <div className="apple-embedded-host">{renderImageGallery(imageEvents)}</div>}
+                {dataHubTab === "archive" && <div className="apple-embedded-host">{renderArchiveView()}</div>}
+              </div>
+            )}
+
+            {activeSection === "aiHub" && (
+              <div className="settings-hub">
+                <div className="apple-segmented settings-hub-tabs" role="tablist" aria-label="AI 服务选项">
+                  <button type="button" role="tab" aria-selected={aiHubTab === "models"} className={aiHubTab === "models" ? "active" : ""} onClick={() => setAiHubTab("models")}>
+                    模型配置
+                  </button>
+                  <button type="button" role="tab" aria-selected={aiHubTab === "usage"} className={aiHubTab === "usage" ? "active" : ""} onClick={() => setAiHubTab("usage")}>
+                    积分与用量
+                  </button>
+                </div>
+                {aiHubTab === "models" && <div className="apple-embedded-host">{renderModelsView()}</div>}
+                {aiHubTab === "usage" && <AIUsageSubpage requestConfirm={requestConfirm} />}
+              </div>
+            )}
+
           </div>
         </div>
       )}

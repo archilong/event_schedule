@@ -29,6 +29,7 @@ import {
   RotateCcw,
   Search,
   Settings,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   Volume2,
@@ -3674,9 +3675,10 @@ function CalendarView({
     date.setHours(0, 0, 0, 0);
     return date;
   });
-  const [selectedBirthday, setSelectedBirthday] = useState<BirthdayOccurrence | null>(null);
-  const [selectedAnniversary, setSelectedAnniversary] = useState<AnniversaryOccurrence | null>(null);
-  const [selectedHoliday, setSelectedHoliday] = useState<HolidayOccurrence | null>(null);
+  const [calendarFilterOpen, setCalendarFilterOpen] = useState(false);
+  const [draftCalendarQuery, setDraftCalendarQuery] = useState("");
+  const [draftCalendarTag, setDraftCalendarTag] = useState("");
+  const [draftCalendarStatus, setDraftCalendarStatus] = useState<StatusFilter>("active");
   const [calendarBlessingTarget, setCalendarBlessingTarget] = useState<BlessingCardTarget | null>(null);
   const calendarSwipeClickRef = useRef(false);
   const [calendarTrackX, setCalendarTrackX] = useState(-100 / 3);
@@ -3731,20 +3733,16 @@ function CalendarView({
   }, [calendarCollapsed]);
 
   useEffect(() => {
+    if (!calendarFilterOpen) return undefined;
     const handleBack = (event: Event) => {
-      if (calendarBlessingTarget) return;
-      if (!selectedBirthday && !selectedAnniversary && !selectedHoliday) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      setSelectedBirthday(null);
-      setSelectedAnniversary(null);
-      setSelectedHoliday(null);
+      setCalendarFilterOpen(false);
     };
     window.addEventListener(appBackEventName, handleBack, true);
     return () => window.removeEventListener(appBackEventName, handleBack, true);
-  }, [calendarBlessingTarget, selectedAnniversary, selectedBirthday, selectedHoliday]);
+  }, [calendarFilterOpen]);
 
-  const calendarTagOptions = useMemo(() => buildTagOptions(tags, tagMap), [tags, tagMap]);
   const filtered = events.filter((event) => {
     const normalizedQuery = query.trim().toLowerCase();
     const matchesQuery = !normalizedQuery || event.title.toLowerCase().includes(normalizedQuery) || event.notes?.toLowerCase().includes(normalizedQuery);
@@ -4049,98 +4047,73 @@ function CalendarView({
 
   return (
     <section className={`calendar-panel glass${calendarCollapsed ? " calendar-collapsed" : ""}`}>
-      <div className="calendar-appbar">
+      <div className="calendar-appbar calendar-appbar-compact">
         {isWebCalendar ? (
-          <>
-            <div className="calendar-month-controls">
-              <button className="icon-button calendar-arrow" title="上月" onClick={() => animateCalendarMonth(-1)}>‹</button>
-              <button className="icon-button calendar-arrow" title="下月" onClick={() => animateCalendarMonth(1)}>›</button>
-            </div>
-            <h2>{monthTitle}</h2>
-            <button className="secondary-button calendar-gantt-entry" onClick={onOpenGantt} title="打开甘特图">
-              <ChartNoAxesGantt size={17} />
-              <span>甘特图</span>
-            </button>
-            <div className="calendar-tag-strip" aria-label="按标签筛选事件">
-              <button
-                className={!tagFilter ? "calendar-tag-button active" : "calendar-tag-button"}
-                onClick={() => setTagFilter("")}
-                title="全部标签"
-              >
-                <span className="calendar-tag-color all" />
-                <span>全部</span>
-              </button>
-              {calendarTagOptions.map((tag) => (
-                <button
-                  className={tagFilter === tag.id ? "calendar-tag-button active" : "calendar-tag-button"}
-                  key={tag.id}
-                  onClick={() => setTagFilter(tag.id)}
-                  title={formatTagName(tag, tagMap)}
-                >
-                  <span className="calendar-tag-color" style={{ background: tag.color || "#8f98a8" }} />
-                  <span>{tag.parent_id ? formatTagName(tag, tagMap) : tag.name}</span>
-                </button>
-              ))}
-            </div>
-            <div className="calendar-app-actions">
-              <button className="icon-button" title="今天" onClick={goToday}><CalendarDays size={20} /></button>
-              <button
-                className="icon-button calendar-collapse-toggle"
-                title={calendarCollapsed ? "展开日历" : "收起日历"}
-                aria-label={calendarCollapsed ? "展开日历" : "收起日历"}
-                onClick={calendarCollapsed ? restoreCalendar : collapseCalendar}
-              >
-                {calendarCollapsed ? <ChevronDown size={19} /> : <ChevronUp size={19} />}
-              </button>
-            </div>
-          </>
+          <div className="calendar-mobile-month-nav calendar-web-month-nav">
+            <button className="icon-button calendar-arrow" title="上月" onClick={() => animateCalendarMonth(-1)}>‹</button>
+            <h2 onClick={goToday} title="回到今天">{monthTitle}</h2>
+            <button className="icon-button calendar-arrow" title="下月" onClick={() => animateCalendarMonth(1)}>›</button>
+          </div>
         ) : (
-          <>
-            <div className="calendar-mobile-month-nav">
-              <button className="icon-button calendar-arrow" title="上月" onClick={() => animateCalendarMonth(-1)}>‹</button>
-              <h2>{monthTitle}</h2>
-              <button className="icon-button calendar-arrow" title="下月" onClick={() => animateCalendarMonth(1)}>›</button>
-            </div>
-            <button className="secondary-button calendar-gantt-entry" onClick={onOpenGantt} title="打开甘特图">
-              <ChartNoAxesGantt size={17} />
-              <span>甘特图</span>
-            </button>
-            <div className="calendar-app-actions">
-              <button className="icon-button" title="今天" onClick={goToday}><CalendarDays size={20} /></button>
-              <button
-                className="icon-button calendar-collapse-toggle"
-                title={calendarCollapsed ? "展开日历" : "收起日历"}
-                aria-label={calendarCollapsed ? "展开日历" : "收起日历"}
-                onClick={calendarCollapsed ? restoreCalendar : collapseCalendar}
-              >
-                {calendarCollapsed ? <ChevronDown size={19} /> : <ChevronUp size={19} />}
-              </button>
-            </div>
-          </>
+          <div className="calendar-mobile-month-nav">
+            <button className="icon-button calendar-arrow" title="上月" onClick={() => animateCalendarMonth(-1)}>‹</button>
+            <h2 onClick={goToday} title="回到今天">{monthTitle}</h2>
+            <button className="icon-button calendar-arrow" title="下月" onClick={() => animateCalendarMonth(1)}>›</button>
+          </div>
         )}
-      </div>
-      <div className="calendar-search-row">
-        <div className="search-box calendar-search">
-          <Search size={18} />
-          <input placeholder="搜索事件" value={query} onChange={(event) => setQuery(event.target.value)} />
+        <div className="calendar-app-actions">
+          <button className="icon-button" title="回到今天" onClick={goToday}><CalendarDays size={19} /></button>
+          <button className="icon-button" title="打开甘特图" onClick={onOpenGantt}><ChartNoAxesGantt size={19} /></button>
+          <button
+            type="button"
+            className={`icon-button calendar-filter-trigger${(query || tagFilter || statusFilter !== "active") ? " is-active" : ""}`}
+            title="筛选和搜索"
+            aria-label="筛选和搜索"
+            onClick={() => {
+              setDraftCalendarQuery(query);
+              setDraftCalendarTag(tagFilter);
+              setDraftCalendarStatus(statusFilter);
+              setCalendarFilterOpen(true);
+            }}
+          >
+            <SlidersHorizontal size={18} />
+          </button>
+          <button
+            className="icon-button calendar-collapse-toggle"
+            title={calendarCollapsed ? "展开日历" : "收起日历"}
+            aria-label={calendarCollapsed ? "展开日历" : "收起日历"}
+            onClick={calendarCollapsed ? restoreCalendar : collapseCalendar}
+          >
+            {calendarCollapsed ? <ChevronDown size={19} /> : <ChevronUp size={19} />}
+          </button>
         </div>
-        <AppleSelect
-          value={tagFilter}
-          options={buildTagPickerOptions(tags, tagMap, "全部标签")}
-          onChange={setTagFilter}
-          title="按标签筛选"
-          ariaLabel="按标签筛选"
-          compact
-        />
-        <AppleSelect
-          value={statusFilter}
-          options={filterStatusPickerOptions}
-          onChange={(next) => setStatusFilter(next as StatusFilter)}
-          title="按状态筛选"
-          ariaLabel="按状态筛选"
-          compact
-        />
       </div>
+      {(query || tagFilter || statusFilter !== "active") && (
+        <div className="calendar-active-filters" aria-label="当前筛选条件">
+          {query && (
+            <button type="button" className="apple-tag-pill active" onClick={() => setQuery("")}>
+              <span>搜索：{query}</span><span aria-hidden="true">×</span>
+            </button>
+          )}
+          {tagFilter && (
+            <button type="button" className="apple-tag-pill active" onClick={() => setTagFilter("")}>
+              <span>标签：{tagMap.get(tagFilter)?.name ?? "已选"}</span><span aria-hidden="true">×</span>
+            </button>
+          )}
+          {statusFilter !== "active" && (
+            <button type="button" className="apple-tag-pill active" onClick={() => setStatusFilter("active")}>
+              <span>状态：{{ all: "全部", done: "已完成", overdue: "已逾期" }[statusFilter]}</span><span aria-hidden="true">×</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="calendar-clear-filters"
+            onClick={() => { setQuery(""); setTagFilter(""); setStatusFilter("active"); }}
+          >
+            清除筛选
+          </button>
+        </div>
+      )}
       <div
         ref={calendarCollapseBodyRef}
         className={`calendar-collapse-body${calendarCollapseDragging ? " is-collapse-dragging" : ""}`}
@@ -4282,7 +4255,6 @@ function CalendarView({
                   notes: occurrence.birthday.notes,
                   age: occurrence.age,
                   defaultRecipient: occurrence.birthday.name,
-                  onOpenDetail: () => setSelectedBirthday(occurrence),
                 });
               }}
             >
@@ -4307,7 +4279,6 @@ function CalendarView({
                   elapsedDays: anniversaryElapsedDays(occurrence.anniversary),
                   years: occurrence.years,
                   defaultRecipient: occurrence.anniversary.name,
-                  onOpenDetail: () => setSelectedAnniversary(occurrence),
                 });
               }}
             >
@@ -4329,7 +4300,6 @@ function CalendarView({
                   name: occurrence.holiday.name,
                   dateLabel: holidayOccurrenceDateLabel(occurrence),
                   notes: occurrence.holiday.notes,
-                  onOpenDetail: () => setSelectedHoliday(occurrence),
                 });
               }}
             >
@@ -4383,93 +4353,72 @@ function CalendarView({
           }}
         />
       )}
-      {selectedBirthday && createPortal(
-        <div className="birthday-detail-layer" role="presentation" onClick={() => setSelectedBirthday(null)}>
-          <aside className="birthday-detail-sheet" role="dialog" aria-modal="true" aria-label={`${selectedBirthday.birthday.name} 的生日`} onClick={(event) => event.stopPropagation()}>
-            <span className="birthday-detail-grabber" aria-hidden="true" />
-            <div className="birthday-detail-head">
-              <span className="birthday-detail-icon"><Cake size={22} /></span>
-              <div>
-                <h2>{selectedBirthday.birthday.name} 的生日</h2>
-                <p>{birthdayDateLabel(selectedBirthday.birthday)}{selectedBirthday.age ? ` · ${selectedBirthday.age} 岁` : ""}{selectedBirthday.birthday.reminder_enabled ? ` · ${selectedBirthday.birthday.reminder_time || "10:00"} 提醒` : " · 不提醒"}{selectedBirthday.leapFallback ? " · 今年没有对应闰月，按普通月提醒" : ""}</p>
-              </div>
-              <button className="drawer-close" onClick={() => setSelectedBirthday(null)} aria-label="关闭生日详情">×</button>
+      {calendarFilterOpen && createPortal(
+        <div className="app-dialog-layer" role="presentation" onClick={() => setCalendarFilterOpen(false)}>
+          <section
+            className="app-dialog-card event-filter-sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-label="筛选日历事件"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="event-filter-head">
+              <strong>筛选日历事件</strong>
+              <button type="button" className="app-dialog-close" aria-label="关闭" onClick={() => setCalendarFilterOpen(false)}>×</button>
             </div>
-            {selectedBirthday.birthday.notes && <p className="birthday-detail-notes">{selectedBirthday.birthday.notes}</p>}
-            <div className="birthday-detail-actions">
+            <div className="event-filter-body">
+              <label className="event-filter-field">
+                <span>搜索事件</span>
+                <input
+                  className="event-filter-input"
+                  placeholder="输入标题或备注关键词"
+                  value={draftCalendarQuery}
+                  onChange={(event) => setDraftCalendarQuery(event.target.value)}
+                />
+              </label>
+              <div className="event-filter-field">
+                <span>标签</span>
+                <AppleSelect
+                  value={draftCalendarTag}
+                  options={buildTagPickerOptions(tags, tagMap, "全部标签")}
+                  onChange={setDraftCalendarTag}
+                  title="按标签筛选"
+                  ariaLabel="按标签筛选"
+                />
+              </div>
+              <div className="event-filter-field">
+                <span>状态</span>
+                <AppleSelect
+                  value={draftCalendarStatus}
+                  options={filterStatusPickerOptions}
+                  onChange={(next) => setDraftCalendarStatus(next as StatusFilter)}
+                  title="按状态筛选"
+                  ariaLabel="按状态筛选"
+                />
+              </div>
+            </div>
+            <div className="app-dialog-actions">
               <button
                 type="button"
-                className="secondary-button"
-                onClick={() => {
-                  setSelectedBirthday(null);
-                  onOpenLifeRecords("birthdays");
-                }}
+                className="app-dialog-secondary"
+                onClick={() => { setDraftCalendarQuery(""); setDraftCalendarTag(""); setDraftCalendarStatus("active"); }}
               >
-                去管理
+                重置
               </button>
-              <button className="primary-button birthday-detail-close" onClick={() => setSelectedBirthday(null)}>知道了</button>
-            </div>
-          </aside>
-        </div>,
-        document.body,
-      )}
-      {selectedAnniversary && createPortal(
-        <div className="birthday-detail-layer" role="presentation" onClick={() => setSelectedAnniversary(null)}>
-          <aside className="birthday-detail-sheet" role="dialog" aria-modal="true" aria-label={selectedAnniversary.anniversary.name} onClick={(event) => event.stopPropagation()}>
-            <span className="birthday-detail-grabber" aria-hidden="true" />
-            <div className="birthday-detail-head">
-              <span className="birthday-detail-icon anniversary-detail-icon"><Heart size={22} /></span>
-              <div>
-                <h2>{selectedAnniversary.anniversary.name}</h2>
-                <p>{anniversaryDateLabel(selectedAnniversary.anniversary)}{anniversaryElapsedDays(selectedAnniversary.anniversary) !== null ? ` · 已过 ${anniversaryElapsedDays(selectedAnniversary.anniversary)} 天` : ""}{selectedAnniversary.anniversary.reminder_enabled ? ` · ${selectedAnniversary.anniversary.reminder_time || "10:00"} 提醒` : " · 不提醒"}{selectedAnniversary.leapFallback ? " · 今年没有对应闰月，按普通月提醒" : ""}</p>
-              </div>
-              <button className="drawer-close" onClick={() => setSelectedAnniversary(null)} aria-label="关闭纪念日详情">×</button>
-            </div>
-            {selectedAnniversary.anniversary.notes && <p className="birthday-detail-notes">{selectedAnniversary.anniversary.notes}</p>}
-            <div className="birthday-detail-actions">
               <button
                 type="button"
-                className="secondary-button"
+                className="app-dialog-primary"
                 onClick={() => {
-                  setSelectedAnniversary(null);
-                  onOpenLifeRecords("anniversaries");
+                  setQuery(draftCalendarQuery);
+                  setTagFilter(draftCalendarTag);
+                  setStatusFilter(draftCalendarStatus);
+                  setCalendarFilterOpen(false);
                 }}
               >
-                去管理
+                应用
               </button>
-              <button className="primary-button birthday-detail-close" onClick={() => setSelectedAnniversary(null)}>知道了</button>
             </div>
-          </aside>
-        </div>,
-        document.body,
-      )}
-      {selectedHoliday && createPortal(
-        <div className="birthday-detail-layer" role="presentation" onClick={() => setSelectedHoliday(null)}>
-          <aside className="birthday-detail-sheet" role="dialog" aria-modal="true" aria-label={selectedHoliday.holiday.name} onClick={(event) => event.stopPropagation()}>
-            <span className="birthday-detail-grabber" aria-hidden="true" />
-            <div className="birthday-detail-head">
-              <span className="birthday-detail-icon holiday-detail-icon"><PartyPopper size={22} /></span>
-              <div>
-                <h2>{selectedHoliday.holiday.name}</h2>
-                <p>{holidayOccurrenceDateLabel(selectedHoliday)}{selectedHoliday.holiday.reminder_enabled ? ` · ${selectedHoliday.holiday.reminder_time || "10:00"} 提醒` : " · 不提醒"}{selectedHoliday.leapFallback ? " · 今年没有对应闰月，按普通月显示" : ""}</p>
-              </div>
-              <button className="drawer-close" onClick={() => setSelectedHoliday(null)} aria-label="关闭节日详情">×</button>
-            </div>
-            {selectedHoliday.holiday.notes && <p className="birthday-detail-notes">{selectedHoliday.holiday.notes}</p>}
-            <div className="birthday-detail-actions">
-              <button
-                type="button"
-                className="secondary-button"
-                onClick={() => {
-                  setSelectedHoliday(null);
-                  onOpenLifeRecords("holidays");
-                }}
-              >
-                去管理
-              </button>
-              <button className="primary-button birthday-detail-close" onClick={() => setSelectedHoliday(null)}>知道了</button>
-            </div>
-          </aside>
+          </section>
         </div>,
         document.body,
       )}
@@ -5335,7 +5284,12 @@ function EventDrawer({
   const [imagePreviewOpen, setImagePreviewOpen] = useState(false);
   const [dialog, setDialog] = useState<AppDialogRequest | null>(null);
   const [drawerAction, setDrawerAction] = useState<"complete" | "delete" | null>(null);
+  const [editing, setEditing] = useState(variant === "gantt-fullscreen");
   const selectedTag = tagId ? tagMap.get(tagId) : null;
+
+  useEffect(() => {
+    setEditing(variant === "gantt-fullscreen");
+  }, [event.id, variant]);
 
   useEffect(() => {
     const nextTag = event.tag_id ? tagMap.get(event.tag_id) : null;
@@ -5361,13 +5315,34 @@ function EventDrawer({
 
   useEffect(() => {
     const onBack = (backEvent: Event) => {
+      if (imagePreviewOpen) {
+        backEvent.preventDefault();
+        backEvent.stopImmediatePropagation();
+        setImagePreviewOpen(false);
+        return;
+      }
+      if (editing && variant !== "gantt-fullscreen") {
+        backEvent.preventDefault();
+        backEvent.stopImmediatePropagation();
+        setTitle(event.title);
+        setDeadline(event.deadline_at);
+        setLocation(event.location ?? "");
+        setStatus(event.status);
+        setPriority(event.priority);
+        setReminderEnabled(Boolean(event.reminder_enabled));
+        setReminderAt(event.reminder_at ?? "");
+        setNotes(event.notes ?? "");
+        setNoteImages(event.note_images ?? []);
+        setEditing(false);
+        return;
+      }
       backEvent.preventDefault();
       backEvent.stopImmediatePropagation();
       onClose();
     };
     window.addEventListener(appBackEventName, onBack, true);
     return () => window.removeEventListener(appBackEventName, onBack, true);
-  }, [onClose]);
+  }, [onClose, editing, variant, imagePreviewOpen, event]);
 
   useEffect(() => {
     let cancelled = false;
@@ -5454,7 +5429,8 @@ function EventDrawer({
           reminder_at: reminderEnabled ? reminderIso : null,
         }),
       );
-      onClose();
+      if (variant === "gantt-fullscreen") onClose();
+      else setEditing(false);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "保存失败，请稍后重试");
     } finally {
@@ -5516,180 +5492,244 @@ function EventDrawer({
     }
   };
 
+  const isDone = status === "done" || status === "archived";
+  const statusText = statusLabel[event.status] ?? statusLabel[isDone ? "done" : "in_progress"] ?? event.status;
+  const reminderText = reminderEnabled
+    ? (reminderAt.trim() ? formatDateTime(reminderAt) : "按截止时间提醒")
+    : "已关闭提醒";
+  const priorityText: Record<string, string> = { normal: "普通", high: "高", urgent: "紧急", low: "低" };
+
   return (
-    <aside className={variant === "gantt-fullscreen" ? "drawer glass gantt-fullscreen-editor" : "drawer glass"} onClick={(event) => event.stopPropagation()}>
-      <div className="drawer-header">
-        <button className="drawer-close" onClick={onClose}>×</button>
-        <p className="eyebrow">事件详情</p>
+    <aside className={variant === "gantt-fullscreen" ? "drawer glass gantt-fullscreen-editor" : "drawer glass event-drawer-sheet"} onClick={(clickEvent) => clickEvent.stopPropagation()}>
+      <div className="drawer-header event-drawer-compact-header">
+        <button className="drawer-close" onClick={onClose} aria-label="关闭详情">×</button>
+        <p className="eyebrow">{editing ? "编辑事件" : "事件详情"}</p>
         <h2><ImageSourceBadge event={event} />{event.title}</h2>
-        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <div className="event-drawer-meta-badges">
           <UrgencyBadge level={event.urgency_level} />
-          {onAskAi && (
-            <button
-              type="button"
-              className="apple-pill-button"
-              onClick={onAskAi}
-            >
-              <Sparkles size={14} />
-              <span>AI 处理</span>
-            </button>
-          )}
+          <span className={`apple-mini-pill ${isDone ? "ok" : ""}`}>{statusText}</span>
         </div>
       </div>
-      <div className="drawer-body">
-        <label>
-          事件名称
-          <input value={title} onChange={(change) => setTitle(change.target.value)} />
-        </label>
-        {message && <p className="warning-line">{message}</p>}
-        <div className="drawer-static-meta">
-          <span>通知下发时间</span>
-          <strong>{formatDateTime(event.issued_at)}</strong>
-        </div>
-        <div className="apple-form-field">
-          <span className="apple-form-field-label">截止时间</span>
-          <AppleDateTimePicker
-            value={deadline}
-            onChange={setDeadline}
-            title="选择截止时间"
-            ariaLabel="截止时间"
-          />
-        </div>
-        <label>
-          地点
-          <input value={location} onChange={(change) => setLocation(change.target.value)} placeholder="可选" />
-        </label>
-        <div className="apple-form-field">
-          <span className="apple-form-field-label">标签</span>
-          <AppleSelect
-            value={tagId}
-            options={buildTagPickerOptions(tags, tagMap, "未分类")}
-            onChange={(next) => {
-              setTagTouched(true);
-              setTagId(next);
-            }}
-            title="选择标签"
-            ariaLabel="选择标签"
-          />
-        </div>
-        <div className="apple-form-field">
-          <span className="apple-form-field-label">状态</span>
-          <AppleSegmentSelect
-            value={status === "archived" ? "done" : status}
-            options={editableStatusSegmentOptions}
-            onChange={(next) => setStatus(next)}
-            ariaLabel="选择状态"
-          />
-        </div>
-        <div className="apple-form-field">
-          <span className="apple-form-field-label">优先级</span>
-          <AppleSegmentSelect
-            value={priority}
-            options={prioritySegmentOptions}
-            onChange={(next) => setPriority(next)}
-            ariaLabel="选择优先级"
-          />
-        </div>
-        <div className="apple-event-reminder-box">
-          <div className="apple-event-reminder-head">
-            <div>
-              <strong>事件提醒</strong>
-              <small>
-                {reminderEnabled
-                  ? (reminderAt ? "将在设定时间触发提醒" : "留空则默认在事件截止时间提醒")
-                  : "已关闭，不会提醒"}
-              </small>
-            </div>
-            <label className="apple-switch">
-              <input
-                type="checkbox"
-                checked={reminderEnabled}
-                onChange={(change) => {
-                  const enabled = change.target.checked;
-                  setReminderEnabled(enabled);
-                  if (!enabled) {
-                    setReminderAt("");
-                  }
-                }}
-              />
-              <span />
-            </label>
-          </div>
-          {reminderEnabled && (
-            <div className="apple-event-reminder-time">
-              <div className="apple-reminder-picker-field">
-                <span>提醒时间（可选）</span>
-                <AppleDateTimePicker
-                  value={reminderAt}
-                  onChange={setReminderAt}
-                  fallbackValue={deadline}
-                  title="选择提醒时间"
-                  ariaLabel="提醒时间（可选）"
-                  placeholder="按截止时间"
-                />
+
+      {!editing ? (
+        <>
+          <div className="drawer-body event-readonly-body">
+            {message && <p className="warning-line">{message}</p>}
+            <div className="event-summary-list">
+              <div className="event-summary-row">
+                <span>截止时间</span>
+                <strong>{formatDateTime(deadline || event.deadline_at)}</strong>
               </div>
-              {reminderAt && (
-                <button
-                  type="button"
-                  className="apple-reminder-clear-btn"
-                  onClick={() => setReminderAt("")}
-                >
-                  按截止时间
-                </button>
+              <div className="event-summary-row">
+                <span>提醒</span>
+                <strong className={reminderEnabled ? "is-reminder-on" : ""}>{reminderText}</strong>
+              </div>
+              <div className="event-summary-row">
+                <span>标签</span>
+                <strong>
+                  <i className="tag-dot" style={{ background: selectedTag?.color ?? "#8e8e93" }} />
+                  {selectedTag ? formatTagName(selectedTag, tagMap) : "未分类"}
+                </strong>
+              </div>
+              {location.trim() && (
+                <div className="event-summary-row">
+                  <span>地点</span>
+                  <strong>{location}</strong>
+                </div>
+              )}
+              <div className="event-summary-row">
+                <span>优先级</span>
+                <strong>{priorityText[priority] ?? "普通"}</strong>
+              </div>
+            </div>
+
+            {(notes.trim() || noteImages.length > 0) && (
+              <div className="event-summary-notes">
+                <span>备注</span>
+                {notes.trim() && <p>{notes}</p>}
+                {noteImages.length > 0 && (
+                  <div className="event-summary-images">
+                    {noteImages.map((img, idx) => (
+                      <img key={`${img}-${idx}`} src={img.startsWith("http") || img.startsWith("data:") ? img : `${API_BASE}${img}`} alt="备注图片" />
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {onAskAi && (
+              <button type="button" className="event-ask-ai-link" onClick={onAskAi}>
+                <Sparkles size={14} /> 让 AI 帮我处理这件事
+              </button>
+            )}
+
+            {(event.source_quote || source?.content_text || sourceImageUrl) && (
+              <details className="source-box event-source-collapsible">
+                <summary>来源证据</summary>
+                {sourceImageUrl && (
+                  <button className="source-image-button" type="button" onClick={() => setImagePreviewOpen(true)} title="放大查看来源图片">
+                    <img className="source-image-preview" src={sourceImageUrl} alt="来源图片" />
+                  </button>
+                )}
+                <p>{event.source_quote || source?.content_text || "暂无证据片段"}</p>
+              </details>
+            )}
+          </div>
+          <div className="drawer-footer event-readonly-footer">
+            <button
+              className="drawer-text-danger-btn"
+              disabled={Boolean(drawerAction)}
+              onClick={() => void removeEvent()}
+              aria-label="删除事件"
+            >
+              {drawerAction === "delete" ? <Loader2 className="spin" size={16} /> : <Trash2 size={16} />}
+              <span>删除</span>
+            </button>
+            <button type="button" className="secondary-button" onClick={() => setEditing(true)}>
+              <Pencil size={15} /> 编辑
+            </button>
+            <button
+              className={`primary-button drawer-complete-button${drawerAction === "complete" ? " is-optimistic-checked" : ""}`}
+              disabled={Boolean(drawerAction)}
+              onClick={() => void toggleCompleted()}
+            >
+              {drawerAction === "complete" ? <Check size={17} className="apple-optimistic-check" /> : <Check size={17} />}
+              {drawerAction === "complete" ? "已完成" : isDone ? "取消完成" : "标记完成"}
+            </button>
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="drawer-body">
+            <label>
+              事件名称
+              <input value={title} onChange={(change) => setTitle(change.target.value)} />
+            </label>
+            {message && <p className="warning-line">{message}</p>}
+            <div className="apple-form-field">
+              <span className="apple-form-field-label">截止时间</span>
+              <AppleDateTimePicker
+                value={deadline}
+                onChange={setDeadline}
+                title="选择截止时间"
+                ariaLabel="截止时间"
+              />
+            </div>
+            <label>
+              地点
+              <input value={location} onChange={(change) => setLocation(change.target.value)} placeholder="可选" />
+            </label>
+            <div className="apple-form-field">
+              <span className="apple-form-field-label">标签</span>
+              <AppleSelect
+                value={tagId}
+                options={buildTagPickerOptions(tags, tagMap, "未分类")}
+                onChange={(next) => {
+                  setTagTouched(true);
+                  setTagId(next);
+                }}
+                title="选择标签"
+                ariaLabel="选择标签"
+              />
+            </div>
+            <div className="apple-form-field">
+              <span className="apple-form-field-label">状态</span>
+              <AppleSegmentSelect
+                value={status === "archived" ? "done" : status}
+                options={editableStatusSegmentOptions}
+                onChange={(next) => setStatus(next)}
+                ariaLabel="选择状态"
+              />
+            </div>
+            <div className="apple-form-field">
+              <span className="apple-form-field-label">优先级</span>
+              <AppleSegmentSelect
+                value={priority}
+                options={prioritySegmentOptions}
+                onChange={(next) => setPriority(next)}
+                ariaLabel="选择优先级"
+              />
+            </div>
+            <div className="apple-event-reminder-box">
+              <div className="apple-event-reminder-head">
+                <div>
+                  <strong>事件提醒</strong>
+                  <small>{reminderEnabled ? "未指定时间则按截止时间提醒" : "已关闭，不会提醒"}</small>
+                </div>
+                <label className="apple-switch">
+                  <input
+                    type="checkbox"
+                    checked={reminderEnabled}
+                    onChange={(change) => {
+                      const enabled = change.target.checked;
+                      setReminderEnabled(enabled);
+                      if (!enabled) setReminderAt("");
+                    }}
+                  />
+                  <span />
+                </label>
+              </div>
+              {reminderEnabled && (
+                <div className="apple-event-reminder-time">
+                  <div className="apple-reminder-picker-field">
+                    <span>提醒时间（可选）</span>
+                    <AppleDateTimePicker
+                      value={reminderAt}
+                      onChange={setReminderAt}
+                      fallbackValue={deadline}
+                      title="选择提醒时间"
+                      ariaLabel="提醒时间（可选）"
+                      placeholder="按截止时间"
+                    />
+                  </div>
+                  {reminderAt && (
+                    <button type="button" className="apple-reminder-clear-btn" onClick={() => setReminderAt("")}>
+                      按截止时间
+                    </button>
+                  )}
+                </div>
+              )}
+              {reminderEnabled && reminderIsPast && (
+                <p className="apple-reminder-past-warn">当前提醒时间已早于现在，将不会触发响铃，请调整为未来时间。</p>
               )}
             </div>
-          )}
-          {reminderEnabled && reminderIsPast && (
-            <p className="apple-reminder-past-warn">当前提醒时间已早于现在，将不会触发响铃，请调整为未来时间。</p>
-          )}
-          {reminderEnabled && !isAndroidBuild && (
-            <p className="apple-reminder-platform-hint">提醒将同步至你的 Android 事件管家 App 触发。</p>
-          )}
-        </div>
-        <div className="event-note-field">
-          <label>
-            备注
-            <textarea className="small-textarea drawer-notes" value={notes} onChange={(change) => setNotes(change.target.value)} />
-          </label>
-          <EventNoteImageEditor images={noteImages} onChange={setNoteImages} />
-        </div>
-        <div className="source-box">
-          <strong>来源证据</strong>
-          {sourceImageUrl && (
-            <button className="source-image-button" type="button" onClick={() => setImagePreviewOpen(true)} title="放大查看来源图片">
-              <img className="source-image-preview" src={sourceImageUrl} alt="来源图片" />
+            <div className="event-note-field">
+              <label>
+                备注
+                <textarea className="small-textarea drawer-notes" value={notes} onChange={(change) => setNotes(change.target.value)} />
+              </label>
+              <EventNoteImageEditor images={noteImages} onChange={setNoteImages} />
+            </div>
+          </div>
+          <div className="drawer-footer">
+            {variant !== "gantt-fullscreen" && (
+              <button
+                type="button"
+                className="secondary-button"
+                disabled={saving}
+                onClick={() => {
+                  setTitle(event.title);
+                  setDeadline(event.deadline_at);
+                  setLocation(event.location ?? "");
+                  setStatus(event.status);
+                  setPriority(event.priority);
+                  setReminderEnabled(Boolean(event.reminder_enabled));
+                  setReminderAt(event.reminder_at ?? "");
+                  setNotes(event.notes ?? "");
+                  setNoteImages(event.note_images ?? []);
+                  setEditing(false);
+                }}
+              >
+                取消
+              </button>
+            )}
+            <button className="primary-button" disabled={saving || Boolean(drawerAction)} onClick={() => void save()}>
+              {saving ? <Loader2 className="spin" size={18} /> : <Check size={18} />}
+              保存
             </button>
-          )}
-          <p>{event.source_quote || source?.content_text || "暂无证据片段"}</p>
-        </div>
-      </div>
-      <div className="drawer-footer">
-        <span className="tag-pill" style={{ borderColor: selectedTag?.color ?? "#8f98a8" }}>
-          <span className="tag-dot" style={{ background: selectedTag?.color ?? "#8f98a8" }} />
-          {selectedTag ? formatTagName(selectedTag, tagMap) : "未分类"}
-        </span>
-        <button
-          className={`secondary-button drawer-complete-button${drawerAction === "complete" ? " is-optimistic-checked" : ""}`}
-          title={status === "done" || status === "archived" ? "取消完成状态" : "标记为已完成"}
-          disabled={Boolean(drawerAction)}
-          onClick={() => void toggleCompleted()}
-        >
-          <Check size={18} className={drawerAction === "complete" ? "apple-optimistic-check" : undefined} />
-          {drawerAction === "complete" ? "已完成" : status === "done" || status === "archived" ? "取消完成" : "完成"}
-        </button>
-        <button
-          className="secondary-button danger drawer-delete-button"
-          disabled={Boolean(drawerAction)}
-          onClick={() => void removeEvent()}
-        >
-          {drawerAction === "delete" ? <Loader2 className="spin" size={18} /> : <Trash2 size={18} />}
-          删除
-        </button>
-        <button className="primary-button" disabled={saving || Boolean(drawerAction)} onClick={() => void save()}>
-          {saving ? <Loader2 className="spin" size={18} /> : <Pencil size={18} />}
-          保存
-        </button>
-      </div>
+          </div>
+        </>
+      )}
       {sourceImageUrl && imagePreviewOpen && createPortal(
         <ImagePreviewModal imageUrl={sourceImageUrl} title={source?.original_name ?? event.title} onClose={() => setImagePreviewOpen(false)} />,
         document.body,

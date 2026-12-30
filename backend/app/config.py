@@ -51,10 +51,10 @@ class Settings(BaseSettings):
     ai_tokens_per_point: int = 10_000
     ai_usage_retention_days: int = 90
     ai_quota_reservation_seconds: int = 600
-    app_update_version: str = "0.0.73"
-    app_update_version_code: int = 80
+    app_update_version: str = "0.0.74"
+    app_update_version_code: int = 81
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.73：祝福贺卡新增 4 套主题皮肤（自动记忆）与一键保存高清贺卡图片到相册；AI 对话与祝福语补充积分消耗预估提示（界面只展示积分）；设置页新增个人知识库直达入口，并修复知识库概览未加载时的白屏隐患。"
+    app_update_notes: str = "事件管家 0.0.74：精简祝福贺卡在文案与复制（移除换肤、图片导出与多余标签，定制参数不再自动扣积分）；事件详情改为只读摘要加一键编辑；事件总览移除堆叠切换并收纳筛选；日历筛选收进弹层；记录保存即返回卡片列表且编辑不再自动同步；左滑与设置入口精简。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

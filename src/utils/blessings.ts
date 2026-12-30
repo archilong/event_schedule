@@ -108,55 +108,6 @@ export interface BlessingVisualTheme {
   pattern: string;
 }
 
-export type BlessingSkinId = "default" | "cream" | "crimson" | "ink";
-
-export const BLESSING_SKINS: Array<{ value: BlessingSkinId; label: string }> = [
-  { value: "default", label: "主题原色" },
-  { value: "cream", label: "奶油暖白" },
-  { value: "crimson", label: "红金喜庆" },
-  { value: "ink", label: "墨绿清雅" },
-];
-
-export function resolveSkinVisual(
-  kind: BlessingKind,
-  name: string,
-  skin: BlessingSkinId = "default",
-): BlessingVisualTheme {
-  const base = resolveBlessingVisual(kind, name);
-  if (skin === "default") return base;
-  if (skin === "cream") {
-    return {
-      ...base,
-      gradient: "linear-gradient(145deg, #fffdf7 0%, #fbf2df 55%, #f5e6c8 100%)",
-      accent: "#b45309",
-      ink: "#3b2b1a",
-      softInk: "rgba(59, 43, 26, 0.66)",
-      sealBg: "linear-gradient(135deg, #d97706, #b45309)",
-      pattern: "radial-gradient(circle at 12% 18%, rgba(217,119,6,0.1) 0 10px, transparent 11px), radial-gradient(circle at 88% 84%, rgba(217,119,6,0.1) 0 14px, transparent 15px)",
-    };
-  }
-  if (skin === "crimson") {
-    return {
-      ...base,
-      gradient: "linear-gradient(145deg, #fff5f2 0%, #fbd5cd 48%, #f6b8ad 100%)",
-      accent: "#b91c1c",
-      ink: "#4a0d0d",
-      softInk: "rgba(74, 13, 13, 0.68)",
-      sealBg: "linear-gradient(135deg, #b91c1c, #d97706)",
-      pattern: "radial-gradient(circle at 10% 16%, rgba(185,28,28,0.12) 0 10px, transparent 11px), radial-gradient(circle at 90% 84%, rgba(217,119,6,0.16) 0 14px, transparent 15px)",
-    };
-  }
-  return {
-    ...base,
-    gradient: "linear-gradient(145deg, #f6faf7 0%, #e1eee7 52%, #d4e6dc 100%)",
-    accent: "#166534",
-    ink: "#142e20",
-    softInk: "rgba(20, 46, 32, 0.66)",
-    sealBg: "linear-gradient(135deg, #166534, #0f766e)",
-    pattern: "radial-gradient(circle at 88% 16%, rgba(22,101,52,0.12) 0 14px, transparent 15px), radial-gradient(circle at 14% 86%, rgba(15,118,110,0.12) 0 12px, transparent 13px)",
-  };
-}
-
 export function resolveBlessingVisual(kind: BlessingKind, name: string): BlessingVisualTheme {
   if (kind === "birthday") {
     return {

@@ -5,6 +5,7 @@ import {
   AlignLeft,
   AlignRight,
   Bold,
+  Bell,
   BookOpen,
   Bot,
   Cake,
@@ -25,6 +26,7 @@ import {
   Keyboard,
   Link2,
   List,
+  MoreHorizontal,
   ListOrdered,
   Loader2,
   PartyPopper,
@@ -116,7 +118,9 @@ function SwipeActionCard({
   onOpenChange,
   onEdit,
   onDelete,
+  editLabel = "编辑",
   deleteLabel = "删除",
+  showEdit = true,
   onMove,
   onView,
   className,
@@ -125,16 +129,19 @@ function SwipeActionCard({
   id: string;
   openId: string | null;
   onOpenChange: (id: string | null) => void;
-  onEdit: () => void;
+  onEdit?: () => void;
   onDelete: () => void;
+  editLabel?: string;
   deleteLabel?: string;
+  showEdit?: boolean;
   onMove?: () => void;
   onView: () => void;
   className: string;
   children: ReactNode;
 }) {
   const open = openId === id;
-  const ACTION_WIDTH = onMove ? 186 : 126;
+  const buttonCount = (onMove ? 1 : 0) + (showEdit && onEdit ? 1 : 0) + 1;
+  const ACTION_WIDTH = buttonCount === 1 ? 84 : buttonCount === 2 ? 146 : 210;
   const startRef = useRef<{ x: number; y: number; baseOffset: number; pointerId: number; horizontal: boolean | null } | null>(null);
   const draggingRef = useRef(false);
   const offsetRef = useRef(0);
@@ -208,10 +215,13 @@ function SwipeActionCard({
       style={{ "--swipe-offset": `${visualOffset}px` } as CSSProperties}
       data-dragging={isDragging ? "true" : "false"}
     >
-      <div className={`swipe-action-buttons${onMove ? " has-move" : ""}`} aria-hidden={!open}>
+      <div
+        className={`swipe-action-buttons${buttonCount === 1 ? " count-1" : buttonCount === 2 ? " count-2" : " count-3"}`}
+        aria-hidden={!open}
+      >
         {onMove && <button type="button" className="swipe-move-button" disabled={!open} onClick={() => { onOpenChange(null); onMove(); }}>移动</button>}
-        <button type="button" className="swipe-edit-button" disabled={!open} onClick={() => { onOpenChange(null); onEdit(); }}>编辑</button>
-        <button type="button" className="swipe-delete-button" disabled={!open} onClick={() => { onOpenChange(null); onDelete(); }}>{deleteLabel}</button>
+        {showEdit && onEdit && <button type="button" className="swipe-edit-button" disabled={!open} onClick={() => { onOpenChange(null); onEdit(); }}>{editLabel}</button>}
+        <button type="button" className={deleteLabel === "编辑" ? "swipe-edit-button" : "swipe-delete-button"} disabled={!open} onClick={() => { onOpenChange(null); onDelete(); }}>{deleteLabel}</button>
       </div>
       <div
         className={`swipe-action-content ${className}`}
@@ -1432,15 +1442,6 @@ export function NotesModule({
     onInitialModeHandled?.(initialModeRequest.id);
   }, [initialModeRequest, knowledgeOnly, onInitialModeHandled]);
 
-  useEffect(() => {
-    if (!editorOpen || !dirty || !selectedId || aiBusy) return undefined;
-    const timer = window.setTimeout(() => {
-      if (dirtyRef.current && !savingRef.current) {
-        void saveCurrent(true);
-      }
-    }, 1800);
-    return () => window.clearTimeout(timer);
-  }, [aiBusy, contentHtml, dirty, editorGroupId, editorOpen, knowledgeEnabled, pinned, selectedId, tagsText, title]);
 
   useEffect(() => {
     const flushPending = () => {
@@ -1600,15 +1601,6 @@ export function NotesModule({
     onInitialModeHandled?.(initialModeRequest.id);
   }, [initialModeRequest, knowledgeOnly, onInitialModeHandled]);
 
-  useEffect(() => {
-    if (!editorOpen || !dirty || !selectedId || aiBusy) return undefined;
-    const timer = window.setTimeout(() => {
-      if (dirtyRef.current && !savingRef.current) {
-        void saveCurrent(true);
-      }
-    }, 1800);
-    return () => window.clearTimeout(timer);
-  }, [aiBusy, contentHtml, dirty, editorGroupId, editorOpen, knowledgeEnabled, pinned, selectedId, tagsText, title]);
 
   useEffect(() => {
     const flushPending = () => {
@@ -1826,7 +1818,9 @@ export function NotesModule({
   const saveAndReturn = async () => {
     const saved = await saveCurrent(false);
     if (!saved) return;
-    showMessage("已保存");
+    setEditorOpen(false);
+    setSettingsOpen(false);
+    setMode(editorReturnModeRef.current);
   };
 
   const createNewNote = async () => {
@@ -1851,25 +1845,6 @@ export function NotesModule({
     }
   };
 
-  const deleteSelected = async () => {
-    if (!selectedId) return;
-    setDialog({
-      title: "删除笔记",
-      message: "确定删除这篇笔记吗？删除后知识库中的对应内容也会移除。",
-      confirmLabel: "删除",
-      tone: "danger",
-      onConfirm: async () => {
-        await api.deleteNote(selectedId);
-        const remaining = notes.filter((note) => note.id !== selectedId);
-        setNotes(remaining);
-        setEditorOpen(false);
-        setMode(editorReturnModeRef.current);
-        applyNoteToEditor(remaining[0] ?? null);
-        onNotesChanged?.();
-        showMessage("笔记已删除");
-      },
-    });
-  };
 
   const syncEditorHtml = () => {
     if (!editorRef.current) return;
@@ -2218,18 +2193,6 @@ export function NotesModule({
     }
   };
 
-  const rebuildKnowledge = async () => {
-    if (!selectedId || !knowledgeEnabled) return;
-    if (dirty) await saveCurrent(true);
-    try {
-      const rebuilt = await api.rebuildNoteKnowledge(selectedId);
-      setNotes((current) => current.map((note) => note.id === rebuilt.id ? rebuilt : note));
-      onNotesChanged?.();
-      showMessage("已重新索引并提交 AI 提炼");
-    } catch (error) {
-      showMessage(error instanceof Error ? error.message : "重建知识索引失败");
-    }
-  };
 
   const searchKnowledgeBase = async (queryOverride?: string) => {
     const query = (queryOverride ?? knowledgeQuery).trim();
@@ -2419,29 +2382,7 @@ export function NotesModule({
               <ArrowLeft size={19} /> <span>返回</span>
             </button>
             <div className="note-editor-status" aria-live="polite">
-              {aiBusy ? <><Loader2 className="spin" size={13} /> AI 修改中</> : saving ? <><Loader2 className="spin" size={13} /> 保存中</> : dirty ? "未保存" : "已保存"}
-            </div>
-            <div className="note-header-undo-group" role="group" aria-label="撤销与重做">
-              <button
-                type="button"
-                className="note-header-icon-button"
-                onPointerDown={(event) => event.preventDefault()}
-                onClick={() => handleUndoRedo("undo")}
-                title="撤销"
-                aria-label="撤销"
-              >
-                <Undo2 size={18} />
-              </button>
-              <button
-                type="button"
-                className="note-header-icon-button"
-                onPointerDown={(event) => event.preventDefault()}
-                onClick={() => handleUndoRedo("redo")}
-                title="重做 / 反撤销"
-                aria-label="重做"
-              >
-                <Redo2 size={18} />
-              </button>
+              {aiBusy ? <><Loader2 className="spin" size={12} /> AI 修改中</> : saving ? "保存中" : dirty ? "未保存" : "已保存"}
             </div>
             <button className="note-save-header-button" onClick={() => void saveAndReturn()} disabled={saving || aiBusy}>
               保存
@@ -2449,10 +2390,10 @@ export function NotesModule({
             <button
               className={`note-header-icon-button ${settingsOpen ? "active" : ""}`}
               onClick={() => { setSettingsOpen(true); setAiMenuOpen(false); }}
-              aria-label="笔记设置与工具"
-              title="笔记设置与工具"
+              aria-label="更多笔记设置"
+              title="更多设置"
             >
-              <SlidersHorizontal size={18} />
+              <MoreHorizontal size={19} />
             </button>
           </div>
 
@@ -2528,6 +2469,9 @@ export function NotesModule({
               >
                 <Sparkles size={19} /><span>AI</span>
               </button>
+              <span className="note-toolbar-divider" aria-hidden="true" />
+              <button type="button" className="note-toolbar-icon" onPointerDown={handleToolbarPointerDown} onClick={() => handleUndoRedo("undo")} title="撤销" aria-label="撤销"><Undo2 size={19} /></button>
+              <button type="button" className="note-toolbar-icon" onPointerDown={handleToolbarPointerDown} onClick={() => handleUndoRedo("redo")} title="重做" aria-label="重做"><Redo2 size={19} /></button>
               <span className="note-toolbar-divider" aria-hidden="true" />
               <button
                 type="button"
@@ -2755,25 +2699,11 @@ export function NotesModule({
                   </button>
                 </div>
                 <div className="note-settings-group">
-                  {knowledgeEnabled && (
-                    <button type="button" className="note-settings-action-row" onClick={() => { setSettingsOpen(false); void rebuildKnowledge(); }}>
-                      <RefreshCw size={16} /> 重新索引并提炼知识
-                    </button>
-                  )}
                   <button type="button" className="note-settings-action-row" onClick={() => { setSettingsOpen(false); void openRevisions(); }}>
                     <ArchiveRestore size={16} /> 历史版本
                   </button>
                 </div>
-                <div className="note-settings-group">
-                  <button
-                    type="button"
-                    className="note-settings-action-row danger"
-                    disabled={aiBusy}
-                    onClick={() => { setSettingsOpen(false); void deleteSelected(); }}
-                  >
-                    <Trash2 size={16} /> 删除这篇记录
-                  </button>
-                </div>
+
               </section>
             </div>,
             document.body,
@@ -2933,7 +2863,8 @@ export function NotesModule({
                   id={note.id}
                   openId={openSwipeId}
                   onOpenChange={setOpenSwipeId}
-                  onEdit={() => void openNoteEditor(note)}
+                  onEdit={undefined}
+                  showEdit={false}
                   onMove={() => { setMoveTargetNote(note); setMoveNewGroupName(""); }}
                   onDelete={() => {
                     setOpenSwipeId(null);
@@ -3140,9 +3071,6 @@ export function NotesModule({
           <section className="birthday-list-card birthday-list-card-full">
             <div className="birthday-section-title">
               <strong>生日记录 <em>{birthdays.length}</em></strong>
-              <button className="birthday-refresh" onClick={() => void loadBirthdays()} disabled={birthdaysLoading}>
-                <RefreshCw className={birthdaysLoading ? "spin" : ""} size={14} /> 刷新
-              </button>
             </div>
             {birthdaysLoading && !sortedBirthdays.length ? (
               <div className="birthday-empty"><Loader2 className="spin" size={18} /> 正在加载生日记录</div>
@@ -3157,7 +3085,9 @@ export function NotesModule({
                   openId={openSwipeId}
                   onOpenChange={setOpenSwipeId}
                   onEdit={() => editBirthday(item)}
-                  onDelete={() => { setOpenSwipeId(null); void removeBirthday(item); }}
+                  deleteLabel="编辑"
+                  onDelete={() => { setOpenSwipeId(null); editBirthday(item); }}
+                  showEdit={false}
                   onView={() => setBirthdayDetail(item)}
                   className="birthday-item"
                 >
@@ -3191,9 +3121,6 @@ export function NotesModule({
           <section className="birthday-list-card birthday-list-card-full">
             <div className="birthday-section-title">
               <strong>纪念日记录 <em>{anniversaries.length}</em></strong>
-              <button className="birthday-refresh" onClick={() => void loadAnniversaries()}>
-                <RefreshCw size={14} /> 刷新
-              </button>
             </div>
             {!sortedAnniversaries.length ? (
               <div className="birthday-empty"><Heart size={28} /><span>还没有纪念日</span><small>点击右上角“新建纪念日”添加后会显示在事件日历的对应日期。</small></div>
@@ -3207,7 +3134,9 @@ export function NotesModule({
                   openId={openSwipeId}
                   onOpenChange={setOpenSwipeId}
                   onEdit={() => editAnniversary(item)}
-                  onDelete={() => { setOpenSwipeId(null); void removeAnniversary(item); }}
+                  deleteLabel="编辑"
+                  onDelete={() => { setOpenSwipeId(null); editAnniversary(item); }}
+                  showEdit={false}
                   onView={() => setAnniversaryDetail(item)}
                   className="birthday-item anniversary-item"
                 >
@@ -3280,9 +3209,6 @@ export function NotesModule({
                 >
                   <ArchiveRestore size={14} /> 归档 {archivedHolidays.length}
                 </button>
-                <button className="birthday-refresh" onClick={() => void loadHolidays()} disabled={holidaysLoading}>
-                  <RefreshCw className={holidaysLoading ? "spin" : ""} size={14} /> 刷新
-                </button>
               </div>
             </div>
             {holidayArchivedView ? (
@@ -3324,8 +3250,9 @@ export function NotesModule({
                       id={item.id}
                       openId={openSwipeId}
                       onOpenChange={setOpenSwipeId}
-                      onEdit={() => editHoliday(item)}
+                      onEdit={undefined}
                       onDelete={() => { setOpenSwipeId(null); void archiveHoliday(item); }}
+                      showEdit={false}
                       deleteLabel="归档"
                       onView={() => setHolidayDetail(item)}
                       className="birthday-item holiday-item"
@@ -3338,34 +3265,19 @@ export function NotesModule({
                         </div>
                         <p>{days === 0 ? "就是今天" : days === 1 ? "明天" : days !== null ? `${days} 天后` : "日期待确认"}</p>
                       </div>
-                      <div className="holiday-item-toggles">
-                        <label
-                          className={`holiday-mini-toggle${!holidayReminderEnabled ? " is-muted" : ""}`}
-                          title={holidayReminderEnabled ? "单独控制此节日提醒" : "需先开启上方「节日提醒」总开关"}
-                          onClick={(event) => event.stopPropagation()}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={item.reminder_enabled}
-                            disabled={!holidayReminderEnabled}
-                            onChange={(event) => void updateHolidayFlags(item, { reminder_enabled: event.target.checked })}
-                          />
-                          <span>提醒</span>
-                        </label>
-                        <label
-                          className={`holiday-mini-toggle${!holidayCalendarEnabled ? " is-muted" : ""}`}
-                          title={holidayCalendarEnabled ? "单独控制是否在日历显示" : "需先开启上方「在日历显示」总开关"}
-                          onClick={(event) => event.stopPropagation()}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={item.show_on_calendar}
-                            disabled={!holidayCalendarEnabled}
-                            onChange={(event) => void updateHolidayFlags(item, { show_on_calendar: event.target.checked })}
-                          />
-                          <span>日历</span>
-                        </label>
-                      </div>
+                      <button
+                        type="button"
+                        className={`holiday-bell-btn${item.reminder_enabled ? " is-on" : ""}`}
+                        title={item.reminder_enabled ? "已开启提醒（点击关闭）" : "已关闭提醒（点击开启）"}
+                        aria-label={item.reminder_enabled ? "关闭此节日提醒" : "开启此节日提醒"}
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          void updateHolidayFlags(item, { reminder_enabled: !item.reminder_enabled });
+                        }}
+                      >
+                        <Bell size={16} />
+                      </button>
                     </SwipeActionCard>
                   );
                 })}
@@ -3813,7 +3725,7 @@ export function NotesModule({
               >
                 删除
               </button>
-              <button type="button" className="app-dialog-secondary" onClick={() => setBirthdayDetail(null)}>关闭</button>
+
               <button type="button" className="app-dialog-primary" onClick={() => { const item = birthdayDetail; setBirthdayDetail(null); editBirthday(item); }}>编辑</button>
             </div>
           </section>
@@ -3868,7 +3780,7 @@ export function NotesModule({
               >
                 删除
               </button>
-              <button type="button" className="app-dialog-secondary" onClick={() => setAnniversaryDetail(null)}>关闭</button>
+
               <button type="button" className="app-dialog-primary" onClick={() => { const item = anniversaryDetail; setAnniversaryDetail(null); editAnniversary(item); }}>编辑</button>
             </div>
           </section>
@@ -3922,7 +3834,7 @@ export function NotesModule({
               >
                 归档
               </button>
-              <button type="button" className="app-dialog-secondary" onClick={() => setHolidayDetail(null)}>关闭</button>
+
               <button type="button" className="app-dialog-primary" onClick={() => { const item = holidayDetail; setHolidayDetail(null); editHoliday(item); }}>编辑</button>
             </div>
           </section>
