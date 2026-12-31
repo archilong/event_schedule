@@ -51,10 +51,10 @@ class Settings(BaseSettings):
     ai_tokens_per_point: int = 10_000
     ai_usage_retention_days: int = 90
     ai_quota_reservation_seconds: int = 600
-    app_update_version: str = "0.0.75"
-    app_update_version_code: int = 82
+    app_update_version: str = "0.0.76"
+    app_update_version_code: int = 83
     app_update_apk_url: str = ""
-    app_update_notes: str = "事件管家 0.0.75：事件总览和日历筛选弹窗里的标签改为平铺胶囊直接点选（支持多选、带颜色标识），排序和状态也改为分段按钮直接切换，不再使用下拉选项框。"
+    app_update_notes: str = "事件管家 0.0.76：移除同步冲突与智能合并弹窗，登录与后台同步默认静默合并云端数据，并修复快照写入引发的网络异常。"
     app_update_required: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")

@@ -39,30 +39,23 @@ import { Capacitor, registerPlugin } from "@capacitor/core";
 import type { ComponentType, CSSProperties, PointerEvent as ReactPointerEvent, TouchEvent as ReactTouchEvent, WheelEvent as ReactWheelEvent } from "react";
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { createPortal } from "react-dom";
-import { API_BASE, API_REQUEST_ACTIVITY_EVENT, api, getApiToken, getStoredAuthUser, hasApiToken, isAuthError, prepareSyncSnapshotForUpload, setApiToken, SYNC_FAILURE_EVENT } from "./api";
+import { API_BASE, API_REQUEST_ACTIVITY_EVENT, api, getApiToken, getStoredAuthUser, hasApiToken, isAuthError, setApiToken } from "./api";
 import { fetchRemoteSnapshot, flushOfflineMutations, mergeRemoteRecordsIntoLocal, setActiveSyncUser } from "./api";
 import {
   createEmptyWorkspace,
   getCachedLocalWorkspaceForInitial,
   isSnapshotEmpty,
-  isRemoteSubsetOfWorkspace,
-  isLegacySnapshotFingerprint,
   isWorkspaceEmpty,
-  isWorkspaceSubsetOfRemote,
   loadLocalWorkspace,
   loadLocalSyncMeta,
-  localSnapshotContentFingerprint,
   localSnapshotFingerprint,
   mergeServerWorkspaceData,
   replaceLocalWorkspace,
-  saveLocalSyncMeta,
-  toSyncSnapshot,
+  restoreFromRemoteSnapshot,
   subscribeLocalSync,
   updateLocalSyncMeta,
-  workspaceDiffSummary,
   workspaceFromRemote,
   workspacesEqual,
-  type WorkspaceDiffBucket,
 } from "./offlineSync";
 import { AppleSegmentSelect, AppleSelect, type ApplePickerOption } from "./components/ApplePicker";
 import { AppleDateTimePicker } from "./components/AppleDateTimePicker";
@@ -538,15 +531,6 @@ const appVersion = __APP_VERSION__;
 const appVersionCode = __APP_VERSION_CODE__;
 const isAndroidBuild = import.meta.env.MODE === "android";
 
-function formatWorkspaceDiffLine(label: string, unit: string, bucket: WorkspaceDiffBucket) {
-  const details: string[] = [];
-  if (bucket.localOnly > 0) details.push(`仅本地 ${bucket.localOnly} ${unit}`);
-  if (bucket.remoteOnly > 0) details.push(`仅云端 ${bucket.remoteOnly} ${unit}`);
-  if (bucket.changed > 0) details.push(`内容不同 ${bucket.changed} ${unit}`);
-  const detailText = details.length > 0 ? `（${details.join("、")}）` : "（一致）";
-  return `${label}：本地 ${bucket.local} ${unit}，云端 ${bucket.remote} ${unit}${detailText}`;
-}
-
 function formatDownloadBytes(bytes: number) {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
   if (bytes < 1024) return `${bytes} B`;
@@ -684,9 +668,7 @@ function App() {
   const [assistantBusyKeys, setAssistantBusyKeys] = useState<Set<string>>(() => new Set());
   const [updatePrompt, setUpdatePrompt] = useState<AppUpdateInfo | null>(null);
   const [updateDownload, setUpdateDownload] = useState<UpdateDownloadState | null>(null);
-  const [syncDialog, setSyncDialog] = useState<AppDialogRequest | null>(null);
   const [syncReady, setSyncReady] = useState(false);
-  const syncDialogOpenRef = useRef(false);
   const notesAiBridgeRef = useRef<NotesPageAiBridge | null>(null);
   const eventsAiBridgeRef = useRef<EventsPageAiBridge | null>(null);
   const [knowledgeAutoRefine, setKnowledgeAutoRefine] = useState(true);
@@ -813,176 +795,33 @@ function App() {
     local: NonNullable<Awaited<ReturnType<typeof loadLocalWorkspace>>>,
     remote: SyncSnapshot,
   ) => {
-    const next = workspaceFromRemote(remote, local);
-    await replaceLocalWorkspace(userId, next);
-    await updateLocalSyncMeta(userId, {
-      lastSyncedAt: Date.now(),
-      serverFingerprint: localSnapshotFingerprint(remote),
-    });
+    const latestMeta = await loadLocalSyncMeta(userId);
+    const next = latestMeta.queue.length > 0
+      ? await restoreFromRemoteSnapshot(userId, remote)
+      : workspaceFromRemote(remote, local);
+    if (latestMeta.queue.length === 0) {
+      await replaceLocalWorkspace(userId, next);
+      await updateLocalSyncMeta(userId, {
+        lastSyncedAt: Date.now(),
+        localRevision: 0,
+        serverRevision: Date.now(),
+        serverFingerprint: localSnapshotFingerprint(remote),
+      });
+    } else {
+      await updateLocalSyncMeta(userId, {
+        lastSyncedAt: Date.now(),
+        serverFingerprint: localSnapshotFingerprint(remote),
+      });
+    }
     applyWorkspaceToUi(next);
-    setKnowledgeAutoRefine(remote.preferences?.knowledge_auto_refine !== false);
-    setHolidayReminderEnabled(remote.preferences?.holiday_reminder_enabled !== false);
-    setHolidayCalendarEnabled(remote.preferences?.holiday_calendar_enabled !== false);
+    setKnowledgeAutoRefine(next.preferences?.knowledge_auto_refine !== false);
+    setHolidayReminderEnabled(next.preferences?.holiday_reminder_enabled !== false);
+    setHolidayCalendarEnabled(next.preferences?.holiday_calendar_enabled !== false);
   }, [applyWorkspaceToUi]);
-
-  const applyLocalSnapshotInBackground = useCallback(async (
-    userId: string,
-    local: NonNullable<Awaited<ReturnType<typeof loadLocalWorkspace>>>,
-  ) => {
-    const uploadSnapshot = await prepareSyncSnapshotForUpload(toSyncSnapshot(local));
-    await api.putSyncSnapshot(uploadSnapshot);
-    const syncedRemote = await fetchRemoteSnapshot();
-    const syncedLocal = workspaceFromRemote(syncedRemote, local);
-    await replaceLocalWorkspace(userId, syncedLocal);
-    await updateLocalSyncMeta(userId, {
-      lastSyncedAt: Date.now(),
-      serverFingerprint: localSnapshotFingerprint(syncedRemote),
-      queue: [],
-    });
-    applyWorkspaceToUi(syncedLocal);
-    setKnowledgeAutoRefine(syncedRemote.preferences?.knowledge_auto_refine !== false);
-    setHolidayReminderEnabled(syncedRemote.preferences?.holiday_reminder_enabled !== false);
-    setHolidayCalendarEnabled(syncedRemote.preferences?.holiday_calendar_enabled !== false);
-  }, [applyWorkspaceToUi]);
-
-  const resolveLoginConflict = useCallback(async (userId: string, local: Awaited<ReturnType<typeof loadLocalWorkspace>>, remote: SyncSnapshot) => {
-    const localWorkspace = local ?? createEmptyWorkspace();
-    const changes = workspaceDiffSummary(localWorkspace, remote);
-    const diffLines = [
-      formatWorkspaceDiffLine("事件", "条", changes.events),
-      formatWorkspaceDiffLine("笔记", "篇", changes.notes),
-      formatWorkspaceDiffLine("标签", "个", changes.tags),
-      formatWorkspaceDiffLine("生日", "条", changes.birthdays),
-      formatWorkspaceDiffLine("纪念日", "条", changes.anniversaries),
-      formatWorkspaceDiffLine("节日", "条", changes.holidays),
-      formatWorkspaceDiffLine("笔记分组", "个", changes.noteGroups),
-    ].join("\n");
-    const remotePreference = remote.preferences?.knowledge_auto_refine !== false;
-    const localPreference = localWorkspace.preferences?.knowledge_auto_refine !== false;
-    const remoteHolidayReminder = remote.preferences?.holiday_reminder_enabled !== false;
-    const localHolidayReminder = localWorkspace.preferences?.holiday_reminder_enabled !== false;
-    const remoteHolidayCalendar = remote.preferences?.holiday_calendar_enabled !== false;
-    const localHolidayCalendar = localWorkspace.preferences?.holiday_calendar_enabled !== false;
-    const preferenceDiffs: string[] = [];
-    if (localPreference !== remotePreference) {
-      preferenceDiffs.push(`“知识库自动提炼”：本地${localPreference ? "开启" : "关闭"} / 云端${remotePreference ? "开启" : "关闭"}`);
-    }
-    if (localHolidayReminder !== remoteHolidayReminder) {
-      preferenceDiffs.push(`“节日提醒”：本地${localHolidayReminder ? "开启" : "关闭"} / 云端${remoteHolidayReminder ? "开启" : "关闭"}`);
-    }
-    if (localHolidayCalendar !== remoteHolidayCalendar) {
-      preferenceDiffs.push(`“节日日历显示”：本地${localHolidayCalendar ? "开启" : "关闭"} / 云端${remoteHolidayCalendar ? "开启" : "关闭"}`);
-    }
-    const localTzValue = String(localWorkspace.preferences?.timezone || "Asia/Shanghai");
-    const remoteTzValue = String(remote.preferences?.timezone || "Asia/Shanghai");
-    if (localTzValue !== remoteTzValue) {
-      preferenceDiffs.push(`“时区”：本地 ${localTzValue} / 云端 ${remoteTzValue}`);
-    }
-    const preferenceNote = preferenceDiffs.length
-      ? `\n\n以下偏好设置不一致，将随本次选择一并生效：\n- ${preferenceDiffs.join("\n- ")}`
-      : "";
-    syncDialogOpenRef.current = true;
-    const mergeByUpdatedAt = <T extends { id: string; updated_at?: string | null }>(localList: T[], remoteList: T[]): T[] => {
-      const merged = new Map<string, T>();
-      for (const item of remoteList) merged.set(item.id, item);
-      for (const item of localList) {
-        const existing = merged.get(item.id);
-        if (!existing) {
-          merged.set(item.id, item);
-          continue;
-        }
-        const localTime = item.updated_at ? Date.parse(item.updated_at) : 0;
-        const remoteTime = existing.updated_at ? Date.parse(existing.updated_at) : 0;
-        if (localTime >= remoteTime) merged.set(item.id, item);
-      }
-      return Array.from(merged.values());
-    };
-    setSyncDialog({
-      title: "发现本地与云端数据不一致",
-      message: `本地与云端的数据存在差异：\n${diffLines}${preferenceNote}\n\n推荐「智能合并」：自动保留双方新增内容，同一条目保留最新修改；也可以选择「仅用云端」直接覆盖本地。`,
-      requireChoice: true,
-      hideCancel: true,
-      confirmLabel: "智能合并（推荐）",
-      secondaryLabel: "仅用云端数据",
-      onConfirm: async () => {
-        const remoteWorkspace = workspaceFromRemote(remote, localWorkspace);
-        const mergedWorkspace = {
-          ...remoteWorkspace,
-          events: mergeByUpdatedAt(localWorkspace.events, remoteWorkspace.events),
-          tags: mergeByUpdatedAt(localWorkspace.tags, remoteWorkspace.tags),
-          notes: mergeByUpdatedAt(localWorkspace.notes, remoteWorkspace.notes),
-          noteGroups: mergeByUpdatedAt(localWorkspace.noteGroups ?? [], remoteWorkspace.noteGroups ?? []),
-          birthdays: mergeByUpdatedAt(localWorkspace.birthdays, remoteWorkspace.birthdays),
-          anniversaries: mergeByUpdatedAt(localWorkspace.anniversaries, remoteWorkspace.anniversaries),
-          holidays: mergeByUpdatedAt(localWorkspace.holidays, remoteWorkspace.holidays),
-          models: mergeByUpdatedAt(localWorkspace.models, remoteWorkspace.models),
-          preferences: {
-            ...remoteWorkspace.preferences,
-            ...localWorkspace.preferences,
-          },
-        };
-        const uploadSnapshot = await prepareSyncSnapshotForUpload(toSyncSnapshot(mergedWorkspace));
-        await api.putSyncSnapshot(uploadSnapshot);
-        let syncedRemote: SyncSnapshot;
-        try {
-          syncedRemote = await fetchRemoteSnapshot();
-        } catch {
-          // The upload already succeeded; retry once before surfacing an error.
-          await new Promise((resolve) => window.setTimeout(resolve, 800));
-          syncedRemote = await fetchRemoteSnapshot();
-        }
-        const syncedLocal = workspaceFromRemote(syncedRemote, mergedWorkspace);
-        await replaceLocalWorkspace(userId, syncedLocal);
-        await updateLocalSyncMeta(userId, { queue: [] });
-        await saveLocalSyncMeta(userId, {
-          userId,
-          lastSyncedAt: Date.now(),
-          localRevision: 0,
-          serverRevision: Date.now(),
-          serverFingerprint: localSnapshotFingerprint(syncedRemote),
-          queue: [],
-        });
-        applyWorkspaceToUi(syncedLocal);
-        setKnowledgeAutoRefine(localPreference);
-        setHolidayReminderEnabled(localHolidayReminder);
-        setHolidayCalendarEnabled(localHolidayCalendar);
-        syncDialogOpenRef.current = false;
-      },
-      onSecondary: async () => {
-        const next = workspaceFromRemote(remote, localWorkspace);
-        await replaceLocalWorkspace(userId, next);
-        await updateLocalSyncMeta(userId, { queue: [] });
-        await saveLocalSyncMeta(userId, {
-          userId,
-          lastSyncedAt: Date.now(),
-          localRevision: 0,
-          serverRevision: Date.now(),
-          serverFingerprint: localSnapshotFingerprint(remote),
-          queue: [],
-        });
-        applyWorkspaceToUi(next);
-        setKnowledgeAutoRefine(remotePreference);
-        setHolidayReminderEnabled(remoteHolidayReminder);
-        setHolidayCalendarEnabled(remoteHolidayCalendar);
-        syncDialogOpenRef.current = false;
-      },
-      onCancel: () => {
-        syncDialogOpenRef.current = false;
-      },
-    });
-  }, [applyWorkspaceToUi]);
-
-  useEffect(() => {
-    if (!syncDialog) return;
-    syncDialogOpenRef.current = true;
-    return () => {
-      syncDialogOpenRef.current = false;
-    };
-  }, [syncDialog]);
 
   const refresh = async () => {
     if (!authUser) return;
-    if (refreshInFlightRef.current || syncDialogOpenRef.current) return;
+    if (refreshInFlightRef.current) return;
     const clearAuthState = () => {
       if (isAndroidBuild && Capacitor.isNativePlatform()) {
         void EventScheduleNative.clearPersistentNotification().catch(() => undefined);
@@ -1221,67 +1060,9 @@ function App() {
               serverFingerprint: localSnapshotFingerprint(remote),
               queue: [],
             });
-          } else if (isWorkspaceEmpty(current)) {
-            const next = workspaceFromRemote(remote, current);
-            await replaceLocalWorkspace(userId, next);
-            await saveLocalSyncMeta(userId, {
-              userId,
-              lastSyncedAt: Date.now(),
-              localRevision: 0,
-              serverRevision: Date.now(),
-              serverFingerprint: localSnapshotFingerprint(remote),
-              queue: [],
-            });
-            applyWorkspaceToUi(next);
-            void mergeRemoteRecordsIntoLocal(userId, {
-              events: next.events,
-              tags: next.tags,
-              birthdays: next.birthdays,
-              anniversaries: next.anniversaries,
-              holidays: next.holidays,
-              notes: next.notes,
-              models: next.models,
-              preferences: next.preferences,
-            });
-            setKnowledgeAutoRefine(remote.preferences?.knowledge_auto_refine !== false);
-            setHolidayReminderEnabled(remote.preferences?.holiday_reminder_enabled !== false);
-            setHolidayCalendarEnabled(remote.preferences?.holiday_calendar_enabled !== false);
-          } else if (isSnapshotEmpty(remote) || !workspacesEqual(current, remote)) {
-            // Never prompt for trivial preference-only differences (e.g. timezone sync): apply remote prefs silently.
-            const localDataOnly = { ...toSyncSnapshot(current), preferences: remote.preferences };
-            if (localSnapshotFingerprint(localDataOnly) === localSnapshotFingerprint(remote)) {
-              await applyRemoteSnapshotInBackground(userId, current, remote);
-              if (!cancelled) setSyncReady(true);
-              return;
-            }
-            const baseline = metaAfterFlush.serverFingerprint;
-            const legacyBaseline = isLegacySnapshotFingerprint(baseline);
-            const remoteFingerprint = legacyBaseline
-              ? localSnapshotContentFingerprint(remote, baseline)
-              : localSnapshotFingerprint(remote);
-            const localFingerprint = legacyBaseline
-              ? localSnapshotContentFingerprint(toSyncSnapshot(current), baseline)
-              : localSnapshotFingerprint(toSyncSnapshot(current));
-            const localMatchesBaseline = Boolean(baseline) && localFingerprint === baseline;
-            const remoteMatchesBaseline = Boolean(baseline) && remoteFingerprint === baseline;
-            const remoteHasData = !isSnapshotEmpty(remote);
-            const remoteOnlyChanged = remoteHasData && localMatchesBaseline && !remoteMatchesBaseline;
-            const localOnlyChanged = remoteHasData && remoteMatchesBaseline && !localMatchesBaseline;
-            const hasBaseline = Boolean(baseline);
-            const localIsSubset = hasBaseline && remoteHasData && isWorkspaceSubsetOfRemote(current, remote);
-            const remoteIsSubset = hasBaseline && remoteHasData && isRemoteSubsetOfWorkspace(current, remote);
-            if (legacyBaseline && localMatchesBaseline && remoteMatchesBaseline) {
-              // 0.0.19 及更早版本的指纹不包含设置项；升级后先以云端设置补齐，避免误报冲突。
-              await applyRemoteSnapshotInBackground(userId, current, remote);
-            } else if (remoteOnlyChanged || (!localOnlyChanged && localIsSubset)) {
-              // 本地没有未同步改动，云端已更新（AI / 网页 / 其他设备）：后台自动拉取。
-              await applyRemoteSnapshotInBackground(userId, current, remote);
-            } else if (localOnlyChanged || (!remoteOnlyChanged && remoteIsSubset)) {
-              // 云端自上次同步后没有变化，本地领先：后台补传，避免无意义的冲突提示。
-              await applyLocalSnapshotInBackground(userId, current);
-            } else {
-              await resolveLoginConflict(userId, local, remote);
-            }
+          } else if (isWorkspaceEmpty(current) || !workspacesEqual(current, remote)) {
+            // 默认以云端数据为准静默同步，不再弹出冲突或智能合并弹窗。
+            await applyRemoteSnapshotInBackground(userId, current, remote);
           } else {
             applyWorkspaceToUi(current);
             await updateLocalSyncMeta(userId, {
@@ -1300,12 +1081,12 @@ function App() {
     return () => {
       cancelled = true;
     };
-  }, [applyLocalSnapshotInBackground, applyRemoteSnapshotInBackground, applyWorkspaceToUi, authUser?.id, resolveLoginConflict]);
+  }, [applyRemoteSnapshotInBackground, applyWorkspaceToUi, authUser?.id]);
 
   useEffect(() => {
     if (!authUser || !syncReady) return undefined;
     const sync = () => {
-      if (syncDialogOpenRef.current || syncingWorkspaceRef.current) return;
+      if (syncingWorkspaceRef.current) return;
       syncingWorkspaceRef.current = true;
       void (async () => {
         try {
@@ -1349,7 +1130,7 @@ function App() {
     const unsubscribe = subscribeLocalSync(() => {
       void (async () => {
         const workspace = await loadLocalWorkspace(authUser.id);
-        if (!workspace || syncDialogOpenRef.current) return;
+        if (!workspace) return;
         applyWorkspaceToUi(workspace);
       })();
     });
@@ -1359,23 +1140,7 @@ function App() {
   }, [applyWorkspaceToUi, authUser?.id, syncReady]);
 
   useEffect(() => {
-    const onSyncFailure = (event: Event) => {
-      const detail = (event as CustomEvent<{ message?: string }>).detail ?? {};
-      const reason = detail.message || "云端拒绝了这次修改";
-      setAppDialog({
-        title: "有本地修改未同步",
-        message: `一项本地修改未能同步到云端，已恢复为云端数据。\n原因：${reason}`,
-        confirmLabel: "知道了",
-        tone: "warning",
-        onConfirm: () => undefined,
-      });
-    };
-    window.addEventListener(SYNC_FAILURE_EVENT, onSyncFailure);
-    return () => window.removeEventListener(SYNC_FAILURE_EVENT, onSyncFailure);
-  }, []);
-
-  useEffect(() => {
-    if (!authUser || !syncReady || syncDialog) return undefined;
+    if (!authUser || !syncReady) return undefined;
     void refresh();
     const timer = window.setInterval(() => void refresh(), 180_000);
     const refreshWhenVisible = () => {
@@ -1397,7 +1162,7 @@ function App() {
       visibleRefreshTimerRef.current = null;
       clearRefreshRetry();
     };
-  }, [authUser, syncDialog, syncReady]);
+  }, [authUser, syncReady]);
 
   useEffect(() => {
     if (!authUser) {
@@ -1575,7 +1340,7 @@ function App() {
     void CapacitorApp.addListener("backButton", () => {
       const notPrevented = window.dispatchEvent(new CustomEvent(appBackEventName, { cancelable: true }));
       if (!notPrevented) return;
-      if (syncDialogOpenRef.current || appDialog) return;
+      if (appDialog) return;
       if (confirmAction) {
         setConfirmAction(null);
         return;
@@ -2690,14 +2455,6 @@ function App() {
       <AppDialog
         request={appDialog}
         onClose={() => setAppDialog(null)}
-        backEventName={appBackEventName}
-      />
-      <AppDialog
-        request={syncDialog}
-        onClose={() => {
-          syncDialogOpenRef.current = false;
-          setSyncDialog(null);
-        }}
         backEventName={appBackEventName}
       />
       {updateDialog}

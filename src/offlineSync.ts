@@ -1181,6 +1181,7 @@ export async function restoreFromRemoteSnapshot(
       "event.permanentDelete",
     ]);
     const pendingNoteIds = pendingIdsFor(meta, ["note.create", "note.update", "note.delete"]);
+    const pendingNoteGroupIds = pendingIdsFor(meta, ["noteGroup.create", "noteGroup.update", "noteGroup.delete"]);
     const pendingTagIds = pendingIdsFor(meta, ["tag.create", "tag.update", "tag.delete"]);
     const pendingBirthdayIds = pendingIdsFor(meta, ["birthday.create", "birthday.update", "birthday.delete"]);
     const pendingAnniversaryIds = pendingIdsFor(meta, ["anniversary.create", "anniversary.update", "anniversary.delete"]);
@@ -1198,6 +1199,10 @@ export async function restoreFromRemoteSnapshot(
         ...current.tags.filter((item) => pendingTagIds.has(item.id)),
         ...remote.tags.filter((item) => !pendingTagIds.has(item.id)),
       ]),
+      noteGroups: [
+        ...(current.noteGroups ?? []).filter((item) => pendingNoteGroupIds.has(item.id)),
+        ...(remote.note_groups ?? []).filter((item) => !pendingNoteGroupIds.has(item.id)),
+      ],
       birthdays: [
         ...current.birthdays.filter((item) => pendingBirthdayIds.has(item.id)),
         ...(remote.birthdays ?? []).filter((item) => !pendingBirthdayIds.has(item.id)),

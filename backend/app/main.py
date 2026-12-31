@@ -195,7 +195,7 @@ def _request_origin(request: Request) -> str:
 
 ALLOWED_CORS_ORIGINS = _parse_allowed_cors_origins()
 
-app = FastAPI(title="事件管家 API", version="0.0.75")
+app = FastAPI(title="事件管家 API", version="0.0.76")
 
 app.add_middleware(
     CORSMiddleware,
@@ -3687,6 +3687,19 @@ def _repair_corrupt_event_enums(session: Session, user_id: str) -> bool:
     return changed
 
 
+def _safe_snapshot_flush(session: Session, user_id: str) -> None:
+    try:
+        session.flush()
+    except IntegrityError as exc:
+        session.rollback()
+        logger.warning("Snapshot upload integrity conflict for user %s: %s", user_id, exc)
+        raise HTTPException(status_code=409, detail="合并上传的数据存在重复或关联冲突，请重试一次") from exc
+    except SQLAlchemyError as exc:
+        session.rollback()
+        logger.exception("Snapshot upload database error for user %s", user_id)
+        raise HTTPException(status_code=400, detail="合并数据包含无法保存的字段格式，请检查异常记录") from exc
+
+
 @app.put("/sync/snapshot")
 def put_sync_snapshot(
     payload: SyncSnapshotWrite,
@@ -3758,23 +3771,38 @@ def put_sync_snapshot(
             if group_ref in group_remap:
                 item["group_id"] = group_remap[group_ref]
 
-    session.exec(sql_delete(KnowledgeChunk).where(KnowledgeChunk.user_id == user.id))
-    session.exec(sql_delete(KnowledgeCard).where(KnowledgeCard.user_id == user.id))
-    session.exec(sql_delete(NoteRevision).where(NoteRevision.user_id == user.id))
-    # Detach assets instead of leaving dangling FKs; image files are shared by URL.
-    session.connection().exec_driver_sql(
-        "UPDATE noteasset SET note_id = NULL WHERE note_id IN (SELECT id FROM note WHERE user_id = ?)",
-        (user.id,),
-    )
-    session.exec(sql_delete(Note).where(Note.user_id == user.id))
-    if clean_groups is not None:
-        session.exec(sql_delete(NoteGroup).where(NoteGroup.user_id == user.id))
-    session.exec(sql_delete(Event).where(Event.user_id == user.id))
-    session.exec(sql_delete(Birthday).where(Birthday.user_id == user.id))
-    session.exec(sql_delete(Anniversary).where(Anniversary.user_id == user.id))
-    if clean_holidays is not None:
-        session.exec(sql_delete(Holiday).where(Holiday.user_id == user.id))
-    session.exec(sql_delete(Tag).where(Tag.user_id == user.id))
+    acquire_sqlite_write_lock(session)
+    try:
+        session.exec(sql_delete(KnowledgeChunk).where(KnowledgeChunk.user_id == user.id))
+        session.exec(sql_delete(KnowledgeCard).where(KnowledgeCard.user_id == user.id))
+        session.exec(sql_delete(NoteRevision).where(NoteRevision.user_id == user.id))
+        # Detach assets instead of leaving dangling FKs; image files are shared by URL.
+        session.connection().exec_driver_sql(
+            "UPDATE noteasset SET note_id = NULL WHERE note_id IN (SELECT id FROM note WHERE user_id = ?)",
+            (user.id,),
+        )
+        session.exec(sql_delete(Note).where(Note.user_id == user.id))
+        if clean_groups is not None:
+            session.exec(sql_delete(NoteGroup).where(NoteGroup.user_id == user.id))
+        session.exec(sql_delete(Event).where(Event.user_id == user.id))
+        session.exec(sql_delete(Birthday).where(Birthday.user_id == user.id))
+        session.exec(sql_delete(Anniversary).where(Anniversary.user_id == user.id))
+        if clean_holidays is not None:
+            session.exec(sql_delete(Holiday).where(Holiday.user_id == user.id))
+        session.connection().exec_driver_sql(
+            "UPDATE tag SET parent_id = NULL WHERE user_id = ?",
+            (user.id,),
+        )
+        session.exec(sql_delete(Tag).where(Tag.user_id == user.id))
+        session.flush()
+    except IntegrityError as exc:
+        session.rollback()
+        logger.warning("Snapshot delete integrity conflict for user %s: %s", user.id, exc)
+        raise HTTPException(status_code=409, detail="同步清理旧数据时发生关联冲突，请重试") from exc
+    except SQLAlchemyError as exc:
+        session.rollback()
+        logger.exception("Snapshot delete database error for user %s", user.id)
+        raise HTTPException(status_code=400, detail="同步写入失败，请稍后重试") from exc
 
     tag_ids = {
         str(item["id"])[:64]
@@ -3848,7 +3876,7 @@ def put_sync_snapshot(
                 inserted_tag_ids.add(tag_id)
             break
         pending_tags = next_pending
-    session.flush()
+    _safe_snapshot_flush(session, user.id)
     for item in clean_events:
         if not item.get("id") or not item.get("title") or not item.get("deadline_at"):
             continue
@@ -4001,9 +4029,9 @@ def put_sync_snapshot(
                 updated_at=_parse_snapshot_datetime(item.get("updated_at")) or utc_now(),
             ))
             seen_holiday_ids.add(holiday_id)
-    session.flush()
+    _safe_snapshot_flush(session, user.id)
     ensure_builtin_holidays(session, user)
-    session.flush()
+    _safe_snapshot_flush(session, user.id)
     group_ids: set[str] = set()
     if clean_groups is not None:
         seen_group_ids: set[str] = set()
@@ -4034,7 +4062,7 @@ def put_sync_snapshot(
     else:
         existing_groups = session.exec(select(NoteGroup).where(NoteGroup.user_id == user.id)).all()
         group_ids = {item.id for item in existing_groups}
-    session.flush()
+    _safe_snapshot_flush(session, user.id)
     for item in clean_notes:
         if not item.get("id"):
             continue
@@ -4061,7 +4089,7 @@ def put_sync_snapshot(
             updated_at=_parse_snapshot_datetime(item.get("updated_at")) or utc_now(),
         )
         session.add(note)
-        session.flush()
+        _safe_snapshot_flush(session, user.id)
         refresh_note_knowledge_index(session, note)
         if note.knowledge_enabled and user.knowledge_auto_refine:
             background_tasks.add_task(schedule_note_knowledge_refresh, note.id, user.id)
